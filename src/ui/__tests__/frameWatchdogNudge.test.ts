@@ -1,11 +1,10 @@
 // src/ui/__tests__/frameWatchdogNudge.test.ts
-// 呈现冻结自愈的决策缝（2026-11-26 真机判例）：nudge 的触发/节流/上限。
+// 呈现冻结自愈的决策缝（2026-11-26 真机判例；2026-11-28 取证拆除后只留触发/节流）。
 
 import { describe, expect, it } from 'bun:test';
 import {
   FRAME_NUDGE_AFTER_MS,
   FRAME_NUDGE_EVERY_MS,
-  FRAME_NUDGE_MAX,
   shouldNudge,
 } from '../frameWatchdog';
 
@@ -32,7 +31,8 @@ describe('shouldNudge（呈现冻结自愈决策）', () => {
     expect(shouldNudge(0, FRAME_NUDGE_AFTER_MS * 3, Number.MAX_SAFE_INTEGER)).toBe(true);
   });
 
-  it('exhausted limit is 3', () => {
-    expect(FRAME_NUDGE_MAX).toBe(3);
+  it('keeps nudging after the throttle window, no hard cap', () => {
+    // 取证面拆除后不再做“放弃自愈”的上限判断；只要还停帧、且过了节流窗，就继续 nudge。
+    expect(shouldNudge(0, FRAME_NUDGE_AFTER_MS + 60_000, FRAME_NUDGE_EVERY_MS + 1)).toBe(true);
   });
 });

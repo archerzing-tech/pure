@@ -1,6 +1,8 @@
 # 引擎 Worker 化落地计划（P0–P4）
 
-> 状态：施工计划 v1（2026-11-27）。上游设计：[`engine-worker-migration.md`](engine-worker-migration.md)（v2 复核稿）。
+> 状态：施工计划 v1（2026-11-27）；2026-11-28 **取证面已整体移除**（见 §0 末段），
+> 本文里的 `thread_time` / `main_thread_stall` / `delta_stats` / `big_invoke` / worker 探针
+> 都是历史记录，代码里已不存在。上游设计：[`engine-worker-migration.md`](engine-worker-migration.md)（v2 复核稿）。
 > 纪律：**先持久化外置，再搬引擎**；每刀独立可验证、可回退；同一会话不允许中途换宿主。
 > 关联：[`decision-boundary-2026-11.md`](decision-boundary-2026-11.md)（四分归属）、
 > [`remote-office-bridge-design.md`](remote-office-bridge-design.md)（S1 已落 / S3 未开工）。
@@ -22,6 +24,13 @@
 | **P1-b 读侧（转录草稿恢复）** | `mergeTranscriptDeltaWithLog`：按同一 `foldedThrough` 水位、以 `modelMessageIndex` 去重接回 `transcript_delta`，并按 `eventsFromTranscriptEntry` 派生渲染事件——快照带 events 时投影只读 events，不派生就还是「模型记得、界面上没有」 | `store.test.ts`（6 例，含幂等与截断） |
 | **P1-a 恢复提示** | 只补上下文 / 转录已补齐 / 内容截断 三档 toast + 台账完整计数：恢复后的界面不再静默地少一段对话 | `store.test.ts` + `toast.sessionRestored*` 三键 |
 | **M1 计量探针（停止条件 2 的取证面）** | `src/ui/threadTime.ts`：定时器滞后采样出「主线程忙时」，再按可夹住的同步段（markdown 流式渲染 / 快照构建）扣减，残余记作 **M1 上界**；每 10s 一行 `thread_time`，滞后 ≥250ms 额外一行 `thread_stall` 带分桶 | `threadTime.test.ts`（5 例）+ 真机一回合 |
+
+**取证面移除（2026-11-28）**：上表最后两行（M1 计量探针）与 P0-3 的 worker 探针已整体删除——
+`threadTime.ts` / `perfLog.ts` / `workerProbe*.ts` / `saveProbe.ts`、Rust 侧主线程心跳与
+拖动监控线程、`delta_stats` / `big_invoke` 记账、以及各处的 `gui_perf.log` 写入点全部下线，
+`gui_perf_log` 命令一并从 invoke handler 摘掉。保留下来的只有**行为**部分：帧停自愈（nudge）、
+窗口缩放期总闸、occlusion 重试、错误台账（`gui_errors.log`）。上面各节的实测数字仍是有效判例，
+但**不能再靠重跑探针复现**；要重新取证得先把这些埋点加回去。
 
 **交付边界（2026-11-27）**：P0/P1 全部完成，P2-a/b 完成；**P2-c–P4 未开工**。
 依据计划 §9 的停止条件：P0-3 只证明 worker 加载/克隆便宜，尚未测 M1（JS 自算）在

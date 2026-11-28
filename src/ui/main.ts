@@ -79,14 +79,9 @@ import { formatSegmentSummary, groupConversationTurns, segmentConversationTurns 
 import { createHistoryGroup, type HistoryGroupHandle } from './transcriptHistory';
 import { loadDeferredStyles } from './deferredStyles';
 import { invoke } from '@tauri-apps/api/core';
-import { createErrorLedger, setGuiDiagnosticSink } from './errorLedger';
-import { logBootSample } from './perfLog';
+import { createErrorLedger } from './errorLedger';
 import { startFrameWatchdog } from './frameWatchdog';
-import { startThreadTimeProbe } from './threadTime';
 
-// 构建期烤入（vite define，源 package.json.version）。含 "beta" 时探针与取证
-// 自动跑——Windows 真机矩阵回填专用（2026-11-27），正式包不跑。
-declare const __APP_VERSION__: string;
 import { installWindowResizeGate, isWindowResizing } from './windowResizeGate';
 
 // ── GUI 未捕获异常台账(尽量早装:本模块后续装配代码抛的错也要接得住)──
@@ -94,16 +89,6 @@ import { installWindowResizeGate, isWindowResizing } from './windowResizeGate';
 // Rust 侧 gui_error_log 只管把 JSONL 行 append 进 ~/.pure/gui_errors.log。
 const guiErrorLedger = createErrorLedger({
   sink: lines => (isTauriRuntime() ? invoke('gui_error_log', { entries: lines }) : Promise.resolve()),
-});
-// 设计内正常路径的取证现场（chat.ts 的 ctx-shape 门禁进入等）走这里：
-// kind:"info" 落盘，与真正的 error/panic 分开（Windows 判例 2026-11-14）。
-// 诊断分道（2026-11-26 判例）：ctx-shape 这类设计内取证现场走性能台账
-// （gui_perf.log），不进 gui_errors.log——错误台账的信噪比是它的命
-// （Windows 判例 2026-11-14：info 混排毁对账语义）。诊断低频，单条直发。
-setGuiDiagnosticSink(message => {
-  void invoke('gui_perf_log', {
-    lines: [JSON.stringify({ ts: Date.now(), source: 'diagnostic', kind: 'info', message })],
-  }).catch(() => { /* 尽力而为 */ });
 });
 // 缩放总闸必须在任何启动分支之前装好：dismissBootSplash 在无 splash 的
 // 恢复路径上会提前返回，挂在那里会让这套保护静默失效。
@@ -1041,37 +1026,18 @@ function dismissBootSplash(minVisibleMs = 450): void {
   const splash = document.getElementById('boot-splash');
   if (!splash) { bootSplashDismissed = true; return; }
   bootSplashDismissed = true;
-  // 启动取证落在这里而不是 rAF 里：窗口隐藏/后台启动时 rAF 会被节流甚至不触发，
-  // 那样「没有这一行」既可能是模块求值期崩了、也可能只是窗口在后台，判据就废了。
-  // ms = 从模块开始执行到决定撤场；forced 表示走到 10s 兜底。
-  void logBootSample(performance.now() - bootStartedAt, minVisibleMs === 0 ? 'forced' : 'dismissed');
   // macOS 画面冻结两件（2026-11-21）：关掉 WKWebView 的遮挡检测（防再次
-  // 停帧），并起帧停摆探针（下一次冻结留下 rAF/DOM 现场）。
+  // 停帧），并起帧停自愈（rAF 停够久就发一次原生命令强制重绘）。
   // 2026-11-26 冻结复现判例：boot 时一次性调用会 applied:false（WKWebView
   // 视图尚浅、递归找不到响应 selector 的层），禁用补丁没打上 → occlusion
   // suspension 活着 → 窗口被覆盖后停帧 368s 不恢复（frame_stall frames=0
   // 实证）。改为指数重试直到补丁真正打上。
   startFrameWatchdog();
-  // M1 计量（2026-11-28）：主线程忙时按已知锚点扣减，残余算 M1 上界。与帧停
-  // 摆探针互补——一个回答「有没有出帧」，一个回答「没出帧时主线程在干什么」。
-  // 只在取证包（beta）或显式 query 下开：它是 10s 一行的高频账，正式包里跟
-  // 错误台账争同一个 1MB 轮转文件，会把真正的证据挤掉。
-  if (__APP_VERSION__.includes('beta') || new URLSearchParams(window.location.search).get('thread_time') === '1') {
-    startThreadTimeProbe();
-  }
-  // 版本自证（2026-11-27 判据）：日志里的探针行缺失曾让「包版本不对」被误读成
-  // 「探针没触发」。每个 boot 落一行版本，任何日志都能一眼确认跑的是哪个包。
-  void invoke('gui_perf_log', {
-    lines: [JSON.stringify({ ts: Date.now(), kind: 'version', version: __APP_VERSION__ })],
-  }).catch(() => { /* 尽力而为 */ });
   const applyOcclusionOff = async (attempt: number): Promise<void> => {
     try {
       const core = await loadTauriCore();
       if (!core) return;
       const applied = (await core.invoke('set_webview_occlusion_detection', { enabled: false })) === true;
-      void core.invoke('gui_perf_log', {
-        lines: [JSON.stringify({ ts: Date.now(), kind: attempt > 0 ? 'occlusion_retry' : 'occlusion', applied, attempt })],
-      }).catch(() => {});
       // 平台闸（2026-11-27 双窗口日志判例）：该开关是 macOS 专属（非 macOS
       // 恒 false），Windows 上的重试从根上是在重试一个不存在的开关——每窗
       // 4 条无效 retry 纯噪声。非 macOS 一次即停。
@@ -1851,59 +1817,6 @@ function dumpInputProfiles(): void {
 
 const profileGlobal = window as unknown as { __pureInputProfile: () => void };
 profileGlobal.__pureInputProfile = dumpInputProfiles;
-
-// ── Worker probe (P0-3) ──
-// 手动入口始终可用（devtools: await __pureWorkerProbe()）；自动跑认两个 dev 信号：
-// VITE_WORKER_PROBE=1 或 ?worker_probe=1。后者是 CLI 实际用的——tauri dev 的
-// beforeDevCommand 不保证把环境变量传给 Vite，而 --config 覆盖 devUrl 是确定的；
-// release 构建既没有该常量也不带 query，正式包不会多跑一轮 worker。
-const workerProbeGlobal = window as unknown as {
-  __pureWorkerProbe: (options?: { sessionId?: string }) => Promise<unknown>;
-};
-workerProbeGlobal.__pureWorkerProbe = async (options) => {
-  const { runWorkerProbe } = await import('./workerProbe');
-  return runWorkerProbe(options);
-};
-
-// P0-4：save_session 冻结取证。同样只认 dev query，release 不跑。
-const saveProbeRequested = new URLSearchParams(window.location.search).get('save_probe') === '1';
-if (saveProbeRequested) {
-  window.setTimeout(() => {
-    void (async () => {
-      const { runSaveProbe } = await import('./saveProbe');
-      const freezeMs = Number(new URLSearchParams(window.location.search).get('freeze_ms')) || 15_000;
-      await runSaveProbe({ freezeMs });
-    })();
-  }, 2500);
-}
-
-const workerProbeRequested = import.meta.env.VITE_WORKER_PROBE === '1'
-  || new URLSearchParams(window.location.search).get('worker_probe') === '1'
-  // beta 包自动跑一次 worker 探针（Windows 真机矩阵回填专用）：探针只读不改，
-  // boot 后 2.5s 执行并落 gui_perf.log；正式包（版本号无 beta）不跑。
-  || __APP_VERSION__.includes('beta');
-
-if (workerProbeRequested) {
-  window.setTimeout(() => {
-    void (async () => {
-      try {
-        const { runWorkerProbe, pickLongestSessionForProbe } = await import('./workerProbe');
-        // 真样本优先：启动窗里 chat 的会话号往往是新建/未恢复的，直接拿它会
-        // 读到不存在的会话并退合成样本（真实长会话 checkpoint 一直没测就是这个原因）。
-        const sessionId = await pickLongestSessionForProbe() ?? chat.getSessionId() ?? undefined;
-        const report = await runWorkerProbe({ sessionId });
-        const summary = report.workers
-          .map((worker) => (worker.ok
-            ? `${worker.label} 加载 ${Math.round(worker.loadMs ?? 0)}ms / 1MB ${Math.round(worker.oneMbMs ?? 0)}ms`
-            : `${worker.label} 失败：${worker.error ?? 'unknown'}`))
-          .join('；');
-        showToast(`worker probe：${summary}`, 15000);
-      } catch (err) {
-        showToast(`worker probe 失败：${err instanceof Error ? err.message : String(err)}`, 15000);
-      }
-    })();
-  }, 2500);
-}
 
 landingPrompt.addEventListener('input', () => {
   // Typing = human takeover: stop any pending auto-continue chain.

@@ -5529,17 +5529,11 @@ async fn disable_resize_hotzones(window: tauri::WebviewWindow) -> Result<(), Str
 ///      间闸从 50ms 拉长到 RESIZE_FEED_HOLD_MS(见 delta_flush_gate_ms),
 ///      给渲染进程留出排空同步链应答的窗口。合批只延迟不清内容,零丢失。
 ///   3. Windows 原子 SetWindowPos:位置+尺寸一次落地,主线程消息轮次减半。
-const RESIZE_STUCK_LOG_MS: u64 = 2_500;
 const RESIZE_FEED_HOLD_WINDOW_MS: u64 = 3_000;
 /// hold 期的时间腿永不触发、字节腿放大到 512KB——拖动期渲染管线完全静止,
 /// 只在拖动中内容更新批次极大时才放一条(防 OOM,不是节流)。
 const RESIZE_FEED_HOLD_TIME_MS: u128 = 1 << 40;
 const RESIZE_FEED_HOLD_BYTES: usize = 512 * 1024;
-/// 命令到达(invoke 投递)→闭包开始执行之间 = 主线程队列深度的直接测量;
-/// 闭包内 = SetWindowPos 执行时长。滞后执行(2026-11-25 真机:松手后窗口还
-/// 在滞后地继续动)= 主线程队列积压的目击,两段分开量才判得了案。
-static RESIZE_QUEUED_AT_MS: AtomicU64 = AtomicU64::new(0);
-static RESIZE_EXEC_ENTER_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_RESIZE_COMMAND_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// 前端 pointerdown 的预先断粮信号:比第一帧几何 invoke 更早,消掉按下
 /// 瞬间 in-flight 批次撞链。false 不清零——hold 窗口按最后活动时间自然
@@ -5579,120 +5573,6 @@ fn delta_flush_gates() -> (u128, usize) {
     (DELTA_FLUSH_MS * streams * streams, DELTA_FLUSH_BYTES)
 }
 
-/// 拖动挂起监控线程:只在主线程逗留 resize 命令超过阈值时落盘。主线程挂死
-/// 时它照常工作——这正是它存在的理由:主线程写不了自己的尸检报告。节流为
-/// 同一段挂起每秒一行,恢复时补一行 resize_unstuck,把「卡了多久」量出来。
-fn spawn_resize_watch_dog() {
-    std::thread::spawn(|| {
-        let path = format!("{}/.pure/gui_perf.log", pure_home_dir());
-        let mut last_q_log = 0u64;
-        let mut last_e_log = 0u64;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let now = unix_millis();
-            let queued = RESIZE_QUEUED_AT_MS.load(Ordering::Relaxed);
-            let exec = RESIZE_EXEC_ENTER_MS.load(Ordering::Relaxed);
-            // 队列段:到达了却迟迟没被执行 = 主线程队列积压(滞后执行的实锤)。
-            if queued != 0 && now.saturating_sub(queued) >= RESIZE_STUCK_LOG_MS
-                && now.saturating_sub(last_q_log) >= 1_000
-            {
-                last_q_log = now;
-                gui_perf_log_at(
-                    vec![format!(
-                        r#"{{"ts":{now},"kind":"resize_queue_stuck","heldMs":{}}}"#,
-                        now - queued
-                    )],
-                    &path,
-                );
-            }
-            // 执行段:闭包内逗留超阈值 = SetWindowPos 消息链内部挂。
-            if exec != 0 && now.saturating_sub(exec) >= RESIZE_STUCK_LOG_MS
-                && now.saturating_sub(last_e_log) >= 1_000
-            {
-                last_e_log = now;
-                gui_perf_log_at(
-                    vec![format!(
-                        r#"{{"ts":{now},"kind":"resize_exec_stuck","heldMs":{}}}"#,
-                        now - exec
-                    )],
-                    &path,
-                );
-            }
-        }
-    });
-}
-
-/// 主线程心跳：每 500ms 投递空闭包到主线程，测队列延迟。分诊用——
-/// M2/M3（主线程堵）时延迟秒级；M4（呈现停）时延迟仍是毫秒级。
-/// 同时每 5s 记一行窗口数（双窗口判例要确认「两个 WebView2 宿主」假设）。
-fn spawn_main_thread_heartbeat(app: tauri::AppHandle) {
-    std::thread::spawn(move || {
-        let path = format!("{}/.pure/gui_perf.log", pure_home_dir());
-        // 首行自证（2026-11-27 判据）：日志里没有这行 = 跑的不是带心跳的包，
-        // 别把「探针缺失」误读成「主线程没堵」。
-        gui_perf_log_at(
-            vec![format!(r#"{{"ts":{},"kind":"main_thread_heartbeat_started"}}"#, unix_millis())],
-            &path,
-        );
-        let mut stalled_logged = 0u64;
-        let mut last_window_count_log = 0u64;
-        let mut last_delta_stats_log = 0u64;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let sent_at = unix_millis();
-            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let flag = done.clone();
-            let _ = app.run_on_main_thread(move || {
-                flag.store(true, Ordering::Relaxed);
-            });
-            // 最多等 3s；超时视为主线程严重堵塞。
-            let deadline = unix_millis() + 3_000;
-            while !done.load(Ordering::Relaxed) && unix_millis() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let latency = unix_millis().saturating_sub(sent_at);
-            let now = unix_millis();
-            if latency >= 500 {
-                // 同一段堵塞每秒一行，别刷屏。
-                if now.saturating_sub(stalled_logged) >= 1_000 {
-                    stalled_logged = now;
-                    gui_perf_log_at(
-                        vec![format!(
-                            r#"{{"ts":{now},"kind":"main_thread_stall","latencyMs":{latency},"answered":{}}}"#,
-                            done.load(Ordering::Relaxed)
-                        )],
-                        &path,
-                    );
-                }
-            }
-            if now.saturating_sub(last_delta_stats_log) >= 10_000 {
-                last_delta_stats_log = now;
-                let sends = DELTA_SENDS.swap(0, Ordering::Relaxed);
-                let total_ms = DELTA_SEND_MS_TOTAL.swap(0, Ordering::Relaxed);
-                let max_ms = DELTA_SEND_MS_MAX.swap(0, Ordering::Relaxed);
-                if sends > 0 {
-                    gui_perf_log_at(
-                        vec![format!(
-                            r#"{{"ts":{now},"kind":"delta_stats","sends":{sends},"avgMs":{},"maxMs":{max_ms},"streams":{}}}"#,
-                            total_ms / sends.max(1),
-                            ACTIVE_DELTA_STREAMS.load(Ordering::Relaxed)
-                        )],
-                        &path,
-                    );
-                }
-            }
-            if now.saturating_sub(last_window_count_log) >= 5_000 {
-                last_window_count_log = now;
-                let windows = app.webview_windows().len();
-                gui_perf_log_at(
-                    vec![format!(r#"{{"ts":{now},"kind":"window_count","windows":{windows}}}"#)],
-                    &path,
-                );
-            }
-        }
-    });
-}
-
 #[tauri::command]
 async fn resize_window_nonmodal(
     window: tauri::WebviewWindow,
@@ -5715,14 +5595,9 @@ async fn resize_window_nonmodal(
         // SendMessage 上,主线程一忙雪上加霜。tauri 的 set_position+set_size
         // 是两次投递、两轮 WM_SIZE→put_Bounds;合一后轮次减半。DPI 取窗口
         // 当前值:多显示器跨 DPI 拖动时按目标屏实时换算,不按按下时的旧值。
-        // QUEUED 在闭包入口清零:到达→执行之间的时长就是主线程队列深度。
-        RESIZE_QUEUED_AT_MS.store(now, Ordering::Relaxed);
         let win = window.clone();
         let posted = window.run_on_main_thread(move || {
-            RESIZE_QUEUED_AT_MS.store(0, Ordering::Relaxed);
-            RESIZE_EXEC_ENTER_MS.store(unix_millis(), Ordering::Relaxed);
-            unsafe { atomic_resize_win(&win, width, height, x, y) };
-            RESIZE_EXEC_ENTER_MS.store(0, Ordering::Relaxed);
+            unsafe { atomic_resize_win(&win, width, height, x, y) }
         });
         // 投递失败(窗口已关)不报错:下一次拖帧会再试,报错反而打断拖拽节奏。
         let _ = posted;
@@ -14149,12 +14024,6 @@ const DELTA_FLUSH_MS: u128 = 50;
 /// 串行瓶颈，转发总量必须守恒（2026-11-27 双窗口判例：两窗口各 50ms 批
 /// = 40 条/秒跨进程注入，主线程饱和，save_session 排队 10s+ 超时）。
 static ACTIVE_DELTA_STREAMS: AtomicUsize = AtomicUsize::new(0);
-/// delta 投递账（2026-11-27 双窗冻结判例）：Channel::send 在 WebView2 上做
-/// 主线程 ExecuteScript，双窗时每条的成本可能随竞争上升。这里累计「条数 /
-/// 总毫秒 / 单条最大」——send 自身变慢是最直接的堵因，比推断可靠。
-static DELTA_SENDS: AtomicU64 = AtomicU64::new(0);
-static DELTA_SEND_MS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static DELTA_SEND_MS_MAX: AtomicU64 = AtomicU64::new(0);
 struct DeltaStreamGuard;
 impl Drop for DeltaStreamGuard {
     fn drop(&mut self) {
@@ -14283,16 +14152,7 @@ fn flush_delta_batch(
     *kind = 0;
     buf.clear();
     *flushed_at = Instant::now();
-    let t0 = Instant::now();
-    let sent = on_chunk.send(msg.to_string()).map(|_| true).map_err(|_| "cancelled".to_string());
-    let send_ms = t0.elapsed().as_millis() as u64;
-    DELTA_SENDS.fetch_add(1, Ordering::Relaxed);
-    DELTA_SEND_MS_TOTAL.fetch_add(send_ms, Ordering::Relaxed);
-    let prev_max = DELTA_SEND_MS_MAX.load(Ordering::Relaxed);
-    if send_ms > prev_max {
-        DELTA_SEND_MS_MAX.store(send_ms, Ordering::Relaxed);
-    }
-    sent
+    on_chunk.send(msg.to_string()).map(|_| true).map_err(|_| "cancelled".to_string())
 }
 
 /// True when a pending delta batch is due for the wire (size cap or time
@@ -14480,26 +14340,6 @@ mod error_log_tests {
         append_error_log_line_at("bootstrapped", &path_str, 1_000_000);
         assert!(path.exists());
         assert!(!dir.join("errors.log.old").exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn perf_log_appends_jsonl_lines_and_ignores_empty_batch() {
-        let dir = std::env::temp_dir().join(format!("pure-perflog-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("perf.log");
-        let path_str = path.to_string_lossy().into_owned();
-        // 空批次是常态（flush 被并发 flush 位拦下后也会进来）：no-op 不落空行。
-        gui_perf_log_at(vec![], &path_str);
-        assert!(!path.exists());
-        let line1 = r#"{"ts":1,"kind":"stream","beats":100,"p50":12,"p90":40,"max":80,"lenMax":32000}"#;
-        let line2 = r#"{"ts":2,"kind":"settle","beats":1,"p50":350,"p90":350,"max":350,"lenMax":145000}"#;
-        gui_perf_log_at(vec![line1.to_string(), line2.to_string()], &path_str);
-        let got = fs::read_to_string(&path).unwrap();
-        let mut it = got.lines();
-        assert_eq!(it.next().unwrap(), line1);
-        assert_eq!(it.next().unwrap(), line2);
-        assert_eq!(it.next(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -17610,24 +17450,7 @@ async fn save_session(
     model: Option<String>,
     provider: Option<String>,
 ) -> Result<usize, String> {
-    // 大载荷 IPC 取证（2026-11-27 双窗冻结判例）：快照是 MB 级参数，双窗各
-    // 周期性保存时，参数反序列化与回执投递都是主线程的大活。>256KB 落一行
-    // （体积、耗时），与 main_thread_stall 对齐就能点名「是不是它」。
-    let approx_bytes = snapshot.to_string().len();
-    let t0 = std::time::Instant::now();
-    let result = run_blocking(move || save_session_impl(session_id, snapshot, workspace, model, provider)).await;
-    if approx_bytes >= 256 * 1024 {
-        let path = format!("{}/.pure/gui_perf.log", pure_home_dir());
-        gui_perf_log_at(
-            vec![format!(
-                r#"{{"ts":{},"kind":"big_invoke","cmd":"save_session","bytes":{approx_bytes},"ms":{}}}"#,
-                unix_millis(),
-                t0.elapsed().as_millis()
-            )],
-            &path,
-        );
-    }
-    result
+    run_blocking(move || save_session_impl(session_id, snapshot, workspace, model, provider)).await
 }
 
 fn save_session_impl(
@@ -20998,22 +20821,6 @@ unsafe fn nudge_webview_frame(win: &tauri::WebviewWindow) {
     SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-#[tauri::command]
-fn gui_perf_log(lines: Vec<String>) {
-    if lines.is_empty() {
-        return;
-    }
-    let path = format!("{}/.pure/gui_perf.log", pure_home_dir());
-    gui_perf_log_at(lines, &path);
-}
-
-/// 测试可见的参数化变体：路径注入，测试不写真实 HOME。
-fn gui_perf_log_at(lines: Vec<String>, path: &str) {
-    for line in lines {
-        append_error_log_line(&line, path);
-    }
-}
-
 /// 台账轮转阈值——与 TS 侧 shared/errorLog.ts 的 ERROR_LOG_ROTATE_BYTES 同值。
 /// 跨语言共享一个常量的机制成本大于收益,两侧各自实现同一数字(1MB)。
 const ERROR_LOG_ROTATE_BYTES: u64 = 1_000_000;
@@ -21048,7 +20855,7 @@ fn append_error_log_line_at(line: &str, path: &str, max_bytes: u64) {
         let _ = std::fs::create_dir_all(parent);
     }
     // 单次 write + 进程内锁(2026-11-26 判例):旧实现 line 与换行分两次
-    // write,多命令并发调 gui_error_log/gui_perf_log 时行交错,日志里出现
+    // write,多命令并发调 gui_error_log 时行交错,日志里出现
     // "sourcind" 这类字段名截断的损坏 JSON。行+换行拼一次 write_all,
     // append 模式下单次 syscall 原子;进程内锁再挡住不同命令线程的并发面。
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -21226,8 +21033,6 @@ fn show_all_windows(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    // 拖动挂起监控线程(2026-11-25 真机判例):主线程挂死时它替主线程落尸检报告。
-    spawn_resize_watch_dog();
     tauri::Builder::default()
         // 单实例锁：官方文档要求它必须是第一个注册的插件。回调把已有实例
         // 带回前台（自己那次启动随即退出）。
@@ -21461,14 +21266,6 @@ pub fn run() {
                 *slot = Some(tray_icon);
             }
 
-            // 主线程心跳（2026-11-27 双窗口冻结判例）：卡死取证此前只有 JS 侧
-            // frame_stall——但 JS 侧探针本身也走主线程队列，主线程被堵时它同样
-            // 停摆，「M2/M3（主线程堵）vs M4（呈现停）」分不出来。这里用监控
-            // 线程直接测主线程队列延迟：每 500ms 投递一个空闭包，量它多久才被
-            // 执行。>500ms 持续 = 主线程真堵；一直 <100ms 而 frame_stall 在 =
-            // 呈现停（nudge 才有效）。
-            spawn_main_thread_heartbeat(_app.handle().clone());
-
             Ok(())
         })
         // Roadmap 5.1 + the 2026-09-17 close policy (option A): the red
@@ -21529,8 +21326,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // GUI diagnostics: uncaught JS error ledger (~/.pure/gui_errors.log)
             gui_error_log,
-            // GUI perf telemetry: aggregated render-cost samples (~/.pure/gui_perf.log)
-            gui_perf_log,
             // macOS: disable WKWebView occlusion-based render suspension (frozen-frame fix)
             set_webview_occlusion_detection,
             // 呈现冻结自愈：frameWatchdog 停帧超阈值时强制重布局重绘制
