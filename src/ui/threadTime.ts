@@ -131,6 +131,17 @@ export function startThreadTimeProbe(): () => void {
   let busyMs = 0;
   let maxLagMs = 0;
   let beats = 0;
+  // 上一行没写进去的次数。主线程一堵，perf 行自己就先丢（走 invoke），于是
+  // 日志上的「断行」同时对应「JS 停了」和「写路径排队」两种情形；把丢掉的
+  // 行数带到下一行里，才分得开（2026-11-28 双窗判例）。
+  let lostWrites = 0;
+  const emit = (payload: Record<string, unknown>): void => {
+    const lost = lostWrites;
+    lostWrites = 0;
+    void logPerfLine({ ...payload, lostWrites: lost }).then((ok) => {
+      if (!ok) lostWrites += lost + 1;
+    });
+  };
 
   const tick = (): void => {
     if (stopped) return;
@@ -146,7 +157,7 @@ export function startThreadTimeProbe(): () => void {
 
     if (lag >= THREAD_STALL_MS) {
       const breakdown = sumIntervals(intervals, now - lag, now);
-      void logPerfLine({
+      emit({
         kind: 'thread_stall',
         lagMs: Math.round(lag),
         renderMs: breakdown.byBucket.render,
@@ -158,7 +169,7 @@ export function startThreadTimeProbe(): () => void {
     if (now - windowStart >= THREAD_WINDOW_MS) {
       const breakdown = sumIntervals(intervals, windowStart, now);
       // 理论上 beats 不会为 0（计时器一启动就在计数），留着兜底。
-      if (beats > 0) void logPerfLine({
+      if (beats > 0) emit({
         kind: 'thread_time',
         windowMs: now - windowStart,
         tickMs: Math.round(baseline),

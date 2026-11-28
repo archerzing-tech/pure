@@ -41,14 +41,36 @@ export async function logBootSample(ms: number, splash: 'dismissed' | 'forced'):
   }
 }
 
-/** 单行落盘（threadTime 这类「一行一结论」的探针复用；失败静默）。 */
-export async function logPerfLine(payload: Record<string, unknown>): Promise<void> {
+/** 单行落盘（threadTime 这类「一行一结论」的探针复用；失败静默）。
+ *  返回是否真的写进去了：失败仍然不抛，但调用方可以据此记「丢了几行」——
+ *  主线程一堵，perf 行自己就先丢，丢了多少必须能被下一行说出来（2026-11-28
+ *  双窗判例：断行 122 秒，分不清是 JS 停了还是写路径排队，只能靠计数补）。 */
+export async function logPerfLine(payload: Record<string, unknown>): Promise<boolean> {
   try {
     const core = await loadTauriCore();
-    if (core) await core.invoke('gui_perf_log', { lines: [JSON.stringify({ ts: Date.now(), ...payload })] });
+    if (!core) return false;
+    await core.invoke('gui_perf_log', { lines: [JSON.stringify({ ts: Date.now(), ...payload })] });
+    return true;
   } catch {
     // 埋点是尽力而为：命令不可用/写盘失败都不该有可观察的失败面。
+    return false;
   }
+}
+
+/** 该不该在这一拍落盘（纯函数，测试缝）。拍数达标优先；否则看时间窗，
+ *  低流量场景（一拍几秒的流式、跑一整个回合都攒不满 100 拍）只有时间窗
+ *  能兜住——在此之前 `flushEveryMs` 是从没被读过的参数，注释与代码说反了，
+ *  实测结果就是「流了 5 分钟却一行 `stream` 都没有」。 */
+export function shouldFlush(
+  sampleCount: number,
+  firstAt: number,
+  now: number,
+  flushEveryBeats: number,
+  flushEveryMs: number,
+): boolean {
+  if (sampleCount <= 0) return false;
+  if (sampleCount >= flushEveryBeats) return true;
+  return firstAt > 0 && now - firstAt >= flushEveryMs;
 }
 
 /** 聚合器工厂：样本攒到 flushEveryBeats 个或首样本起 flushEveryMs 到期，
@@ -99,7 +121,7 @@ export function createPerfAggregator(
       lens.push(textLen);
       // 拍数达标立即落；时间窗到期靠下一拍顺带触发（不挂独立 timer——
       // 低流量时段少一个常驻 interval）。
-      if (samples.length >= flushEveryBeats) void flush();
+      if (shouldFlush(samples.length, firstAt, Date.now(), flushEveryBeats, flushEveryMs)) void flush();
     },
     flushNow(): Promise<void> {
       return flush();

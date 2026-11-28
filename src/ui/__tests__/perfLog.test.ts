@@ -2,7 +2,7 @@
 // __TAURI_INTERNALS__）下 flush 走静默 no-op 路径——恰好覆盖「埋点永不
 // 抛」的契约；行格式与百分位逻辑在此钉死。
 import { describe, it, expect } from 'bun:test';
-import { createPerfAggregator, percentileFromSorted } from '../perfLog';
+import { createPerfAggregator, percentileFromSorted, shouldFlush } from '../perfLog';
 
 describe('percentileFromSorted', () => {
   it('空数组返回 0（不产 NaN）', () => {
@@ -41,5 +41,25 @@ describe('createPerfAggregator（无桥静默契约）', () => {
     agg.record(5, 100);
     // 同时发起多个 flush：flushing 位串行化，不抛不重复。
     await Promise.all([agg.flushNow(), agg.flushNow(), agg.flushNow()]);
+  });
+});
+
+describe('shouldFlush（时间窗那条腿曾经根本不存在）', () => {
+  it('空样本永不落盘', () => {
+    expect(shouldFlush(0, 0, 10_000, 100, 60_000)).toBe(false);
+  });
+
+  it('拍数达标即落，与时间无关', () => {
+    expect(shouldFlush(100, 1_000, 1_001, 100, 60_000)).toBe(true);
+  });
+
+  it('拍数不足但时间窗到期要落（低流量流式全靠这条）', () => {
+    // 实测判例：24 拍/10s 的流式持续 5 分钟，攒不满 100 拍 → 一行 stream 都没有。
+    expect(shouldFlush(24, 1_000, 61_000, 100, 60_000)).toBe(true);
+    expect(shouldFlush(24, 1_000, 60_999, 100, 60_000)).toBe(false);
+  });
+
+  it('首样本时间未知时不按时间窗落', () => {
+    expect(shouldFlush(3, 0, 999_999, 100, 60_000)).toBe(false);
   });
 });
