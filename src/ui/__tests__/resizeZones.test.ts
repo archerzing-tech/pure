@@ -15,6 +15,7 @@ import {
   RESIZE_MIN_WIDTH,
   setNonModalResizeAction,
   setResizeAction,
+  setResizeSender,
   setupResizeZones,
   type ResizeDirection,
   type ResizeGeometry,
@@ -66,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   setResizeAction();
   setNonModalResizeAction();
+  setResizeSender();
   document.body.innerHTML = '';
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   delete (navigator as unknown as Record<string, unknown>).platform; // 拆掉用例钉的平台
@@ -184,6 +186,32 @@ describe('setupResizeZones', () => {
     expect(nonModalGeometries.length).toBeGreaterThan(0);
     // 上边缘向下拖 38px = 高度收 38、y 增 38（对边钉住）。
     expect(nonModalGeometries[0]).toEqual({ width: 1200, height: 762, x: 100, y: 118 });
+    pup();
+  });
+
+  it('single-flight: 一帧在飞时只留最新几何，回来再发那一份', async () => {
+    setNonModalResizeAction(); // 回到真实的发送队列
+    const sent: ResizeGeometry[] = [];
+    let release: () => void = () => {};
+    setResizeSender(async (g) => {
+      sent.push(g);
+      await new Promise<void>((r) => { release = r; });
+    });
+    setupResizeZones();
+    pdown(zone('e'), 1199, 400);
+    await tick(); // 起始几何落地
+    // 主线程不排水时，JS 侧不能跟着无限排队：只有第一拍在飞。
+    for (let i = 1; i <= 12; i += 1) {
+      pmove(1199 + i * 5, 400);
+      await tick();
+    }
+    expect(sent.length).toBe(1);
+    release();
+    await tick();
+    // 回来的那一拍直接带最新几何（12 拍后的 dx=60 → 宽 1260），中间帧被丢掉。
+    expect(sent.length).toBe(2);
+    expect(sent[1].width).toBe(1260);
+    release();
     pup();
   });
 

@@ -5522,9 +5522,10 @@ async fn disable_resize_hotzones(window: tauri::WebviewWindow) -> Result<(), Str
 /// delta 喂食:渲染进程队列永不空,SetWindowPos→put_Bounds 同步链的应答排
 /// 在后面饿死,宿主主线程停泵,窗口「未响应」,所有 invoke 断(save_session
 /// 10s 超时是同一死法的轻症)。对策三件:
-///   1. RESIZE_WATCH_ENTER_MS + 监控线程:主线程在命令内逗留超阈值时落盘取
-///      证——挂死时主线程自己写不了日志,监控线程能,还能量出「卡 N 秒恢复」
-///      还是「永久死」。
+///   1. 几何合批(2026-11-29 双窗卡顿判例):主线程一旦停泵,逐帧投递只会在
+///      它前面越积越深;恢复时积压的每一帧都要连做一次 SetWindowPos→WM_SIZE
+///      →put_Bounds→前端 resize 回调,新活又插队尾,永远排不完。改为每窗只留
+///      最新几何:队列里最多一次投递、每轮最多一次 SetWindowPos。
 ///   2. LAST_RESIZE_COMMAND_AT_MS:拖动中(含 settle 后窗口)把 delta 喂食时
 ///      间闸从 50ms 拉长到 RESIZE_FEED_HOLD_MS(见 delta_flush_gate_ms),
 ///      给渲染进程留出排空同步链应答的窗口。合批只延迟不清内容,零丢失。
@@ -5592,15 +5593,9 @@ async fn resize_window_nonmodal(
     {
         // 位置+尺寸一次原子 SetWindowPos,主线程执行——SetWindowPos 的消息链
         // 必须落在窗口所属线程;从命令线程(tokio)直接调会把当前线程吊在
-        // SendMessage 上,主线程一忙雪上加霜。tauri 的 set_position+set_size
-        // 是两次投递、两轮 WM_SIZE→put_Bounds;合一后轮次减半。DPI 取窗口
-        // 当前值:多显示器跨 DPI 拖动时按目标屏实时换算,不按按下时的旧值。
-        let win = window.clone();
-        let posted = window.run_on_main_thread(move || {
-            unsafe { atomic_resize_win(&win, width, height, x, y) }
-        });
-        // 投递失败(窗口已关)不报错:下一次拖帧会再试,报错反而打断拖拽节奏。
-        let _ = posted;
+        // SendMessage 上,主线程一忙雪上加霜。几何先进合批队列,主线程队列里
+        // 因此永远不会排着几十帧过期的尺寸。
+        queue_resize(&window, [width, height, x, y]);
         Ok(())
     }
     #[cfg(not(windows))]
@@ -5614,6 +5609,68 @@ async fn resize_window_nonmodal(
                     .map_err(|e| e.to_string())
             });
         r
+    }
+}
+
+/// 待落地的窗口几何(每窗最多一份)。拖动帧从命令线程(tokio)来,主线程随时
+/// 可能已经不排水——队列必须是有界的,否则积压只会越滚越大。
+#[cfg(windows)]
+static PENDING_RESIZES: StdMutex<Vec<(String, tauri::WebviewWindow, [f64; 4])>> =
+    StdMutex::new(Vec::new());
+/// 主线程队列里是否已有一轮落地在途。用来把「每窗每帧一次投递」压成「一轮一次」。
+#[cfg(windows)]
+static RESIZE_FLUSH_SCHEDULED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 记下该窗口的最新几何,并保证主线程队列里只有一个落地任务。
+#[cfg(windows)]
+fn queue_resize(window: &tauri::WebviewWindow, geometry: [f64; 4]) {
+    let label = window.label().to_string();
+    {
+        let mut pending = PENDING_RESIZES.lock().unwrap_or_else(|e| e.into_inner());
+        match pending.iter_mut().find(|(l, _, _)| *l == label) {
+            Some(slot) => slot.2 = geometry,
+            None => pending.push((label, window.clone(), geometry)),
+        }
+    }
+    if RESIZE_FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = window.app_handle().clone();
+    // 投递失败(窗口已关)不报错:下一次拖帧会再试,报错反而打断拖拽节奏。
+    let _ = app.run_on_main_thread(flush_pending_resizes);
+}
+
+/// 主线程侧:一轮把队列排空,每个窗口最多一次 SetWindowPos。
+#[cfg(windows)]
+fn flush_pending_resizes() {
+    loop {
+        let next = {
+            let mut pending = PENDING_RESIZES.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_empty() { None } else { Some(pending.remove(0)) }
+        };
+        let Some((label, win, fallback)) = next else {
+            // 清标志与下一次入队之间存在竞态:清完再看一眼,还有活就自己接着
+            // 跑,否则可能没人再投递,几何永远卡在队列里。
+            RESIZE_FLUSH_SCHEDULED.store(false, Ordering::Release);
+            let idle = {
+                let pending = PENDING_RESIZES.lock().unwrap_or_else(|e| e.into_inner());
+                pending.is_empty()
+            };
+            if idle || RESIZE_FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
+                break;
+            }
+            continue;
+        };
+        // 落地期间同一窗口可能又排了新几何:取最新那份,别白做一遍。
+        let geometry = {
+            let mut pending = PENDING_RESIZES.lock().unwrap_or_else(|e| e.into_inner());
+            match pending.iter().position(|(l, _, _)| *l == label) {
+                Some(i) => pending.remove(i).2,
+                None => fallback,
+            }
+        };
+        unsafe { atomic_resize_win(&win, geometry[0], geometry[1], geometry[2], geometry[3]) };
     }
 }
 
@@ -20755,11 +20812,6 @@ fn set_webview_occlusion_detection(window: tauri::WebviewWindow, enabled: bool) 
     }
 }
 
-/// 性能埋点台账（~/.pure/gui_perf.log）：JSONL append + 轮转，与
-/// gui_error_log 同机制、文件分开——错误台账语义是「错误」，性能样本混入
-/// 会污染 `pure errors` 的对账语义。行内容由 TS 侧 perfLog 聚合后才写
-/// （流式每 100 拍 / 完成态每 20 条一行，写盘频率与热路径解耦），Rust 不
-/// 解析。失败静默——埋点永远不能成为新的性能问题。
 /// 呈现冻结自愈（2026-11-26 真机判例）：WKWebView 呈现管线冻结——四进程
 /// 全活全空闲、AX 可读 DOM、JS 可跑（watchdog 在落日志），但 rAF/BeginFrame
 /// 不再来（frame_stall frames=0 长达 368s），画面冻在旧帧。触发面是 occlusion
@@ -20803,22 +20855,25 @@ fn webview_frame_nudge(window: tauri::WebviewWindow) -> Result<bool, String> {
     }
 }
 
-/// Windows 专用：宽度抖动强制 WebView2 重排+重合成。失败静默——nudge 是
-/// 兜底唤醒，下一轮 watchdog 会再试。
+/// Windows 专用：只投一次重绘请求，绝不动窗口几何。2026-11-29 判例：这里
+/// 原来是宽度 ±1px 抖动（两次 SetWindowPos）——WebView2 已经不健康时，
+/// SetWindowPos 会走进 put_Bounds 的同步应答等待，恰好把想救的主线程钉死；
+/// 而抖动本身还制造一轮 WM_SIZE→前端 resize 回调，噪声大过收益。重绘请求
+/// 不阻塞、不产生 resize 语义，救不活也只是白跑一次，下一轮 watchdog 会再试。
 #[cfg(windows)]
 unsafe fn nudge_webview_frame(win: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
+    // 0.59 里两个重绘 API 都挂在 Gdi 下，不在 WindowsAndMessaging。
+    use windows_sys::Win32::Graphics::Gdi::{
+        InvalidateRect, RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_NOERASE,
+    };
     let Ok(handle) = win.hwnd() else { return };
     let hwnd = handle.0;
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if GetWindowRect(hwnd, &mut rect) == 0 {
-        return;
-    }
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w + 1, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    let rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // 不带 RDW_UPDATENOW：同步 WM_PAINT 等于在主线程上再等一次绘制，正是要躲的。
+    InvalidateRect(hwnd, &rect, 0);
+    // hrgnupdate 是 *mut HRGN:null_mut,不是 null。
+    RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
 }
 
 /// 台账轮转阈值——与 TS 侧 shared/errorLog.ts 的 ERROR_LOG_ROTATE_BYTES 同值。

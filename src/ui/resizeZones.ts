@@ -300,9 +300,17 @@ async function resizeWith(dir: ResizeDirection): Promise<void> {
   }
 }
 
-/** 每帧一次 IPC,把一个完整的几何交给 Rust 一次落地。窗口侧不并发多个调用:
- *  rAF 已经把同一帧内的多次 pointermove 合成一次。 */
-async function invokeResize(geometry: ResizeGeometry): Promise<void> {
+/** 真正把一帧几何交给 Rust。测试缝：单飞队列的行为要能在无 Tauri 的
+ *  环境里用可控 sender 验证。 */
+let resizeSender: (geometry: ResizeGeometry) => Promise<void> = sendResizeViaTauri;
+
+export function setResizeSender(sender?: (geometry: ResizeGeometry) => Promise<void>): void {
+  resizeSender = sender ?? sendResizeViaTauri;
+  resizeInFlight = false;
+  pendingResize = null;
+}
+
+async function sendResizeViaTauri(geometry: ResizeGeometry): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     // 显式铺开字段：ResizeGeometry 没有索引签名，直接传会卡 InvokeArgs。
@@ -315,4 +323,29 @@ async function invokeResize(geometry: ResizeGeometry): Promise<void> {
   } catch (err) {
     console.warn('[resize-zones] resize_window_nonmodal failed:', err);
   }
+}
+
+/** 单飞 + 最新帧胜利（2026-11-29 双窗卡顿判例）：一次拖动按 15fps 发几何，
+ *  主线程一旦不排水，每帧一条 invoke 只会在它前面越积越深——恢复时逐帧
+ *  SetWindowPos 又要连做几十轮，WM_SIZE→put_Bounds→前端 resize 回调再叠
+ *  一层，积压反而越消化越多。这里保证同一时刻只有一次 IPC 在飞，期间来的
+ *  几何只留最新一份：被丢掉的中间帧本来就过期了，落地最后那一份就够。 */
+let resizeInFlight = false;
+let pendingResize: ResizeGeometry | null = null;
+
+function invokeResize(geometry: ResizeGeometry): void {
+  pendingResize = geometry;
+  if (resizeInFlight) return;
+  resizeInFlight = true;
+  void (async () => {
+    try {
+      while (pendingResize) {
+        const next = pendingResize;
+        pendingResize = null;
+        await resizeSender(next);
+      }
+    } finally {
+      resizeInFlight = false;
+    }
+  })();
 }
