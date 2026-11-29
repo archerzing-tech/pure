@@ -5345,10 +5345,121 @@ static_regex!(
 
 fn which_in_path(name: &str) -> Option<String> {
     let path_env = std::env::var("PATH").ok()?;
+    let names = executable_names(name);
     std::env::split_paths(&path_env)
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// 裸命令名 → 可执行文件名的候选。Windows 必须自己套 PATHEXT（进程内拼路径
+/// 不会像 cmd/where 那样自动补 `.exe`）：否则 `chrome`、`msedge` 这类裸名在
+/// Windows 上永远不是文件，browser/screenshot 会误报「没有可用 Chrome」。
+fn executable_names(name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    if !name.contains('.') {
+        let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let mut names = vec![name.to_string()];
+        names.extend(
+            raw.split(';')
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!("{name}{}", ext.to_ascii_lowercase())),
+        );
+        return names;
+    }
+    vec![name.to_string()]
+}
+
+/// 展开 Windows 候选路径里的 `%VAR%`（用户级安装点如 `%LOCALAPPDATA%`）。
+/// lookup 注入是为了保持纯函数、跨平台可测；查不到原样保留。
+fn expand_percent_vars(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push('%');
+            out.push_str(after);
+            return out;
+        };
+        match lookup(&after[..end]) {
+            Some(value) => out.push_str(&value),
+            None => {
+                out.push('%');
+                out.push_str(&after[..end]);
+                out.push('%');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod chrome_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn expand_percent_vars_expands_known_and_keeps_unknown() {
+        let lookup = |name: &str| {
+            (name == "LOCALAPPDATA").then(|| "C:\\Users\\me\\AppData\\Local".to_string())
+        };
+        assert_eq!(
+            expand_percent_vars("%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe", lookup),
+            "C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"
+        );
+        assert_eq!(expand_percent_vars("%NOPE%\\x.exe", lookup), "%NOPE%\\x.exe");
+        assert_eq!(expand_percent_vars("/usr/bin/chromium", lookup), "/usr/bin/chromium");
+        // 落单的 % 不能吞掉后面的内容。
+        assert_eq!(expand_percent_vars("%LOCALAPPDATA", lookup), "%LOCALAPPDATA");
+    }
+
+    #[test]
+    fn executable_names_keeps_bare_names_outside_windows() {
+        let names = executable_names("chromium");
+        assert_eq!(names[0], "chromium");
+        #[cfg(not(windows))]
+        assert_eq!(names.len(), 1);
+    }
+}
+
+/// Linux 上的「系统默认打开方式」。不下死 `/usr/bin/xdg-open`：NixOS、Flatpak
+/// 沙箱、极简安装里它常常不在那个位置，先按 PATH 找，找不到再回退旧路径。
+#[cfg(target_os = "linux")]
+fn linux_opener() -> String {
+    which_in_path("xdg-open").unwrap_or_else(|| "/usr/bin/xdg-open".to_string())
+}
+
+/// Windows 打开默认程序：走 ShellExecuteW，不拼 `cmd /C start`。后者把目标
+/// 交给 cmd 解析，路径里带 `&` `^` `(` 会被当成命令分隔符（"R&D" 这种目录
+/// 直接炸），而 start 的退出码也不可信。ShellExecuteW 的返回值 >32 才算成功，
+/// 与退出码不是一个刻度，所以这里直接返回 Result。
+#[cfg(windows)]
+fn shell_open(target: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let operation: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("open failed: {}", target))
+    }
 }
 
 /// First existing candidate: absolute paths checked as-is, bare names
@@ -5363,11 +5474,12 @@ async fn find_chrome(candidates: Vec<String>) -> Result<Option<String>, String> 
             if candidate.is_empty() {
                 continue;
             }
-            if candidate.contains('/') || candidate.contains('\\') {
-                if std::path::Path::new(candidate).exists() {
-                    return Ok(Some(candidate.clone()));
+            let expanded = expand_percent_vars(candidate, |name| std::env::var(name).ok());
+            if expanded.contains('/') || expanded.contains('\\') {
+                if std::path::Path::new(&expanded).exists() {
+                    return Ok(Some(expanded));
                 }
-            } else if let Some(found) = which_in_path(candidate) {
+            } else if let Some(found) = which_in_path(&expanded) {
                 return Ok(Some(found));
             }
         }
@@ -20286,30 +20398,27 @@ async fn open_path(path: String) -> Result<(), String> {
     // Async so a slow launcher never blocks the main thread. Keep the command
     // path explicit for packaged apps launched from Finder.
     #[cfg(target_os = "macos")]
-    let status = TokioCommand::new("/usr/bin/open")
+    let outcome = TokioCommand::new("/usr/bin/open")
         .arg(&target)
         .status()
-        .await;
-    #[cfg(target_os = "linux")]
-    let status = TokioCommand::new("/usr/bin/xdg-open")
-        .arg(&target)
-        .status()
-        .await;
-    // explorer.exe is fire-and-forget and returns exit code 1 even on success,
-    // so `cmd /C start "" <target>` is used instead: it hands files, folders
-    // and URLs to the default app with a reliable exit code.
-    #[cfg(target_os = "windows")]
-    let status = silent_child_tokio(TokioCommand::new("cmd"))
-        .args(["/C", "start", ""])
-        .arg(&target)
-        .status()
-        .await;
-
-    status
+        .await
         .map_err(|e| format!("open_path: {}", e))?
         .success()
         .then_some(())
-        .ok_or_else(|| format!("open failed: {}", target))
+        .ok_or_else(|| format!("open failed: {}", target));
+    #[cfg(target_os = "linux")]
+    let outcome = TokioCommand::new(linux_opener())
+        .arg(&target)
+        .status()
+        .await
+        .map_err(|e| format!("open_path: {}", e))?
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("open failed: {}", target));
+    #[cfg(target_os = "windows")]
+    let outcome = shell_open(&target);
+
+    outcome
 }
 
 /// What `reveal_path` hands the OS: the path itself when it exists, else the
@@ -20377,37 +20486,51 @@ async fn reveal_path(path: String) -> Result<RevealOutcome, String> {
         .ok_or_else(|| format!("reveal_path: nothing exists along {}", expanded))?;
     let is_dir = std::path::Path::new(&target).is_dir();
 
+    // 各平台统一成「是否成功」的布尔：mac/Linux 看退出码，Windows 目录走
+    // ShellExecuteW（没有退出码），文件走 explorer /select。
     #[cfg(target_os = "macos")]
-    let status = if is_dir {
+    let ok = if is_dir {
         // A directory: open it (−R would select it in the grandparent instead).
         TokioCommand::new("/usr/bin/open").arg(&target).status().await
     } else {
         // A file: reveal it in its folder with selection.
         TokioCommand::new("/usr/bin/open").arg("-R").arg(&target).status().await
-    };
+    }
+    .map_err(|e| format!("reveal_path: {}", e))?
+    .success();
+    // xdg-open 没有「选中」语义：传文件会拿默认应用把它打开，那和 open_path
+    // 一样，从「打开所在文件夹」的按钮点过去是错的。文件就落到它的父目录。
     #[cfg(target_os = "linux")]
-    let status = TokioCommand::new("/usr/bin/xdg-open").arg(&target).status().await;
-    // explorer /select highlights the file in its folder; for a directory
-    // fall through to the same `start` wrapper open_path uses.
-    #[cfg(target_os = "windows")]
-    let status = if is_dir {
-        silent_child_tokio(TokioCommand::new("cmd"))
-            .args(["/C", "start", ""])
-            .arg(&target)
+    let ok = {
+        let dir_target = if is_dir {
+            target.clone()
+        } else {
+            std::path::Path::new(&target)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.clone())
+        };
+        TokioCommand::new(linux_opener())
+            .arg(&dir_target)
             .status()
             .await
+            .map_err(|e| format!("reveal_path: {}", e))?
+            .success()
+    };
+    #[cfg(target_os = "windows")]
+    let ok = if is_dir {
+        shell_open(&target).is_ok()
     } else {
         silent_child_tokio(TokioCommand::new("explorer"))
             .arg("/select,")
             .arg(&target)
             .status()
             .await
+            .map_err(|e| format!("reveal_path: {}", e))?
+            .success()
     };
 
-    status
-        .map_err(|e| format!("reveal_path: {}", e))?
-        .success()
-        .then_some(RevealOutcome { opened: target.clone(), stale })
+    ok.then_some(RevealOutcome { opened: target.clone(), stale })
         .ok_or_else(|| format!("reveal failed: {}", target))
 }
 
@@ -21315,10 +21438,29 @@ pub fn run() {
             if let Some(icon) = _app.default_window_icon().cloned() {
                 tray = tray.icon(icon);
             }
-            let tray_icon = tray.build(handle)?;
+            // Linux 的托盘走 StatusNotifier/libappindicator：GNOME 没装扩展、精简
+            // 发行版没有宿主时 build() 直接失败。原来这个 `?` 会把整个 setup 拖垮
+            // （应用根本起不来），而托盘只是「回来」的多条路之一——关窗在
+            // Windows/Linux 上是最小化，任务栏照样能恢复。失败记进错误台账，应用
+            // 继续活。
             // 5.3: update_tray_sessions rebuilds this menu — keep the handle.
-            if let Ok(mut slot) = _app.state::<TrayHandle>().0.lock() {
-                *slot = Some(tray_icon);
+            match tray.build(handle) {
+                Ok(tray_icon) => {
+                    if let Ok(mut slot) = _app.state::<TrayHandle>().0.lock() {
+                        *slot = Some(tray_icon);
+                    }
+                }
+                Err(err) => {
+                    let line = serde_json::json!({
+                        "ts": unix_millis(),
+                        "source": "rust",
+                        "kind": "tray_unavailable",
+                        "message": err.to_string(),
+                    })
+                    .to_string();
+                    let path = format!("{}/.pure/gui_errors.log", pure_home_dir());
+                    append_error_log_line(&line, &path);
+                }
             }
 
             Ok(())

@@ -15,7 +15,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CdpSession } from './cdpSession';
-import { allChromeCandidates } from './chromeCandidates';
+import { allChromeCandidates, expandEnvTokens } from './chromeCandidates';
 
 export { CdpSession, type CdpMessage } from './cdpSession';
 export { allChromeCandidates } from './chromeCandidates';
@@ -32,12 +32,13 @@ export function findChromePath(explicit?: string): string | null {
   const { paths, whichNames } = allChromeCandidates();
   // 全量候选（含其他平台的路径）过一遍也无妨——exists 直接 miss；显式参数
   // 仍排最前。
-  const candidates = [explicit, ...paths];
+  const candidates = [explicit, ...paths].map((c) => (c ? expandEnvTokens(c) : c));
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) return candidate;
   }
   for (const name of whichNames) {
-    const found = Bun.which(name);
+    // Windows 的 Bun.which 不保证套 PATHEXT，带不上 .exe 就再试一次。
+    const found = Bun.which(name) ?? (name.includes('.') ? null : Bun.which(`${name}.exe`));
     if (found) return found;
   }
   return null;

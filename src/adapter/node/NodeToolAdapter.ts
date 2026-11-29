@@ -54,6 +54,7 @@ import { cliFetch, hostMatchesNoProxy, isPrivateHost, parseProxy } from '../../s
 import { extractMetaRefreshUrl, extractPdfText, extractPdfViaPdftotext, fetchWithRetry, refererFor, resolveRedirectTarget, scrapeViaFirecrawl, scrapeViaWayback } from './fetchFallback';
 import { extractFileText, decodeTextBytes, MAX_SEARCH_FILE_BYTES } from './fileText';
 import { BROWSER_UA } from '../../shared/platformUa';
+import { expandEnvTokens } from '../../channels/rasterize/chromeCandidates';
 import { isThirdPartyPath, THIRD_PARTY_DIR_NAMES } from '../../shared/thirdPartyScope';
 import { ProbeGuardError, diagnoseNetwork, renderProbeReport, renderProbeReportForHuman } from '../../shared/node/netProbe';
 import { switchPackageSource } from '../../shared/node/sourceSwitcher';
@@ -3130,12 +3131,16 @@ export class NodeToolAdapter implements ToolAdapter {
 
   /** ToolRuntime primitive: existence probe the CLI host can do directly. */
   async resolveExecutable(candidates: string[]): Promise<string | null> {
-    for (const candidate of candidates) {
-      if (!candidate) continue;
+    for (const raw of candidates) {
+      if (!raw) continue;
+      // %LOCALAPPDATA% 这类用户级安装点：宿主能读环境变量，WebView 不能。
+      const candidate = expandEnvTokens(raw);
       if (candidate.includes('/') || candidate.includes('\\')) {
         if (existsSync(candidate)) return candidate;
       } else {
-        const found = Bun.which(candidate);
+        // Windows 的 Bun.which 不保证套 PATHEXT，带不上 .exe 就再试一次。
+        const found = Bun.which(candidate)
+          ?? (candidate.includes('.') ? null : Bun.which(`${candidate}.exe`));
         if (found) return found;
       }
     }
