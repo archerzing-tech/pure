@@ -50,6 +50,20 @@ jobs:
       - name: Stage AGENTS.md next to tauri.conf.json
         run: cp AGENTS.md src-tauri/AGENTS.md
 
+      # 标签与 package.json 版本必须一致：v4.11.2 那次就是这样坏掉的——tag 落在
+      # 一份 version=4.11.5-beta 的树上，产物装成 v4.11.2，latest.json 里
+      # windows 条目的签名还写着 pure_4.11.5-beta_x64-setup.exe。签名与声明版本
+      # 对不上，应用内更新会下载到一包「版本号更旧、签名更陌生」的东西。
+      - name: Guard — release tag matches package.json version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' package.json | head -1)"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag '$TAG' != package.json version '$PKG' — bump the version before tagging, or tag the right commit"
+            exit 1
+          fi
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -172,6 +186,20 @@ jobs:
       # 不拷贝 tauri-build 的 build.rs 直接报 resource path doesn't exist。
       - name: Stage AGENTS.md next to tauri.conf.json
         run: cp AGENTS.md src-tauri/AGENTS.md
+
+      # 标签与 package.json 版本必须一致：v4.11.2 那次就是这样坏掉的——tag 落在
+      # 一份 version=4.11.5-beta 的树上，产物装成 v4.11.2，latest.json 里
+      # windows 条目的签名还写着 pure_4.11.5-beta_x64-setup.exe。签名与声明版本
+      # 对不上，应用内更新会下载到一包「版本号更旧、签名更陌生」的东西。
+      - name: Guard — release tag matches package.json version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' package.json | head -1)"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag '$TAG' != package.json version '$PKG' — bump the version before tagging, or tag the right commit"
+            exit 1
+          fi
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2

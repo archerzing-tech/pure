@@ -3,6 +3,29 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+## v4.11.3
+
+**三平台可用性修复 + Windows 双窗卡顿从「排队」改成「有界」**
+
+> 版本号按发布口径定为 4.11.3；代码内容等于 v4.11.3-beta 至 v4.11.5-beta 三版 beta 的全部改动加上本次平台盘点修复。装过 4.11.4/4.11.5-beta 的机器在 updater 里不会把这一版当成升级（4.11.3 < 4.11.5-beta），需要手动装一次。
+
+一、**Windows 双窗卡顿：切断不可恢复的积压路径**。4.11.5-beta 真机日志把判据钉死：`main_thread_stall` 大量 `answered:false`、`latencyMs` 恒 3s、同期 `window_count` 与文件写入仍然正常、`thread_time` 同时断流——主线程不是慢，是泵停了，且连续 540 秒没有恢复。两处收紧：
+- 拖动几何合批：前端单飞（同一时刻只有一次 `resize_window_nonmodal` 在飞，期间只留最新一拍），Rust 每窗只存最新几何、主线程一轮最多一次 `SetWindowPos`。积压的每一帧不再各自触发一轮 `WM_SIZE → put_Bounds → 前端 resize 回调`，新活插队尾的死循环因此断掉。
+- Windows 帧停 nudge 不再抖窗口尺寸：`SetWindowPos` 在 WebView2 已经不健康时正好会走进 `put_Bounds` 的同步应答等待，把要救的主线程钉死；改为只投 `InvalidateRect`/`RedrawWindow` 重绘请求，不阻塞、不产生 resize 语义。
+- 停泵的第一因仍未证（需要主线程栈样本，不是再加计时探针）；这一版先把「积压越消化越多」这条路径关掉。
+
+二、**性能取证面整体移除，只留错误台账**。`threadTime` / `perfLog` / worker 探针 / save 探针 / Rust 主线程心跳与拖动监控线程 / `delta_stats` / `big_invoke` / `gui_perf.log` 全部下线；保留帧停自愈、窗口缩放期总闸、遮挡重试与 `~/.pure/gui_errors.log`。
+
+三、**三平台可用性**：
+- Windows 现在能找到非管理员安装（`%LOCALAPPDATA%`）的 Chrome 与常在场的 Edge，进程内 PATH 查找也会套 PATHEXT（`chrome` / `msedge` 裸名不再永远不命中）——`browser` / `screenshot` 不再误报「没有可用 Chrome」。
+- Windows `open_path` 改走 `ShellExecuteW`：路径里的 `&` `^` `(` 不再被 `cmd /C start` 当成命令分隔符。
+- Linux「打开所在文件夹」现在真的打开文件夹（xdg-open 无「选中」语义，传文件会拿默认应用打开文件）；`xdg-open` 按 PATH 解析，不写死 `/usr/bin`。
+- Linux 托盘创建失败（GNOME 无 appindicator 宿主、精简发行版）不再把 setup 拖垮导致应用起不来，改为记错误台账继续运行。
+
+四、**平台链路（继承 beta 线）**：Tauri 2.12.7 全家升级；macOS 关掉 WKWebView 遮挡检测并保留帧停 nudge；Windows 保留无边框窗口热区灭活、原子 `SetWindowPos`、非模态拖动；双窗 delta 转发按流数二次缩放。
+
+**Linux 说明**：本版发行物仍是 Windows + macOS（x64），Linux 只过了 CI 的 `cargo check` / `cargo test` 与前端测试，没有安装包，也没有 updater 条目。
+
 ## v4.11.5-beta
 
 **双窗冻结取证包（Windows 真机用）**

@@ -5,6 +5,8 @@
 declare const __APP_VERSION__: string;
 declare const __BUILD_INFO__: string;
 
+import { showToast } from '../shared/toast';
+
 let _checkedOnStartup = false;
 
 export async function checkForUpdatesSilently(): Promise<void> {
@@ -21,6 +23,10 @@ export async function checkForUpdatesSilently(): Promise<void> {
       status.textContent = `Update available: v${update.version}`;
       status.className = 'update-available';
     }
+    // 静默检查原来只写进设置页里那个默认不可见的节点——用户不开设置就永远
+    // 不知道有新版，于是「应用内更新」在实际使用中等于不存在。这里补一条
+    // toast，只报版本，不在后台擅自下载安装。
+    showToast(`发现新版本 v${update.version} — 设置 › 更新可安装`, 6000);
   } catch {
     // Silently ignore — likely not running in Tauri or no network
   }
@@ -45,7 +51,15 @@ export async function checkForUpdatesManual(): Promise<void> {
     const update = await check();
 
     if (!update) {
-      setStatus('You are up to date ✓', 'update-up-to-date');
+      // 预发布版比稳定通道里最新的一版还新时，updater 会判定「已是最新」——
+      // 说清楚，否则用户会以为检查功能坏了。
+      const current = await fetchAppVersion();
+      setStatus(
+        current.includes('-')
+          ? `You are up to date ✓（当前是预发布版 ${current}，稳定通道里没有比它更新的版本）`
+          : 'You are up to date ✓',
+        'update-up-to-date',
+      );
       if (btn) btn.disabled = false;
       return;
     }

@@ -43,6 +43,17 @@ export default async function handler(request: Request): Promise<Response> {
       platforms?: Record<string, { signature?: string; url?: string }>;
       [key: string]: unknown;
     };
+    // 目录版本必须等于这次 release 的 tag：v4.11.2 那次 tag 落在了一份
+    // version=4.11.5-beta 的树上，latest.json 声明 4.11.2、窗口条目里的签名
+    // 却是 4.11.5-beta 安装包的——客户端会下载一包「版本更旧、签名更陌生」
+    // 的东西。宁可不给目录（客户端继续用 GitHub 端点），也不发一份自相矛盾的。
+    const tagVersion = release.tag_name.replace(/^v/, '');
+    if (manifest.version !== tagVersion) {
+      return json(
+        { error: `manifest version ${manifest.version ?? '(none)'} != release tag ${release.tag_name}` },
+        502,
+      );
+    }
     for (const entry of Object.values(manifest.platforms ?? {})) {
       if (typeof entry.url === 'string' && entry.url) {
         const name = entry.url.split('/').pop() ?? '';
