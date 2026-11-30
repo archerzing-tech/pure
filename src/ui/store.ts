@@ -21,6 +21,7 @@ import type { ToolDiffData } from './toolDiff';
 import { relocatePreflightNarration } from '../shared/conversation';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { mergeFoldWithLogDetailed, parseSessionEvents } from '../shared/sessionEventLog';
+import { chunkMessagesByBytes, createSessionMessageCache, isMessageOffsetMismatch, type MessageWritePlan } from './sessionMessagePersistence';
 
 export const SESSION_SNAPSHOT_VERSION = 3;
 
@@ -1149,12 +1150,73 @@ interface RawSessionMeta {
   workspace?: string;
 }
 
+// 消息账本按会话缓存「上一份已落盘数组」（P0 续）。只留最近 3 份：切会话是
+// 常态，但每个历史会话的 10MB 数组都常驻会把窗口堆爆；未命中退回整段重写。
+const sessionMessageCache = createSessionMessageCache(3);
+
+async function writeMessagePlan(sessionId: string, plan: MessageWritePlan): Promise<void> {
+  const chunks = chunkMessagesByBytes(plan.items);
+  if (chunks.length === 0) {
+    // 纯截断（消息变短、前缀全部相同）：只把侧车尾巴切掉。
+    await withTauriTimeout(
+      tauriInvoke('save_session_messages', { sessionId, offset: plan.offset, items: [], reset: true }),
+      'save_session_messages',
+    );
+    return;
+  }
+  let offset = plan.offset;
+  for (let index = 0; index < chunks.length; index += 1) {
+    await withTauriTimeout(
+      tauriInvoke('save_session_messages', {
+        sessionId,
+        offset,
+        items: chunks[index],
+        // 只有第一块从 offset 起重写，后续块接在它后面追加。
+        reset: plan.reset && index === 0,
+      }),
+      'save_session_messages',
+    );
+    offset += chunks[index].length;
+  }
+}
+
+/** 只发消息账的增量：纯追加发新尾巴，compaction 从第一个不同处重写。
+ *  重写按 ~512KB 分块，保证单次 invoke 的 stringify/clone 落在一帧预算内。 */
+async function persistSessionMessages(sessionId: string, messages: readonly Message[]): Promise<void> {
+  const plan = sessionMessageCache.plan(sessionId, messages);
+  if (!plan.reset && plan.items.length === 0) return;
+  try {
+    await writeMessagePlan(sessionId, plan);
+  } catch (error) {
+    // 双窗同会话 / 计数文件陈旧：本地基线对不上侧车。丢弃基线整段重写一次；
+    // 只报错不回落，这个会话之后每一拍都会撞同一个 offset，盘上永远停更。
+    if (!isMessageOffsetMismatch(error)) throw error;
+    sessionMessageCache.forget(sessionId);
+    await writeMessagePlan(sessionId, { offset: 0, items: [...messages], reset: true });
+  }
+  // 写失败时不记账：下一拍会从旧基线重新算，最多多写一次，绝不漏消息。
+  sessionMessageCache.remember(sessionId, messages);
+}
+
 async function tauriSave(sessionId: string, snapshot: SessionSnapshotV2, workspace: string, model?: string, provider?: string): Promise<void> {
   // 会话级模型覆盖（2026-11-06）：随 save_session 落 session.json；undefined
   // 时 Rust 侧保留旧档值（read-modify-write 的旁路保存不洗掉用户选择）。
   // P0-2（2026-11-13 性能审计）：Rust 返回落盘字节数，checkpoint 节流闸拿
   // 它当「上一份快照的真实体量」——JS 侧拿不到 IPC 序列化字节。
-  const bytes = await withTauriTimeout(tauriInvoke<number>('save_session', { sessionId, snapshot, workspace, model: model || undefined, provider: provider || undefined }), 'save_session');
+  //
+  // P0 续（2026-11-30）：messages 不再随快照过 IPC。先写侧车增量，再写只含
+  // 元数据/transcript/events 的快照——session.json 不再随会话线性膨胀。
+  const messages = snapshot.modelContext.messages;
+  await persistSessionMessages(sessionId, messages);
+  const bytes = await withTauriTimeout(tauriInvoke<number>('save_session', {
+    sessionId,
+    snapshot: { ...snapshot, modelContext: { messages: [] } },
+    workspace,
+    model: model || undefined,
+    provider: provider || undefined,
+    messageCount: messages.length,
+    title: extractTitle(messages),
+  }), 'save_session');
   if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
     sessionSnapshotBytes.set(sessionId, bytes);
   }
@@ -1198,9 +1260,13 @@ async function tauriSaveWorkspace(sessionId: string, workspace: string): Promise
 async function tauriLoadLast(): Promise<{ sessionId: string; snapshot: SessionSnapshotV2; workspace: string; model?: string; provider?: string } | null> {
   const data = await withTauriTimeout<RawLoadLastPayload | null>(tauriInvoke<RawLoadLastPayload | null>('load_last_session'), 'load_last_session');
   if (!data) return null;
+  const snapshot = normalizeSessionSnapshot(data.snapshot ?? data);
+  const sessionId = data.sessionId ?? '';
+  // 恢复基线：下一次保存从这个数组算增量，而不是整段重写。
+  sessionMessageCache.remember(sessionId, snapshot.modelContext.messages);
   return {
-    sessionId: data.sessionId ?? '',
-    snapshot: normalizeSessionSnapshot(data.snapshot ?? data),
+    sessionId,
+    snapshot,
     workspace: data.workspace ?? '',
     model: data.model || undefined,
     provider: data.provider || undefined,
@@ -1210,8 +1276,10 @@ async function tauriLoadLast(): Promise<{ sessionId: string; snapshot: SessionSn
 async function tauriLoad(sessionId: string): Promise<LoadedSession | null> {
   const data = await withTauriTimeout<RawLoadSessionPayload | null>(tauriInvoke<RawLoadSessionPayload | null>('load_session', { sessionId }), 'load_session');
   if (!data) return null;
+  const snapshot = normalizeSessionSnapshot(data.snapshot ?? data);
+  sessionMessageCache.remember(sessionId, snapshot.modelContext.messages);
   return {
-    snapshot: normalizeSessionSnapshot(data.snapshot ?? data),
+    snapshot,
     workspace: data.workspace ?? '',
     model: data.model || undefined,
     provider: data.provider || undefined,
@@ -1961,6 +2029,12 @@ export async function deleteSession(sessionId: string): Promise<void> {
   // Stats live in localStorage on BOTH backends — clear them either way so a
   // deleted conversation never leaves orphaned usage data behind.
   clearSessionStats(sessionId);
+  sessionMessageCache.forget(sessionId);
+}
+
+/** 测试用：清空消息增量基线，避免同 id 的用例互相影响。 */
+export function resetSessionMessageCacheForTests(): void {
+  sessionMessageCache.clear();
 }
 
 export async function deleteAllSessions(): Promise<void> {
@@ -1972,6 +2046,7 @@ export async function deleteAllSessions(): Promise<void> {
   // Wipe every per-session stats key (no list survives in Tauri mode, so
   // sweep the prefix defensively) and drop the in-memory mirror.
   statsCache.clear();
+  sessionMessageCache.clear();
   try {
     const keys = Object.keys(localStorage).filter(k => k.startsWith(STATS_PREFIX));
     for (const k of keys) localStorage.removeItem(k);

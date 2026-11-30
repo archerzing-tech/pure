@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.11.4",
+  "version": "4.11.9",
   "private": true,
   "type": "module",
   "scripts": {
@@ -40,6 +40,7 @@
     "e2e:evolution": "bun run scripts/e2e-evolution-dashboard.ts",
     "e2e:overlay-flow": "bun run scripts/e2e-overlay-flow.ts",
     "probe:gui": "bun run scripts/gui-probe.ts",
+    "verify:gui-perf": "bun run scripts/verify-gui-perf.ts",
     "typecheck": "bun run --no-run tsc --noEmit",
     "lint:conventions": "bun run scripts/check-conventions.ts",
     "check:worker": "bun run scripts/check-worker-env.ts",

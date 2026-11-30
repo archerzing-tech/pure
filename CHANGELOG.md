@@ -3,6 +3,18 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+## v4.11.9
+
+**长会话保存不再整份过主线程：消息账独立增量落盘，10MB + 4 支并发实测 0 个长任务**
+
+每次回合保存过去把 `modelContext.messages` 整份 stringify 后过 IPC，10MB 级会话单次 150–330ms，越聊越卡。这一版把消息账拆到 `messages.jsonl`：正常追加只发新尾巴，compaction 从第一个不同处重写，按 512KB 分块；`session.json` 只留元数据与有字节预算的 transcript/events。读回时 Rust 合并侧车，旧档不受影响；offset 对不上（旧档首次保存 / 双窗同会话）自动整段重写一次，不会卡在保存失败。
+
+- 子 agent 活动流同样改为节流增量写，切会话/新对话先 flush；活动条目上限 60，重启后仍在跑的卡能恢复。
+- 上下文预算估算不再在 5MB 输入上逐字符跑正则（46ms → ~9ms）；字符数下界已超预算时直接短路，长会话发回合前不再出现 100ms+ 的估算长任务。
+- 新增 `bun run verify:gui-perf`：10MB 夹具可自动生成/清理，分 4 支并发与收尾两段采样，`--assert` 把长任务门槛锁在 100ms。
+
+验收（Windows WebView2，10MB 夹具，4 支 code_editor）：fanout 与 settle 均 0 个长任务，帧最大 40ms，漂移 p99 3ms 级；侧车 127 行 / 2.76MB，`session.json` 5.68MB（改造前单文件 18.7MB）。
+
 ## v4.11.4
 
 **对话内 ask_user 交互卡：需要用户拍板的问题不再靠纯文字来回复述**

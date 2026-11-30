@@ -113,7 +113,8 @@ import { TauriToolAdapter, getWebToolDefs, getSysInfoToolDefs, registerToolOutpu
 import { buildExtractPrompt } from '../shared/webExtract';
 import { buildDiffRows, type ToolDiffData } from './toolDiff';
 import { createAssessmentFlowCard, type AssessmentFlowHandle } from './assessmentFlow';
-import { createAgentActivityPanel, mergeAgentActivity, agentRailSpaceGateHit, type AgentActivityPanelHandle } from './agentActivityPanel';
+import { createAgentActivityPanel, mergeAgentActivity, agentRailSpaceGateHit, pruneAgentActivities, type AgentActivityPanelHandle } from './agentActivityPanel';
+import { createAgentActivityPersister, type AgentActivityPersister } from './agentActivityPersistence';
 import { agentWorkbench } from './agentWorkbench';
 import { attachPlanPauseActions } from './planPauseActions';
 import { OpenAICompatibleAdapter } from '../adapter/openai/OpenAICompatibleAdapter';
@@ -2419,12 +2420,9 @@ export class ChatController {
   private strippedBranchOriginals = new Map<string, string>();
   private agentActivityPanel: AgentActivityPanelHandle | null = null;
   private agentActivityHistorical = false;
-  private agentActivityPersistTimer: ReturnType<typeof setTimeout> | null = null;
-  /** P0-1（2026-11-13 性能审计）dirty 检查：上次成功写盘的 agentActivities
-   *  序列化值。activities 是小对象数组（几 KB 级），stringify 微秒级——用它在
-   *  尾沿回调里拦掉「事件很多但聚合状态没变」的拍，整条
-   *  flushSessionSaves→loadSession→saveSession 读-改-写回路直接跳过。 */
-  private lastPersistedAgentActivitiesJson = '';
+  /** P0-1：活动落盘节流器。写路径只碰 agent_activities.json sidecar，
+   *  getValue 在 flush 入口同步快照（切会话前 flush 一定落到旧 sessionId）。 */
+  private agentActivityPersister: AgentActivityPersister | null = null;
   // Cumulative list of every file written across all turns of the current
   // project (session-scoped, reset on a new chat). Used to present the
   // "project directory" card exactly once, on genuine completion — including
@@ -3073,9 +3071,11 @@ export class ChatController {
     this.activePlanStarted = false;
     this.activePlanCardSnapshot = null;
     this.activePlanProgress = null;
+    // 先把旧会话还没落盘的拍写完，再清内存与脏基线——切换本身不是丢弃。
+    void this.flushAgentActivityPersistence();
+    this.agentActivityPersister?.reset();
     this.agentActivities = [];
     this.agentActivityHistorical = false;
-    this.clearAgentActivityPersistence();
     this.removeAgentActivityPanel();
     // 会话切换 = 新的一次对话：规划编号重新起算。
     this.planSeqCounter = 0;
@@ -3506,6 +3506,9 @@ export class ChatController {
       // ui_designer（1）…（4）instead of four identical names.
       next.instanceNo = this.agentActivities.filter((item) => item.agentName === next.agentName).length + 1;
       this.agentActivities.push(next);
+      // sidecar 是整列重写：会话跑得越久、委派越多，数组越大。保留在场支，
+      // 超出上限先淘汰最旧的已结算支（工作台仍能看最近 60 支）。
+      pruneAgentActivities(this.agentActivities);
     }
     if (this.viewActive) {
       // P1-2a（2026-11-13 性能审计）：mount 内部已带全参数（historical/
@@ -3526,34 +3529,31 @@ export class ChatController {
     return typeof text === 'string' && text.length > 0 ? text : null;
   }
 
-  private scheduleAgentActivityPersistence(): void {
-    if (this.agentActivityPersistTimer !== null) clearTimeout(this.agentActivityPersistTimer);
-    const sessionId = this.sessionId;
-    this.agentActivityPersistTimer = setTimeout(() => {
-      this.agentActivityPersistTimer = null;
-      // P0-1 根治刀（2026-11-13 性能审计）三件套：
-      // ①切片落盘——子 agent 活动写独立 sidecar（save_session_agent_activities），
-      //   永不 read-modify-write 整份快照；旧链路（flushSessionSaves→loadSession
-      //   →saveSession 整份循环，11MB 会话每次 ≈74ms 主线程+18ms 磁盘）退役。
-      //   读路径由 Rust 在 load_session 里用 sidecar 覆盖快照内嵌值。
-      // ②尾沿 250ms→1s——agentActivities 持久化只服务崩溃恢复，1s 粒度足够。
-      // ③dirty 检查——聚合状态与上次写盘相同（乱序守卫拦掉的过期拍、重复
-      //   状态拍）时连 IPC 都不发。
-      const serialized = JSON.stringify(this.agentActivities);
-      if (serialized === this.lastPersistedAgentActivitiesJson) return;
-      void tauriInvoke('save_session_agent_activities', {
-        sessionId,
+  private agentActivityPersisterInstance(): AgentActivityPersister {
+    this.agentActivityPersister ??= createAgentActivityPersister({
+      intervalMs: 1000,
+      getValue: () => ({
+        sessionId: this.sessionId,
         activities: this.agentActivities.map((item) => ({ ...item })),
-      }).then(() => {
-        // 写成功才记账——失败的拍下个尾沿重试。
-        this.lastPersistedAgentActivitiesJson = serialized;
-      }).catch(() => {});
-    }, 1000);
+      }),
+      write: async ({ sessionId, activities }) => {
+        await tauriInvoke('save_session_agent_activities', { sessionId, activities });
+      },
+    });
+    return this.agentActivityPersister;
   }
 
-  private clearAgentActivityPersistence(): void {
-    if (this.agentActivityPersistTimer !== null) clearTimeout(this.agentActivityPersistTimer);
-    this.agentActivityPersistTimer = null;
+  private scheduleAgentActivityPersistence(): void {
+    // P0-1 根治刀（2026-11-13 性能审计）：①切片落盘（sidecar，永不读改写
+    // 整份快照）；②1s 节流（旧实现是 250ms 尾沿 debounce——5–20Hz 事件会把
+    // 定时器一路重置，整段生成只在流停后写一次，崩溃窗口等于整回合）；
+    // ③dirty 检查在节流器内做，聚合状态没变时连 IPC 都不发。
+    this.agentActivityPersisterInstance().touch();
+  }
+
+  /** 切会话/新对话/关窗前的收口：同步快照当前值，写的是旧 sessionId。 */
+  private flushAgentActivityPersistence(): Promise<void> {
+    return this.agentActivityPersisterInstance().flush().catch(() => {});
   }
 
   /** Register the restored plan card as the scroll target for the fixed progress bar. */
@@ -9517,9 +9517,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     this.activePlanStarted = false;
     this.activePlanCardSnapshot = null;
     this.activePlanCardHandle = null;
+    void this.flushAgentActivityPersistence();
+    this.agentActivityPersister?.reset();
     this.agentActivities = [];
     this.agentActivityHistorical = false;
-    this.clearAgentActivityPersistence();
     this.removeAgentActivityPanel();
     this.detachActivePlanProgress();
     this.activePlanProgress = null;
@@ -9997,7 +9998,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 发送期 trim 本来就是 no-op，整条链路（含适配器构建）直接跳过。
       // 估算走 ContextEngine 的同一出处——工具参数是线上载荷的一部分，
       // 只数正文会在这里错误豁免长任务会话的预压缩。
-      if (estimateTokens(compactionInput) < maxTokens / 2) return;
+      //
+      // 5MB 级输入上 estimateTokens 的逐字符扫描本身就是一次长任务（实测
+      // 108ms）。先用字符数下界短路：tokens ≥ contentChars/4（CJK 更密），
+      // 下界已越过半预算时无需再扫全文；下界不足才走精确估算，行为不变。
+      const inputChars = compactionInput.reduce((total, message) => total + (message.content?.length ?? 0), 0);
+      if (inputChars / 4 < maxTokens / 2 && estimateTokens(compactionInput) < maxTokens / 2) return;
       this.scheduleBackgroundPreCompaction(
         () => new ContextEngine({
           maxMessages: 20,

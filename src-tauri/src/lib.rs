@@ -16806,6 +16806,73 @@ mod generate_image_tests {
     }
 
     #[test]
+    fn message_sidecar_append_and_tail_rewrite_round_trip() {
+        // P0 续（2026-11-30）：messages.jsonl 的追加/尾部重写/读回合并。
+        let _guard = super::test_home_lock().lock().unwrap();
+        let home = std::env::temp_dir().join(format!(
+            "pure-msgsidecar-{}-{}",
+            std::process::id(),
+            test_tmp_tag()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".pure").join("sessions")).unwrap();
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let session_id = format!(
+            "msgsidecar{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let message = |content: &str| serde_json::json!({ "role": "user", "content": content });
+
+        save_session_messages_sync(&session_id, 0, vec![message("a"), message("b")], true).unwrap();
+        save_session_messages_sync(&session_id, 2, vec![message("c")], false).unwrap();
+        let header = serde_json::json!({
+            "version": 3,
+            "revision": 1,
+            "modelContext": { "messages": [] },
+            "events": [],
+            "transcript": [],
+            "uiState": {}
+        });
+        save_session_with_messages_impl(
+            session_id.clone(),
+            header,
+            Some(String::new()),
+            None,
+            None,
+            Some(3),
+            Some("切片会话".to_string()),
+        )
+        .unwrap();
+
+        let loaded = load_session_impl(session_id.clone()).unwrap().unwrap();
+        let messages = loaded["snapshot"]["modelContext"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["content"], "c");
+        assert_eq!(loaded["snapshot"]["messageStorage"], "jsonl");
+
+        // 尾部替换：从 offset 1 重写，不是再追加一条。
+        save_session_messages_sync(&session_id, 1, vec![message("b2")], true).unwrap();
+        let rewritten = load_session_impl(session_id.clone()).unwrap().unwrap();
+        let messages = rewritten["snapshot"]["modelContext"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["content"], "b2");
+
+        // offset 与侧车条数不一致时必须拒绝，避免把账拼错位。
+        let error = save_session_messages_sync(&session_id, 9, vec![], false).unwrap_err();
+        assert!(error.contains("does not match"), "{error}");
+
+        match old_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn save_session_rejects_stale_revision() {
         let _home_guard = super::test_home_lock().lock().unwrap();
         let home = std::env::temp_dir().join(format!("pure-session-revision-{}-{}", std::process::id(), test_tmp_tag()));
@@ -17614,6 +17681,139 @@ fn write_workspace_override(session_id: &str, workspace: &str) -> Result<(), Str
         .map_err(|e| format!("write workspace: {}", e))
 }
 
+// ── 消息切片（2026-11-30，P0 续）────────────────────────────────────────────
+// 旧保存链路把 snapshot.modelContext.messages 整份过 IPC：10MB 级会话每次
+// stringify/clone 都落在主线程，实测单个长任务 150–330ms。消息是 append-only
+// 的账本，单独落 messages.jsonl；前端只发「从哪个 offset 起的新增/重写」，
+// session.json 只留元数据与有字节预算的 transcript/events。
+const SESSION_MESSAGES_FILE: &str = "messages.jsonl";
+const SESSION_MESSAGES_COUNT_FILE: &str = "messages.count";
+
+fn session_messages_path(session_id: &str) -> PathBuf {
+    sessions_dir().join(session_id).join(SESSION_MESSAGES_FILE)
+}
+
+fn session_messages_count_path(session_id: &str) -> PathBuf {
+    sessions_dir().join(session_id).join(SESSION_MESSAGES_COUNT_FILE)
+}
+
+/// 侧车消息条数。计数文件缺失（旧档/强杀在写计数前）时退化为数行：这条
+/// 回退路径只在一次保存里付费，正常 append 是 O(1) 读一个小文件。
+fn read_session_messages_count(session_id: &str) -> usize {
+    if let Ok(raw) = fs::read_to_string(session_messages_count_path(session_id)) {
+        if let Ok(count) = raw.trim().parse::<usize>() {
+            return count;
+        }
+    }
+    fs::read_to_string(session_messages_path(session_id))
+        .map(|raw| raw.lines().filter(|line| !line.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
+fn write_session_messages_count(session_id: &str, count: usize) -> Result<(), String> {
+    let path = session_messages_count_path(session_id);
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, count.to_string()).map_err(|e| format!("write messages count: {}", e))?;
+    fs::rename(&temp, &path).map_err(|e| format!("replace messages count: {}", e))?;
+    Ok(())
+}
+
+/// 坏行跳过而不是整份失败：强杀可能留下半行，丢一条也比打不开整个会话好。
+fn read_session_messages(session_id: &str) -> Vec<serde_json::Value> {
+    let Ok(raw) = fs::read_to_string(session_messages_path(session_id)) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn remove_session_messages_sidecar(session_id: &str) {
+    let _ = fs::remove_file(session_messages_path(session_id));
+    let _ = fs::remove_file(session_messages_count_path(session_id));
+}
+
+/// 写一段消息：`reset` = 用 items 重写从 offset 起的尾巴（compaction / 尾部
+/// 消息被替换），否则只在 offset 处追加。offset 必须等于当前条数——不匹配
+/// 说明有另一个写者或计数损坏，前端会收到错误并回落整段重写，绝不拼接
+/// 一条错位的消息账。
+fn save_session_messages_sync(
+    session_id: &str,
+    offset: usize,
+    items: Vec<serde_json::Value>,
+    reset: bool,
+) -> Result<usize, String> {
+    validate_session_id(session_id)?;
+    let _guard = session_persistence_lock().lock().map_err(|_| "session persistence lock poisoned".to_string())?;
+    let dir = sessions_dir().join(session_id);
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {}", e))?;
+    let path = session_messages_path(session_id);
+    let current = read_session_messages_count(session_id);
+
+    let count = if reset {
+        if offset > current {
+            return Err(format!("message offset {} beyond sidecar {}", offset, current));
+        }
+        let mut body = String::new();
+        if offset > 0 {
+            let raw = fs::read_to_string(&path).map_err(|e| format!("read messages: {}", e))?;
+            let mut kept = 0usize;
+            for line in raw.lines() {
+                if kept >= offset {
+                    break;
+                }
+                body.push_str(line);
+                body.push('\n');
+                kept += 1;
+            }
+            if kept < offset {
+                return Err(format!("message sidecar has {} lines, need {}", kept, offset));
+            }
+        }
+        for item in &items {
+            body.push_str(&serde_json::to_string(item).map_err(|e| format!("serialize message: {}", e))?);
+            body.push('\n');
+        }
+        let temp = dir.join("messages.jsonl.tmp");
+        fs::write(&temp, &body).map_err(|e| format!("write messages temp: {}", e))?;
+        let file = fs::OpenOptions::new().write(true).open(&temp).map_err(|e| format!("open messages temp: {}", e))?;
+        file.sync_all().map_err(|e| format!("sync messages: {}", e))?;
+        fs::rename(&temp, &path).map_err(|e| format!("replace messages: {}", e))?;
+        offset + items.len()
+    } else {
+        if offset != current {
+            return Err(format!("message offset {} does not match sidecar {}", offset, current));
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("open messages: {}", e))?;
+        for item in &items {
+            use std::io::Write;
+            let line = serde_json::to_string(item).map_err(|e| format!("serialize message: {}", e))?;
+            file.write_all(line.as_bytes()).map_err(|e| format!("append message: {}", e))?;
+            file.write_all(b"\n").map_err(|e| format!("append message: {}", e))?;
+        }
+        file.sync_all().map_err(|e| format!("sync messages: {}", e))?;
+        current + items.len()
+    };
+
+    write_session_messages_count(session_id, count)?;
+    Ok(count)
+}
+
+#[tauri::command]
+async fn save_session_messages(
+    session_id: String,
+    offset: usize,
+    items: Vec<serde_json::Value>,
+    reset: bool,
+) -> Result<usize, String> {
+    run_blocking(move || save_session_messages_sync(&session_id, offset, items, reset)).await
+}
+
 #[tauri::command]
 async fn save_session(
     session_id: String,
@@ -17621,16 +17821,34 @@ async fn save_session(
     workspace: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    message_count: Option<usize>,
+    title: Option<String>,
 ) -> Result<usize, String> {
-    run_blocking(move || save_session_impl(session_id, snapshot, workspace, model, provider)).await
+    run_blocking(move || {
+        save_session_with_messages_impl(session_id, snapshot, workspace, model, provider, message_count, title)
+    })
+    .await
 }
 
+/// 兼容入口：整份快照保存（测试、旁路调用、前端回落）。消息仍内嵌在快照里。
 fn save_session_impl(
     session_id: String,
     snapshot: serde_json::Value,
     workspace: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+) -> Result<usize, String> {
+    save_session_with_messages_impl(session_id, snapshot, workspace, model, provider, None, None)
+}
+
+fn save_session_with_messages_impl(
+    session_id: String,
+    snapshot: serde_json::Value,
+    workspace: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    message_count: Option<usize>,
+    title: Option<String>,
 ) -> Result<usize, String> {
     // P0-2（2026-11-13 性能审计）：返回落盘字节数——前端 checkpoint 节流闸
     // 的度量对象从「回合内新增增量」（下界估计，大会话永远走 3s 快档）换成
@@ -17665,12 +17883,36 @@ fn save_session_impl(
         return Err("stale session revision".to_string());
     }
 
-    let messages = snapshot
-        .get("modelContext")
-        .and_then(|context| context.get("messages"))
-        .and_then(|messages| messages.as_array())
-        .cloned()
-        .unwrap_or_default();
+    // 消息切片分支：前端已经把 messages 写进 messages.jsonl，这里只校验
+    // 条数并把快照里的数组清空（session.json 因此不随会话线性膨胀）。
+    // 整份分支：保持旧语义，删除可能残留的侧车，避免下次读回旧消息。
+    let mut snapshot = snapshot;
+    let (message_count, resolved_title) = if let Some(declared) = message_count {
+        let stored = read_session_messages_count(&session_id);
+        if stored != declared {
+            return Err(format!("message sidecar count mismatch: {} != {}", stored, declared));
+        }
+        if let Some(object) = snapshot.as_object_mut() {
+            object.insert("messageStorage".to_string(), serde_json::json!("jsonl"));
+            if let Some(context) = object.get_mut("modelContext").and_then(|value| value.as_object_mut()) {
+                context.insert("messages".to_string(), serde_json::json!([]));
+            }
+        }
+        let resolved = title.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| "New chat".to_string());
+        (declared, resolved)
+    } else {
+        remove_session_messages_sidecar(&session_id);
+        let messages = snapshot
+            .get("modelContext")
+            .and_then(|context| context.get("messages"))
+            .and_then(|messages| messages.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let resolved = title
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| extract_title(&messages));
+        (messages.len(), resolved)
+    };
     // 会话级模型覆盖：None = 调用方不关心（read-modify-write 的旁路保存），
     // 保留旧档值，别让旁路保存把用户选的模型洗掉。
     let existing = match &stored_meta {
@@ -17683,7 +17925,7 @@ fn save_session_impl(
     let resolved_model = model.or_else(|| existing.0.clone()).unwrap_or_default();
     let resolved_provider = provider.or_else(|| existing.1.clone()).unwrap_or_default();
     let data = SessionData {
-        message_count: messages.len(),
+        message_count,
         updated_at: now,
         workspace: workspace.clone(),
         model: resolved_model.clone(),
@@ -17718,9 +17960,9 @@ fn save_session_impl(
     }
     let effective_workspace = load_session_workspace(&session_id).unwrap_or(workspace);
 
-    // P0-3：title 从 snapshot 提取的消息数组取（data.messages 新档恒空）。
-    let title = extract_title(&messages);
-    update_sessions_index(&session_id, &title, data.message_count, now, effective_workspace)?;
+    // P0-3：title 由调用方给（消息在侧车，快照里取不到）；旁路整份保存
+    // 仍在上面回退到 extract_title。
+    update_sessions_index(&session_id, &resolved_title, data.message_count, now, effective_workspace)?;
 
     // A1：session.json 已落盘之后才写 meta。写失败只让下一次保存退化到旧解析，
     // 不改变保存语义，也不报错。
@@ -17753,6 +17995,16 @@ fn load_session_impl(session_id: String) -> Result<Option<serde_json::Value>, St
         "version": 1,
         "messages": data.messages,
     }));
+    // P0 续（2026-11-30）：消息在 messages.jsonl 时，快照里的数组恒为空，
+    // 读侧在这里拼回去。旧档没有标记，仍用内嵌 messages（兼容矩阵不变）。
+    if snapshot.get("messageStorage").and_then(|value| value.as_str()) == Some("jsonl") {
+        let messages = read_session_messages(&session_id);
+        if let Some(object) = snapshot.as_object_mut() {
+            if let Some(context) = object.get_mut("modelContext").and_then(|value| value.as_object_mut()) {
+                context.insert("messages".to_string(), serde_json::Value::Array(messages));
+            }
+        }
+    }
     // P0-1 根治刀：活动 sidecar 比快照内嵌的 uiState.agentActivities 新
     // （活动流只写 sidecar，快照只在回合边界写）。存在且合法时覆盖，缺失/
     // 损坏时回退内嵌值（旧档、sidecar 写失败的会话）。
@@ -17999,14 +18251,25 @@ fn rebuild_sessions_index_from_disk() -> Vec<SessionMeta> {
         }
         let Ok(raw) = fs::read_to_string(path.join("session.json")) else { continue };
         let Ok(data) = serde_json::from_str::<SessionData>(&raw) else { continue };
-        let messages = data
+        // 消息切片会话的消息在侧车；索引自愈是罕见路径，在这里多读一次
+        // messages.jsonl 换回正确标题，比让侧栏出现一排 New chat 划算。
+        let sliced = data
             .snapshot
             .as_ref()
-            .and_then(|s| s.get("modelContext"))
-            .and_then(|c| c.get("messages"))
-            .and_then(|m| m.as_array())
-            .cloned()
-            .unwrap_or_else(|| data.messages.clone());
+            .and_then(|s| s.get("messageStorage"))
+            .and_then(|v| v.as_str())
+            == Some("jsonl");
+        let messages = if sliced {
+            read_session_messages(id)
+        } else {
+            data.snapshot
+                .as_ref()
+                .and_then(|s| s.get("modelContext"))
+                .and_then(|c| c.get("messages"))
+                .and_then(|m| m.as_array())
+                .cloned()
+                .unwrap_or_else(|| data.messages.clone())
+        };
         let title = extract_title(&messages);
         let workspace = load_session_workspace(id).unwrap_or_else(|_| data.workspace.clone());
         list.push(SessionMeta {
@@ -18149,7 +18412,19 @@ fn summarize_session_delegations_impl(
         Err(_) => return Ok(serde_json::json!({ "delegationCount": 0, "byRole": {} })),
     };
     let roster = subagent_role_names(roles);
-    let by_role = count_role_delegations(&parsed_messages(&parsed), &roster);
+    // 消息切片后 session.json 里没有消息，委派样本在侧车。删除提示不能因此
+    // 告诉用户「没有可回收的样本」。
+    let messages = if parsed
+        .get("snapshot")
+        .and_then(|s| s.get("messageStorage"))
+        .and_then(|v| v.as_str())
+        == Some("jsonl")
+    {
+        read_session_messages(session_id)
+    } else {
+        parsed_messages(&parsed)
+    };
+    let by_role = count_role_delegations(&messages, &roster);
     let delegation_count: u64 = by_role.values().sum();
     Ok(serde_json::json!({ "delegationCount": delegation_count, "byRole": by_role }))
 }
@@ -21662,6 +21937,7 @@ pub fn run() {
             generate_image,
             // Session persistence
             save_session,
+            save_session_messages,
             append_session_event,
             read_session_events,
             list_external_tools,

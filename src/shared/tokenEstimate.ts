@@ -15,9 +15,21 @@ export function isCjkChar(ch: string): boolean {
 }
 
 export function countCjkChars(text: string): number {
+  // 逐 code unit 数值判区间，而不是 for...of + 每字符正则：5MB 级会话
+  // 上后者本身就是一次几十毫秒的主线程长任务（10MB 夹具实测 46ms）。列出的
+  // CJK 区块都在 BMP 内，不受代理对影响，与 CJK_CHAR_RE 的范围逐段一致。
   let cjk = 0;
-  for (const ch of text) {
-    if (CJK_CHAR_RE.test(ch)) cjk++;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xf900 && code <= 0xfaff)
+    ) {
+      cjk += 1;
+    }
   }
   return cjk;
 }

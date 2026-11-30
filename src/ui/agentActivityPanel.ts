@@ -28,6 +28,19 @@ export function agentRailSpaceGateHit(innerWidth: number, contextPanelExpanded: 
 // 同界导出给工作台（显示边界 = 存储边界，工作台设计 §3.5）。
 export const MAX_ACTIVITY_OUTPUT_CHARS = 2_000;
 export const MAX_ACTIVITY_TRACE_ENTRIES = 20;
+/** sidecar 是整列重写：活跃支不淘汰，已结算支按最旧优先淘汰到上限。 */
+export const MAX_ACTIVITY_ENTRIES = 60;
+
+export function pruneAgentActivities(list: SessionAgentActivity[]): void {
+  if (list.length <= MAX_ACTIVITY_ENTRIES) return;
+  for (let i = 0; i < list.length && list.length > MAX_ACTIVITY_ENTRIES;) {
+    if (isAgentActivityActive(list[i]!)) {
+      i++;
+      continue;
+    }
+    list.splice(i, 1);
+  }
+}
 
 function boundActivityPayload(activity: SessionAgentActivity): SessionAgentActivity {
   const { output, toolTrace } = activity;

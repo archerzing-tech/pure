@@ -33,5 +33,8 @@ describe('CJK-aware token estimation', () => {
   it('counts CJK chars including extension ranges', () => {
     expect(countCjkChars('中文')).toBe(2);
     expect(countCjkChars('abc')).toBe(0);
+    // 数值区间实现的边界锁：与旧正则的五个区块逐段对齐。
+    expect(countCjkChars('㐀豈')).toBe(2);
+    expect(countCjkChars('a中ひ가')).toBe(3);
   });
 });
