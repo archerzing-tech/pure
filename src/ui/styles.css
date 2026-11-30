@@ -3088,7 +3088,267 @@ body.window-maximized .win-resize-zone { display: none; }
   padding: 10px 12px;
   background: var(--bg-card);
   box-shadow: var(--shadow-sm);
-}/* ── Generated-file cards ──
+}/* ── ask_user interaction card (single / multi / text / date) ──
+   卡片只存在于当前回合；提交后整卡移除，转录只留下工具结果文字。
+   视觉沿用内联卡的「白纸 + 细边框」语言，在这里加一层轻量的表单层级：
+   题号、选项行、聚焦环、底部快捷键提示。 */
+.bubble-row.inline-card.ask-user {
+  margin: 4px 0 10px;
+  animation: askUserIn 0.28s var(--ease-out) both;
+}
+.ask-user .inline-card-box {
+  width: min(100%, 680px);
+  padding: 16px 18px 14px;
+  border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+[data-theme="dark"] .ask-user .inline-card-box {
+  box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+.ask-user .inline-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.ask-user .inline-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.ask-user .inline-card-title::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.ask-user-count {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.ask-user-desc {
+  margin: 6px 0 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+.ask-user-form {
+  display: block;
+}
+.ask-user-question {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ask-user-question + .ask-user-question {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+}
+.ask-user-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 9px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text);
+}
+.ask-user-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.ask-user-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+}
+.ask-user-option + .ask-user-option {
+  margin-top: 2px;
+}
+.ask-user-option:hover {
+  background: var(--bg-hover);
+}
+.ask-user-option:has(input:focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.ask-user-option:has(input:checked) {
+  background: color-mix(in srgb, var(--accent-soft) 78%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+.ask-user-option:has(input:checked)::after {
+  content: '✓';
+  margin-left: auto;
+  align-self: center;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 800;
+}
+.ask-user-option input {
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.ask-user-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ask-user-option-label {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.ask-user-option-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+.ask-user-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+}
+textarea.ask-user-input {
+  min-height: 84px;
+  resize: vertical;
+}
+.ask-user-input::placeholder {
+  color: var(--text-tertiary);
+}
+.ask-user-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* 日历图标跟随主题：light/dark 的 color-scheme 会让原生选择器与页面一致。 */
+.ask-user-input[type="date"] {
+  color-scheme: light;
+}
+[data-theme="dark"] .ask-user-input[type="date"] {
+  color-scheme: dark;
+}
+.ask-user-input[type="date"]::-webkit-calendar-picker-indicator {
+  opacity: 0.6;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: opacity 0.15s var(--ease-out);
+}
+.ask-user-input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+.ask-user-error {
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ask-user-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+}
+.ask-user-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ask-user-buttons {
+  display: flex;
+  gap: 8px;
+}
+.ask-user-actions .setting-btn {
+  min-height: 34px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+}
+.ask-user-actions .setting-btn.primary {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+/* 历史回放/结算后的作答是正文，不是命令行输出 */
+.ask-user-answer {
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text);
+}
+@keyframes askUserIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bubble-row.inline-card.ask-user {
+    animation: none;
+  }
+}
+
+/* ── Generated-file cards ──
     Shown after a turn that wrote files as a wrapping grid. Folders are not
     rendered in this result area. The row is plain transcript content (like tool
     rows), not a floating overlay. */.bubble-row.artifact-row {

@@ -11,6 +11,7 @@ import type { TaggedTool, PermissionContext } from './types';
 import type { WorkspaceSnapshotPort } from '../shared/workspaceSnapshot';
 import type { PermissionManager } from './PermissionManager';
 import { REQUEST_PLAN_TOOL_NAME, REQUEST_PLAN_TIMEOUT_MS, type PlanControl } from './planControlTool';
+import { ASK_USER_TOOL_NAME, ASK_USER_TIMEOUT_MS, type UserInteractionPort } from './interactionTool';
 import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES, isPublicToolName } from '../shared/toolDefs';
 import { isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { safeParseArgs } from '../shared/format';
@@ -135,6 +136,9 @@ export class ToolRegistry implements ToolAdapter {
   // request_plan 规划控制面（决策边界刀 2，2026-11-07）：清单面在 CodingAgent
   // 装配点，执行面在此按名转发（known 检查前）。宿主（GUI）注入；CLI 不注入。
   private planControl?: PlanControl;
+  // ask_user 的宿主编排面（只桌面端注入）：清单面在 CodingAgent 装配点，
+  // 执行面在这里按名转发（与 request_plan 同构）。
+  private userInteraction?: UserInteractionPort;
   private mcpExecutor?: ToolAdapter;
   private externalToolsExecutor?: ToolAdapter;
   /** 外部脚本执行器拥有的工具名；null = 未声明（旧接线，按标签放行）。 */
@@ -169,6 +173,11 @@ export class ToolRegistry implements ToolAdapter {
   /** Set the request_plan planning control plane (host bridge). */
   setPlanControl(control: PlanControl): void {
     this.planControl = control;
+  }
+
+  /** Set the ask_user interaction port (desktop only). */
+  setUserInteraction(port: UserInteractionPort): void {
+    this.userInteraction = port;
   }
 
   /** Set the executor for MCP (Tags.MCP) tools. */
@@ -391,6 +400,11 @@ export class ToolRegistry implements ToolAdapter {
   }
 
   getMetadata(toolName: string): { sideEffects?: boolean; isWrite?: boolean; timeoutMs?: number } | undefined {
+    // ask_user 同样不在 tools 名单（按名转发面）：用户在填表上花的时间
+    // 远长于通用工具闸，声明独立超时；纯只读交互，不产生快照。
+    if (toolName === ASK_USER_TOOL_NAME && this.userInteraction) {
+      return { sideEffects: false, isWrite: false, timeoutMs: ASK_USER_TIMEOUT_MS };
+    }
     // request_plan 不在 tools 名单（按名转发面）：声明独立超时（规划自身
     // 180s + 出卡收尾），不被通用工具闸（180s）贴线掐断。只读思考面。
     if (toolName === REQUEST_PLAN_TOOL_NAME && this.planControl) {
@@ -455,6 +469,12 @@ export class ToolRegistry implements ToolAdapter {
     // 是只读思考面，非破坏）。
     if (toolCall.function.name === REQUEST_PLAN_TOOL_NAME && this.planControl) {
       return this.planControl.execute(toolCall, signal);
+    }
+    // ask_user（2026-11-30）同构转发：宿主渲染交互卡并等待提交，答案文字
+    // 随工具结果回填。放在 known 检查之前——它天然不在公共/委派 defs 里，
+    // 只有桌面端注入了宿主。
+    if (toolCall.function.name === ASK_USER_TOOL_NAME && this.userInteraction) {
+      return this.userInteraction.execute(toolCall, signal);
     }
 
     const known = this.tools.find(t => t.name === toolCall.function.name);

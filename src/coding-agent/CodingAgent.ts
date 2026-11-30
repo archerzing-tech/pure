@@ -12,6 +12,7 @@ import { Verifier } from './Verifier';
 import { createDefaultHarnessConfig } from './defaultHarnessConfig';
 import { ToolRegistry } from './ToolRegistry';
 import type { PlanControl } from './planControlTool';
+import type { UserInteractionPort } from './interactionTool';
 import { SubagentOrchestrator, BUILT_IN_SUBAGENTS, CODING_AGENT_ROLES, type SubagentActivity, type SubagentOrchestratorConfig, type SubagentProgress } from './SubagentOrchestrator';
 import { MCPClient, type MCPClientConfig } from '../harness/mcp/MCPClient';
 import { substituteExec, type ExternalToolExec } from '../harness/externalTools';
@@ -119,6 +120,8 @@ export interface CodingAgentConfig {
    *  检查前）。只接父引擎；子代理引擎不传（规划是父任务的决策），CLI 不
    *  传（无 UI 编排面，维持现状）。 */
   planControl?: PlanControl;
+  /** ask_user 的宿主端口（只有桌面端注入；CLI / 通道缺席 = 工具不在清单里）。 */
+  userInteraction?: UserInteractionPort;
   /** Live subagent activity feed (parallel multi-agent): a fanout owned by
    * the host. CodingAgent publishes every orchestrator progress callback onto
    * it, and the Harness hands it to the engine context, which subscribes a
@@ -279,6 +282,7 @@ export class CodingAgent {
     // request_plan 规划控制面（决策边界刀 2）：清单面与执行面分别缝在
     // modelToolsDefs 装配点与 ToolRegistry 按名转发点（stop_branch 同构）。
     if (config.planControl) this.toolRegistry.setPlanControl(config.planControl);
+    if (config.userInteraction) this.toolRegistry.setUserInteraction(config.userInteraction);
 
     // Register subagents in all three registries
     // Include both original BUILT_IN_SUBAGENTS and the new CODING_AGENT_ROLES
@@ -355,6 +359,9 @@ export class CodingAgent {
       // 规划工具（request_plan）条件追加：宿主 PlanControl.defs() 按回合
       // 状态判（首回合且无既存计划才在场），每 THINK 轮随清单重算。
       ...(config.planControl?.defs() ?? []),
+      // ask_user 只在宿主注入了交互端口时在场；CLI / 通道没有卡片可画，
+      // 清单里不出现，避免模型调用一个注定失败的交互工具。
+      ...(config.userInteraction?.defs() ?? []),
     ]);
     this.harness = new Harness({
       sessionId: config.sessionId,

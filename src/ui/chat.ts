@@ -50,6 +50,9 @@ import { CodingAgent } from '../coding-agent/CodingAgent';
 import { MainThreadEngineHost } from './engineHost';
 import { buildTranscriptDelta } from './checkpointLog';
 import { REQUEST_PLAN_TOOL_DEF, REQUEST_PLAN_TOOL_NAME } from '../coding-agent/planControlTool';
+import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, type UserInteractionPort } from '../coding-agent/interactionTool';
+import { formatInteractionAnswer, normalizeInteractionRequest } from '../shared/interactionRequest';
+import { askUserCard } from './interactionCard';
 import { failureHistoryFromMemories } from '../engine/FailurePolicy';
 import { ContextEngine, estimateTokens, type ContextCompactionResult, type ContextRehydrationConfig } from '../harness/ContextEngine';
 import { isGitMutationCommand, Tags, BUILT_IN_TOOLS } from '../coding-agent/ToolRegistry';
@@ -6161,6 +6164,42 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         };
       };
 
+      // ── ask_user 交互卡（2026-11-30）──
+      // 清单面只在桌面端宿主注入；执行面在 ToolRegistry 按名转发到这里。
+      // 卡片只活在当前回合的 DOM 里，提交后移除，随后上屏的是纯文字结果。
+      const userInteraction: UserInteractionPort = {
+        defs: () => [ASK_USER_TOOL_DEF],
+        execute: async (toolCall, signal): Promise<ToolResult> => {
+          const started = Date.now();
+          const base = { id: toolCall.id, toolName: ASK_USER_TOOL_NAME };
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(toolCall.function.arguments || '{}');
+          } catch {
+            return { ...base, success: false, error: 'ask_user 参数不是合法 JSON。', duration: Date.now() - started };
+          }
+          const request = normalizeInteractionRequest(parsed);
+          if (!request) {
+            return {
+              ...base,
+              success: false,
+              error: 'ask_user 参数不合法：至少需要一道带 label 的题；single/multi 至少要 2 个选项。',
+              duration: Date.now() - started,
+            };
+          }
+          const answers = await askUserCard(request, { host: chatEl, signal });
+          if (!answers) {
+            return { ...base, success: false, error: '用户取消了这次提问，没有作答。', duration: Date.now() - started };
+          }
+          return {
+            ...base,
+            success: true,
+            result: formatInteractionAnswer(request, answers),
+            duration: Date.now() - started,
+          };
+        },
+      };
+
       const codingAgent = new CodingAgent({
         sessionId: this.sessionId,
         llm,
@@ -6231,6 +6270,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 每 THINK 轮重算（首回合且无既存计划才在场），执行面 runBridgePlanning
         // 桥接机械路径同源的规划编排。CLI 不注入（无 UI 编排面，维持现状）。
         planControl: { defs: planControlDefs, execute: runBridgePlanning },
+        userInteraction,
         toolAdapter,
         subagents,
         personaOverlays,
@@ -6269,6 +6309,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           ...SYS_INFO_DEFS,
           ...DYNAMIC_CAPABILITY_TOOL_DEFS,
           ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
+          // 纯聊天（无工作区）也保留交互卡：提问与文件系统无关。
+          ASK_USER_TOOL_DEF,
         ],
         budget: DEFAULT_BUDGET,
         // P3-3 — 同一执行池内在飞读上限（Settings 尚无输入行，

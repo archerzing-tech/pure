@@ -13,6 +13,7 @@ import { formatBytes } from '../shared/format';
 import { stripAnsi } from '../shared/ansi';
 import { isTauriRuntime } from '../shared/tauri';
 import { loadConfig } from './config';
+import { ASK_USER_TOOL_NAME } from '../coding-agent/interactionTool';
 import type { GeneratedImage, SubagentActivityEvent } from '../shared/types';
 import { renderToolDiff, type ToolDiffData } from './toolDiff';
 import { startHeartbeat } from './heartbeat';
@@ -52,6 +53,7 @@ const TOOL_META: Record<string, { name: string; icon: string }> = {
   planner:          { name: 'Plan',          icon: '📋' },
   sys_info:         { name: 'System Info',   icon: 'ℹ️' },
   generate_image:   { name: 'Generate Image', icon: '🎨' },
+  ask_user:         { name: 'Ask',          icon: '💬' },
   // Subagent delegations (roster from SubagentOrchestrator): the SAME 🤖 icon
   // everywhere + a Chinese role label — tools keep their English verbs, so a
   // "colleague doing work" never typesets like a tool call (2026-09-17
@@ -205,6 +207,18 @@ export function formatToolArgsSummary(toolName: string, args: Record<string, unk
       return typeof v('requirement') === 'string' ? `requirement="${clipSummary(String(v('requirement')))}"` : '';
     case 'researcher':
       return typeof v('topic') === 'string' ? `topic="${clipSummary(String(v('topic')))}"` : '';
+    case ASK_USER_TOOL_NAME: {
+      const questions = Array.isArray(v('questions'))
+        ? (v('questions') as Array<Record<string, unknown>>)
+        : [];
+      const title = typeof v('title') === 'string' ? String(v('title')).trim() : '';
+      const first = questions[0] && typeof questions[0].label === 'string' ? questions[0].label : '';
+      const head = title || first;
+      if (!head) return '';
+      return questions.length > 1
+        ? `${clipSummary(head)} 等 ${questions.length} 个问题`
+        : clipSummary(head);
+    }
     default:
       return '';
   }
@@ -800,7 +814,9 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
   inputLabel.textContent = 'Input';
   inputSection.appendChild(inputLabel);
   fillInputSection(inputSection, args);
-  scroll.appendChild(inputSection);
+  // ask_user 的入参是给用户看的卡片，不是要被翻看的 JSON；历史回放只该
+  // 看到作答文字（Output），所以这张卡不渲染 Input 区。
+  if (toolName !== ASK_USER_TOOL_NAME) scroll.appendChild(inputSection);
 
   // Output section
   const outputSection = document.createElement('div');
@@ -1138,6 +1154,12 @@ export function finalizeToolRow(row: ToolRowHandle, meta: ToolRowResultMeta): vo
       note.textContent = meta.resultText;
       row.resultEl.appendChild(note);
     }
+  } else if (row.toolName === ASK_USER_TOOL_NAME && meta.resultText) {
+    // 作答是对话文字，不是命令输出：用正文排版（保留换行），会话回放同款。
+    const answer = document.createElement('div');
+    answer.className = 'ask-user-answer';
+    answer.textContent = meta.resultText;
+    row.resultEl.appendChild(answer);
   } else if (meta.resultText) {
     const pre = document.createElement('pre');
     pre.className = meta.resultKind === 'fetch' ? 'fetch-preview' : 'tool-result-preview';
