@@ -443,6 +443,17 @@ mod win {
     // CONTEXT_FULL；真机自测在 4.11.6-beta 上取到空栈，先把这一格排除掉。
     const CONTEXT_FULL: u32 = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
 
+    /// `CONTEXT` 必须 16 字节对齐。windows-sys 0.59 在 x64 上把它的对齐
+    /// 声明成 8（win32metadata #1412），而 `GetThreadContext` 拿到未 16 字节
+    /// 对齐的缓冲区会直接返回 ERROR_NOACCESS(998)——4.11.7-beta 真机自测的
+    /// `failedAt:"context" / lastError:998` 就是这一格。局部变量是否碰巧对齐
+    /// 取决于当时的栈布局，不能靠运气，所以用显式 `align(16)` 的包装把约束
+    /// 交给编译器。
+    #[repr(C, align(16))]
+    struct AlignedContext(CONTEXT);
+
+    const _: () = assert!(std::mem::align_of::<AlignedContext>() == 16);
+
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     struct Address64 {
@@ -619,8 +630,11 @@ mod win {
                 outcome.failed_at = Some("not-ready");
                 return outcome;
             }
-            let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+            let mut holder = AlignedContext(unsafe { std::mem::zeroed() });
+            let context = &mut holder.0;
             context.ContextFlags = CONTEXT_FULL;
+            // 失败分支也带上请求的 flags，下次读日志能分清「没请求」与「取失败」。
+            outcome.context_flags = CONTEXT_FULL;
 
             // 挂起只包住 GetThreadContext：取一份一致的寄存器现场就恢复，走栈放到
             // 恢复之后（见文件头「安全取舍」）。
@@ -629,7 +643,7 @@ mod win {
                 outcome.last_error = unsafe { GetLastError() };
                 return outcome;
             }
-            let got_context = unsafe { GetThreadContext(self.thread, &mut context) };
+            let got_context = unsafe { GetThreadContext(self.thread, context) };
             // 错误码必须紧跟失败调用取：ResumeThread 会把它冲掉。
             let context_error = if got_context == 0 {
                 unsafe { GetLastError() }
@@ -664,7 +678,7 @@ mod win {
                         self.process,
                         self.thread,
                         &mut frame,
-                        &mut context as *mut CONTEXT as *mut c_void,
+                        context as *mut CONTEXT as *mut c_void,
                         Some(read_process_memory),
                         Some(SymFunctionTableAccess64),
                         Some(SymGetModuleBase64),

@@ -208,6 +208,10 @@ macOS 真机一回合（流式思考 + 代码产出，窗口在前台）：每 1
   5 权限 / 6 句柄失效），`walk` + `ripModuleBase:0` = dbghelp 模块表缺该模块，`walk` 但基址非 0
   = 上下文或 StackWalk64 参数问题；`suspend` 是挂不起主线程。另有
   `main_thread_sampler_unavailable`（OpenThread / SymInitializeW 的 message）。
+  **已定位（4.11.8-beta 真机）**：`failedAt:context` + `lastError:998` 不是权限/句柄，
+  而是 windows-sys 0.59 在 x64 上把 `CONTEXT` 的 `align_of` 声明成 8（win32metadata
+  #1412），而 `GetThreadContext` 要求缓冲区 16 字节对齐，否则返回 `ERROR_NOACCESS`。
+  采样缓冲已改为显式 `#[repr(C, align(16))]` 包装，并留编译期断言锁住这条约束。
 - **还原**：`bun run symbols:gui -- --exe <pure.exe> --latest`（或 `--run <id>`）从
   `gui-windows-pdb` workflow artifact 取同版本 PDB，把日志里的 `pure.exe+偏移` 直接标成函数名，
   产物是 `gui_errors.symbolized.log`，stdout 另给带 `文件:行` 的偏移表。exe 取自故障机安装目录

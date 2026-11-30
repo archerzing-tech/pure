@@ -3,6 +3,18 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+## v4.11.8-beta
+
+**采样链的断点找到了：windows-sys 的 CONTEXT 只有 8 字节对齐，GetThreadContext 直接回 998**
+
+4.11.7-beta 的真机自测给出 `failedAt:"context"`、`lastError:998`（`ERROR_NOACCESS`），而 `pingsAnswered:3` 说明主线程活着，断在取寄存器现场这一步。原因是 windows-sys 0.59 在 x64 上把 `CONTEXT` 的对齐声明成 8（win32metadata #1412），而 `GetThreadContext` 要求缓冲区 16 字节对齐，否则拒绝写入——同一份代码是否失败取决于当时的栈布局，所以不是「这台机器不支持」。
+
+- 采样缓冲区改成显式 `#[repr(C, align(16))]` 的包装，并在模块里留了一条编译期断言；对齐不再靠运气。
+- 自测行在失败时也带上请求的 `contextFlags`，下次读日志能区分「没请求」与「取失败」。
+- 其余行为不变：1.5s 停泵判据、快采 10 + 慢采 8、512 KiB 写盘配额、15 分钟交互超时都保持原样。
+
+装过 4.11.7-beta 的机器直接覆盖安装；先跑自测确认 `ok:true` 且帧数 ≥3，再做双窗复现。
+
 ## v4.11.7-beta
 
 **4.11.6-beta 的真机自测取到空栈：这一版先把断点钉出来**

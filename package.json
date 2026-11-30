@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.11.7-beta",
+  "version": "4.11.8-beta",
   "private": true,
   "type": "module",
   "scripts": {
