@@ -16,6 +16,9 @@ mod sandbox;
 // Windows 专属:无边框窗口顶边系统 resize 热区灭活(2026-11-09 卡死判例)。
 #[cfg(target_os = "windows")]
 mod hotzone;
+// 双窗冻结第一因取证(2026-11-30):主线程停泵时采调用栈。非 Windows 上是空实现,
+// 但纯调度/格式化函数随模块编译,测试在 macOS 上也跑。
+mod main_thread_sampler;
 /// Compile-once regex helpers (the regex crate has no lookahead, so the few
 /// lookahead-based JS patterns are implemented structurally instead).
 macro_rules! static_regex {
@@ -12369,7 +12372,7 @@ fn replace_files_impl(
 /// User home directory. Windows does NOT set `HOME` (only `USERPROFILE`), so
 /// checking `HOME` alone would silently fall back to the process CWD and turn
 /// every saved path into a CWD-relative path the agent cannot resolve.
-fn pure_home_dir() -> String {
+pub(crate) fn pure_home_dir() -> String {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string())
@@ -21020,7 +21023,7 @@ fn rotate_error_log_if_needed_max(path: &str, max_bytes: u64) {
 }
 
 /// 台账单行 append(命令与 panic 钩子共用):先轮转再追加,永不 panic。
-fn append_error_log_line(line: &str, path: &str) {
+pub(crate) fn append_error_log_line(line: &str, path: &str) {
     append_error_log_line_at(line, path, ERROR_LOG_ROTATE_BYTES);
 }
 
@@ -21233,6 +21236,10 @@ pub fn run() {
             // 错误台账 panic 钩子(四源之一,shared/errorLog.ts)尽量早装:
             // setup 里后续代码的 panic 也要接得住。
             install_panic_error_hook();
+
+            // 双窗冻结第一因取证:看门狗线程盯主线程消息泵,停泵时采调用栈。
+            // 正常运行时每 2s 一次空闭包、零写盘;setup 跑在主线程,线程 id 在这里取。
+            main_thread_sampler::start(_app.handle());
 
             // asset protocol 运行时放行 ~/.pure(2026-11-13 破图根治刀):
             // 配置 scope ["**"] 在 tauri 的 fs scope 匹配下永远碰不到点开头

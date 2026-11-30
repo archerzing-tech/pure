@@ -170,7 +170,7 @@ macOS 真机一回合（流式思考 + 代码产出，窗口在前台）：每 1
   `put_Bounds` 的同步应答等待，把要救的主线程钉死；改成只投 `InvalidateRect`/`RedrawWindow`
   重绘请求，不阻塞、不产生 resize 语义。
 
-仍未证的是停泵的第一因（native 侧卡在哪个等待上）。要拿下这格需要主线程栈样本，而不是再加计时探针。
+仍未证的是停泵的第一因（native 侧卡在哪个等待上）。要拿下这格需要主线程栈样本，而不是再加计时探针——采样器已随下一版 Windows 包下发（见下节）。
 
 - 降级发生在第二窗 boot 后 34.6s，而不是像 4.11.3 那样 3m28s 后；且当时第一窗的 `streams` 已回到 0。
   所以「delta 洪水」不是必要触发条件，**第二窗本身的存在**更像是那个持续项——需要一次
@@ -179,6 +179,42 @@ macOS 真机一回合（流式思考 + 代码产出，窗口在前台）：每 1
 另外把「断行」这件事变成可计数的（同一版修复）：`logPerfLine` 改为返回是否真的落盘，
 `thread_time` / `thread_stall` 带 `lostWrites`——上一行没写进去几次。有了它，断行期间
 「JS 停了」与「写路径排队」不再只靠 `windowMs` 事后悔牌。
+
+### 主线程栈采样（2026-11-30，Windows）
+
+`src-tauri/src/main_thread_sampler.rs`：看门狗线程只回答一个问题——停泵时主线程卡在哪个等待上。
+
+- **触发**：每 2s 通过 `run_on_main_thread` 投一个空闭包（一次原子写）；1.5s 内没执行就判停泵。
+  正常运行时每 2s 一次空闭包，**不写盘**；投放失败（退出中）不谎报，只记一行
+  `main_thread_sampler_unavailable`。
+- **采样**：停泵后先快采 10 张（250ms 间隔，覆盖「刚开始卡住」的形态），仍停就慢采 8 张
+  （3s 间隔，证明一直卡在同一个等待上），配额用完只等恢复。恢复时落一行
+  `main_thread_stall_end`（采样数、冻结时长）。
+- **写盘配额**：每进程 512 KiB（`gui_errors.log` 1MB 轮转线的一半）。满额 episode 是 18 张栈，
+  抖动恢复约 3.5s 就能起一个新 episode——不限量时几分钟就能把 1MB 刷穿，把先前那次长冻结和其他
+  错误一起推进 `.old`。超预算后不再采样、也不写 begin/end，只留一行
+  `main_thread_sampler_quota_exhausted`（已写字节、栈数、episode 数）。
+- **安全**：`SuspendThread` 只包住 `GetThreadContext`（取一致的寄存器现场），随即恢复，走栈在
+  运行中的线程上做——`StackWalk64` 会分配内存，长挂起撞上被挂线程持有的堆锁会把看门狗自己钉死，
+  那正好是复现现场最不能出的问题。
+- **落盘**：`gui_errors.log` 里三类行 `main_thread_stall_begin` / `main_thread_stack` /
+  `main_thread_stall_end`；栈帧形如 `user32.dll+0x6f2a`，同目录有 PDB 或设了
+  `_NT_SYMBOL_PATH` 时会附 `(函数名)`。
+- **真机自测**：`PURE_SAMPLER_SELFTEST=1` 启动 Windows GUI（PowerShell：
+  `$env:PURE_SAMPLER_SELFTEST="1"; .\pure.exe`），约 5s 后落一行 `main_thread_sampler_selftest`；
+  `ok:true` 且帧数 ≥ 3 就说明 OpenThread → 挂起 → 取现场 → StackWalk64 在本机可用，不必先造出双窗冻结。
+  先有 `main_thread_sampler_selftest_scheduled` 表示开关读到了；`ok:false` 时再看同目录的
+  `main_thread_sampler_unavailable`（OpenThread / SymInitializeW 的 message）。
+- **还原**：`bun run symbols:gui -- --exe <pure.exe> --latest`（或 `--run <id>`）从
+  `gui-windows-pdb` workflow artifact 取同版本 PDB，把日志里的 `pure.exe+偏移` 直接标成函数名，
+  产物是 `gui_errors.symbolized.log`，stdout 另给带 `文件:行` 的偏移表。exe 取自故障机安装目录
+  （NSIS 默认 `%LOCALAPPDATA%\pure\pure.exe`），必须与 PDB 同一次构建。底层是
+  `llvm-symbolizer --relative-address --output-style=JSON`；系统 DLL 帧不在脚本里解析，
+  用微软符号服务器另行处理。`_NT_SYMBOL_PATH` 指向本地符号目录时，日志里会直接带函数名。
+- **判读**：栈顶几帧决定归因——`NtUserMessageCall` / `SendMessageTimeout` = 同步窗口消息等待；
+  `NtWaitForSingleObject` / `WaitForMultipleObjects` = 句柄等待；`RtlEnterCriticalSection` /
+  `RtlpWaitForCriticalSection` = 临界区竞争；`GetMessage` 而闭包仍不执行 = 消息泵被上层阻塞。
+  下一次双窗复现带这一份日志，就能把「泵死在哪」从推断变成证据。
 
 ### 1. 体检结论（决定后续刀序）
 

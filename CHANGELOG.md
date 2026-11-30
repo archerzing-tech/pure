@@ -3,6 +3,23 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+## v4.11.6-beta
+
+**Windows 双窗冻结：停泵时采主线程栈，把「卡在哪个等待上」变成证据**
+
+这一版只加取证面，不改运行时行为（Windows x64 之外是空实现）。装到 Windows 上复现双窗卡顿后，`~/.pure/gui_errors.log` 会带上主线程调用栈，不用再靠计时探针猜。
+
+一、**主线程栈采样**。看门狗线程每 2s 往主线程投一个空闭包，1.5s 内没执行就判停泵，用 dbghelp 采主线程栈：快采 10 张（250ms 间隔）抓住「刚卡住」的形态，仍停再慢采 8 张（3s 间隔）证明一直卡在同一个等待上。`SuspendThread` 只包住 `GetThreadContext` 取一致的寄存器现场，走栈在恢复之后——`StackWalk64` 会分配内存，长挂起撞上被挂线程持有的堆锁会把看门狗自己钉死。
+- 日志三类行：`main_thread_stall_begin` / `main_thread_stack`（帧为 `模块名+0x偏移`，exe 旁有 PDB 或设了 `_NT_SYMBOL_PATH` 时附 `(函数名)`）/ `main_thread_stall_end`。正常运行时每 2s 一次空闭包、零写盘。
+- 每进程写盘配额 512 KiB：抖动恢复约 3.5s 就能起一个新 episode，不限量会把 1MB 的台账几分钟刷穿、把先前那次长冻结挤掉；超预算后停采样也停写，只留一行 `main_thread_sampler_quota_exhausted`。
+- 真机自测：`PURE_SAMPLER_SELFTEST=1` 启动 GUI，约 5s 后落 `main_thread_sampler_selftest`；`ok:true` 且帧数 ≥3 就说明挂起→取现场→走栈在本机可用，不用先造冻结。
+
+二、**符号还原脚本**。`bun run symbols:gui -- --exe <pure.exe> --latest`（或 `--run <gh-run-id>`）从 `gui-windows-pdb` workflow artifact 取同版本 PDB，调用 `llvm-symbolizer` 把 `pure.exe+偏移` 标成函数名，产物是 `gui_errors.symbolized.log`，另给带 `文件:行` 的偏移表。exe 取自故障机安装目录（NSIS 默认 `%LOCALAPPDATA%\pure\pure.exe`），必须与 PDB 同一次构建；需要 LLVM ≥ 14。
+
+三、**判读**。栈顶几帧决定归因：`NtUserMessageCall` / `SendMessageTimeout` = 同步窗口消息等待；`NtWaitForSingleObject` / `WaitForMultipleObjects` = 句柄等待；`RtlEnterCriticalSection` / `RtlpWaitForCriticalSection` = 临界区竞争；`GetMessage` 而闭包仍不执行 = 消息泵被上层阻塞。system DLL 帧不在脚本里解析，用微软符号服务器另看。
+
+**复现清单（Windows）**：开两个窗口各跑一个流式长任务 → 等卡顿出现 → 卡住后停 30 秒以上再关窗口 → 发 `~/.pure/gui_errors.log` 和对应构建的 `gui-windows-pdb` artifact。装过 4.11.3 / 4.11.5-beta 的机器都能在 updater 里看到这一版（4.11.6-beta 高于两者）。
+
 ## v4.11.3
 
 **三平台可用性修复 + Windows 双窗卡顿从「排队」改成「有界」**

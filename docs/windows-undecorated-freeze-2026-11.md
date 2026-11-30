@@ -74,6 +74,17 @@ cdb -z pure.DMP -c ".sympath <exe+pdb 目录>; .reload /f pure.exe; ~0s; kv; .de
 
 判读要点：解析出的符号是 **tao/wry 的窗口过程**还是 **`#[tauri::command]` 的处理函数**，直接决定下一刀往哪切（前者=框架布局反馈，后者=应用 IPC 路径）。
 
+主线程栈采样器（`main_thread_stack` / `main_thread_selftest` 行，见
+`docs/engine-worker-migration-plan.md`）不用转储，直接：
+
+```bash
+bun run symbols:gui -- --exe ~/Downloads/pure.exe --latest   # 或 --run <gh-run-id>
+# 产物：<gui_errors.log 同目录>/gui_errors.symbolized.log
+```
+
+脚本负责取 `gui-windows-pdb` artifact、按 `--relative-address` 喂 `llvm-symbolizer`（JSON 输出）、
+把 `pure.exe+偏移` 标注回日志。system DLL 帧原样保留，要还原得另拿对应系统的 DLL + 微软符号服务器。
+
 ## 五、外部建议复核（2026-11-10 追加）
 
 三条建议逐条落到本仓代码上，结论两否一取：

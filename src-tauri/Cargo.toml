@@ -1,6 +1,6 @@
 [package]
 name = "pure"
-version = "4.11.3"
+version = "4.11.6-beta"
 edition = "2021"
 
 [lib]
@@ -50,6 +50,11 @@ png = "0.17"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # 主线程栈采样：GetThreadContext / ReadProcessMemory / CONTEXT（2026-11-30）。
+    # CONTEXT 在 windows-sys 里挂在 Kernel 特性下；dbghelp 的 Sym*/StackWalk64
+    # 不在 windows-sys 里，模块内自己声明 extern。
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_Storage_FileSystem",
     # OpenProcess/GetExitCodeProcess：进程探活走内核句柄，不再 spawn tasklist
     # （后者每条 100-400ms，旧实现还在 UI 主线程上跑，见 gateway_pid_alive）。
