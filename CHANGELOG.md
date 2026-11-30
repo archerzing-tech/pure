@@ -3,7 +3,17 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
-## v4.11.9
+## v4.11.6
+
+**ask 交互卡视觉收口：单/多选、日期与操作区都更清楚**
+
+原生 radio/checkbox 在 WebView2 里只有 15px、明暗主题下发灰，长列表里选中态不够明确。这一版把单/多选改成 16px 自绘控件，整行 hover、键盘焦点与选中都有边界和底色反馈；多选在题头实时显示已选数量，必填星标单独着色。
+
+- 题目区与操作区分开：操作区成为卡片底部浅色带，题目再多也不用滚到底才能确认；快捷键提示改成 kbd 胶囊，窄屏自动换行。
+- 日历按钮补 hover 背景与点击热区；文本输入统一 38px 高，带 hover 边框与焦点环。
+- 本版包含 4.11.5 的会话保存增量落盘与长会话主线程优化。
+
+## v4.11.5
 
 **长会话保存不再整份过主线程：消息账独立增量落盘，10MB + 4 支并发实测 0 个长任务**
 
