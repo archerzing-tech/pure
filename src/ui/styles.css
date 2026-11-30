@@ -3088,24 +3088,54 @@ body.window-maximized .win-resize-zone { display: none; }
   padding: 10px 12px;
   background: var(--bg-card);
   box-shadow: var(--shadow-sm);
-}/* ── ask_user interaction card (single / multi / text / date) ──
-   卡片只存在于当前回合；提交后整卡移除，转录只留下工具结果文字。
-   视觉沿用内联卡的「白纸 + 细边框」语言，在这里加一层轻量的表单层级：
-   题号、选项行、聚焦环、底部快捷键提示。 */
+}
+/* ── ask_user interaction card ──
+   对话流里的一整行工具式卡片：不可折叠、高度相对稳定、题目区可滚动。边框/
+   阴影/底色全部走主题变量，明暗模式都贴合背景；它占据自己的一行，不覆盖
+   其他文字。卡片内只渲染上游请求给出的题型；收场后整卡移除，转录只留文字。 */
 .bubble-row.inline-card.ask-user {
+  width: 100%;
+  max-width: 100%;
   margin: 4px 0 10px;
-  animation: askUserIn 0.28s var(--ease-out) both;
+  animation: askUserIn 0.22s var(--ease-out) both;
 }
 .ask-user .inline-card-box {
-  width: min(100%, 680px);
-  padding: 16px 18px 14px;
-  border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
-  border-radius: var(--radius-lg);
+  width: 100%;
+  max-width: 100%;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--bg-card);
-  box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  box-shadow: var(--shadow-md, var(--shadow-sm));
 }
 [data-theme="dark"] .ask-user .inline-card-box {
-  box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  box-shadow: var(--shadow-sm);
+}
+.ask-user-close {
+  margin-left: 8px;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ask-user-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.ask-user-body {
+  max-height: 340px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
 }
 .ask-user .inline-card-head {
   display: flex;
@@ -3193,11 +3223,11 @@ body.window-maximized .win-resize-zone { display: none; }
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 7px 9px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out);
 }
 .ask-user-option + .ask-user-option {
   margin-top: 2px;
@@ -3205,13 +3235,17 @@ body.window-maximized .win-resize-zone { display: none; }
 .ask-user-option:hover {
   background: var(--bg-hover);
 }
-.ask-user-option:has(input:focus-visible) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+.ask-user-option input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
 }
 .ask-user-option:has(input:checked) {
-  background: color-mix(in srgb, var(--accent-soft) 78%, var(--bg-card));
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+.ask-user-option:has(input:checked) .ask-user-option-label {
+  color: var(--accent);
+  font-weight: 600;
 }
 .ask-user-option:has(input:checked)::after {
   content: '✓';
@@ -3247,8 +3281,8 @@ body.window-maximized .win-resize-zone { display: none; }
 }
 .ask-user-input {
   width: 100%;
-  min-height: 38px;
-  padding: 8px 11px;
+  min-height: 36px;
+  padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
@@ -3259,7 +3293,7 @@ body.window-maximized .win-resize-zone { display: none; }
   transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
 }
 textarea.ask-user-input {
-  min-height: 84px;
+  min-height: 72px;
   resize: vertical;
 }
 .ask-user-input::placeholder {
@@ -3268,7 +3302,7 @@ textarea.ask-user-input {
 .ask-user-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 /* 日历图标跟随主题：light/dark 的 color-scheme 会让原生选择器与页面一致。 */
 .ask-user-input[type="date"] {
@@ -3320,7 +3354,7 @@ textarea.ask-user-input {
   border-radius: var(--radius-sm);
 }
 .ask-user-actions .setting-btn.primary {
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: none;
 }
 /* 历史回放/结算后的作答是正文，不是命令行输出 */
 .ask-user-answer {

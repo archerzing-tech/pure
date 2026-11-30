@@ -3,7 +3,11 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
-## v4.11.8-beta
+## v4.11.4
+
+**对话内 ask_user 交互卡：需要用户拍板的问题不再靠纯文字来回复述**
+
+模型需要用户做选择时，一次工具调用就在对话流里画出一张一整行的卡片：单选、多选、文本、日历按上游请求出现，题目区固定高度可滚动，确认/取消常驻底部。确认后整卡消失，作答以逐项文字留在对话与工具结果里；关闭卡片表示这次不需要这些配置，取消则按上游给的默认值继续。卡片有阴影、走明暗主题变量，不遮挡对话里的其他内容；交互端口只由桌面端注入，CLI / 通道 / 子 agent 的清单里没有这个工具。
 
 **采样链的断点找到了：windows-sys 的 CONTEXT 只有 8 字节对齐，GetThreadContext 直接回 998**
 

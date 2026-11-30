@@ -51,7 +51,7 @@ import { MainThreadEngineHost } from './engineHost';
 import { buildTranscriptDelta } from './checkpointLog';
 import { REQUEST_PLAN_TOOL_DEF, REQUEST_PLAN_TOOL_NAME } from '../coding-agent/planControlTool';
 import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, type UserInteractionPort } from '../coding-agent/interactionTool';
-import { formatInteractionAnswer, normalizeInteractionRequest } from '../shared/interactionRequest';
+import { formatInteractionOutcome, normalizeInteractionRequest } from '../shared/interactionRequest';
 import { askUserCard } from './interactionCard';
 import { failureHistoryFromMemories } from '../engine/FailurePolicy';
 import { ContextEngine, estimateTokens, type ContextCompactionResult, type ContextRehydrationConfig } from '../harness/ContextEngine';
@@ -6187,14 +6187,15 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               duration: Date.now() - started,
             };
           }
-          const answers = await askUserCard(request, { host: chatEl, signal });
-          if (!answers) {
-            return { ...base, success: false, error: '用户取消了这次提问，没有作答。', duration: Date.now() - started };
-          }
+          // 卡片占对话的一整行，插在本轮工具行前面；工具行在卡片存活期隐藏，
+          // 收场后由 finalizeToolRow 在同一行落答案文字。
+          const askRows = document.querySelectorAll<HTMLElement>('.tool-row-row[data-tool-name="ask_user"]');
+          const anchor = askRows[askRows.length - 1] ?? null;
+          const outcome = await askUserCard(request, { host: chatEl, anchor, signal });
           return {
             ...base,
             success: true,
-            result: formatInteractionAnswer(request, answers),
+            result: formatInteractionOutcome(request, outcome),
             duration: Date.now() - started,
           };
         },
@@ -8024,6 +8025,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             }
             endThinking();
             const row = appendToolRow(toolName, args, subagentNames.has(toolName) ? 'agent' : 'tool');
+            // ask_user 的卡片要插在本行前面（同一条工具记录），按 callId 找得到。
+            row.el.dataset.callId = callId;
             toolRowSinceSegment = true;
 
             pendingRows.set(callId, { row, toolName, args, toolCallId: callId });

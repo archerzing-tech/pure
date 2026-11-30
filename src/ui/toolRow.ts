@@ -709,6 +709,7 @@ export function isWebSearchLike(toolName: string): boolean {
 export function createToolRow(toolName: string, args: Record<string, unknown>): ToolRowHandle {
   const wrapper = document.createElement('div');
   wrapper.className = 'bubble-row tool-row-row';
+  wrapper.dataset.toolName = toolName;
 
   const details = document.createElement('details');
   details.className = 'tool-row pending';

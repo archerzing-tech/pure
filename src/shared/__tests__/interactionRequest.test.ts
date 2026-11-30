@@ -3,7 +3,9 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
+  defaultAnswers,
   formatInteractionAnswer,
+  formatInteractionOutcome,
   missingRequiredQuestions,
   normalizeInteractionRequest,
 } from '../interactionRequest';
@@ -151,5 +153,29 @@ describe('formatInteractionAnswer', () => {
     expect(text).toContain('<b>A</b>');
     expect(text).toContain('<img src=x>');
     expect(text).toContain('a\nb');
+  });
+});
+
+describe('interaction outcome', () => {
+  const request = normalizeInteractionRequest({
+    title: '默认值',
+    questions: [
+      { id: 'os', label: '平台', type: 'single', default: 'macOS', options: [{ label: 'macOS' }, { label: 'Windows' }] },
+      { id: 'channel', label: '渠道', type: 'multi', default: ['GitHub'], options: [{ label: 'GitHub' }, { label: '飞书' }, { label: '不存在' }] },
+      { id: 'name', label: '代号', type: 'text', default: '默认代号' },
+    ],
+  })!;
+
+  test('normalization keeps only defaults that match the declared options', () => {
+    expect(request.questions[0].default).toBe('macOS');
+    expect(request.questions[1].default).toEqual(['GitHub']);
+    expect(request.questions[2].default).toBe('默认代号');
+  });
+
+  test('cancel falls back to defaults and close means no config needed', () => {
+    expect(defaultAnswers(request)).toEqual({ os: 'macOS', channel: ['GitHub'], name: '默认代号' });
+    expect(formatInteractionOutcome(request, { kind: 'defaults' })).toContain('按卡片默认值继续');
+    expect(formatInteractionOutcome(request, { kind: 'defaults' })).toContain('macOS');
+    expect(formatInteractionOutcome(request, { kind: 'closed' })).toContain('不需要这些配置');
   });
 });

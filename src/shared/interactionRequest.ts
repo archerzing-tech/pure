@@ -22,6 +22,8 @@ export interface InteractionQuestion {
   placeholder?: string;
   multiline?: boolean;
   required?: boolean;
+  /** 用户取消（不是关闭）时采用的默认值；单选/多选是选项 label，文本/日历是字符串。 */
+  default?: string | string[];
 }
 
 export interface InteractionRequest {
@@ -107,6 +109,14 @@ export function normalizeInteractionRequest(raw: unknown): InteractionRequest | 
     }
     if (type === 'text' && row.multiline === true) question.multiline = true;
     if (row.required === true) question.required = true;
+    const rawDefault = row.default;
+    if (type === 'multi' && Array.isArray(rawDefault)) {
+      const valid = rawDefault.filter((v): v is string => typeof v === 'string' && options.some((o) => o.label === v));
+      if (valid.length) question.default = valid;
+    } else if (typeof rawDefault === 'string') {
+      if (type === 'single' && options.some((o) => o.label === rawDefault)) question.default = rawDefault;
+      if (type === 'text' || type === 'date') question.default = rawDefault;
+    }
     questions.push(question);
   }
   if (questions.length === 0) return null;
@@ -152,4 +162,32 @@ export function formatInteractionAnswer(
     return `- ${question.label}：${value || '（未填写）'}`;
   });
   return `用户已回答：\n${lines.join('\n')}`;
+}
+
+/**
+ * 卡片的三种收场：提交作答、取消（按上游给的默认值）、关闭（这些配置不需要）。
+ * 取消与关闭是两种语义，必须分开回给模型；否则用户「关掉这张卡」会被误读成
+ * 「用户选了默认项」，模型照默认跑，而用户本意是不用这些参数。
+ */
+export type InteractionOutcome =
+  | { kind: 'answers'; answers: InteractionAnswers }
+  | { kind: 'defaults' }
+  | { kind: 'closed' };
+
+/** 取消时采用的默认值：没给默认的题留空，由 formatInteractionAnswer 写「未填写」。 */
+export function defaultAnswers(request: InteractionRequest): InteractionAnswers {
+  const answers: InteractionAnswers = {};
+  for (const question of request.questions) {
+    answers[question.id] = question.default ?? (question.type === 'multi' ? [] : '');
+  }
+  return answers;
+}
+
+/** 把任一收场翻译成进对话的工具结果文字，历史回放与实时链路同一份口径。 */
+export function formatInteractionOutcome(request: InteractionRequest, outcome: InteractionOutcome): string {
+  if (outcome.kind === 'answers') return formatInteractionAnswer(request, outcome.answers);
+  if (outcome.kind === 'defaults') {
+    return `用户取消了这次选择，按卡片默认值继续。\n${formatInteractionAnswer(request, defaultAnswers(request))}`;
+  }
+  return `用户关闭了卡片，表示这次不需要这些配置参数，请按其余信息继续。`;
 }
