@@ -81,8 +81,17 @@ export function askUserCard(
       const index = node('span', 'ask-user-index');
       index.textContent = String(questionIndex + 1);
       const legendText = node('span', 'ask-user-legend-text');
-      legendText.textContent = question.required ? `${question.label} *` : question.label;
+      legendText.textContent = question.label;
       legend.append(index, legendText);
+      if (question.required) {
+        const required = node('span', 'ask-user-required');
+        required.textContent = '*';
+        required.setAttribute('aria-label', '必填');
+        legend.appendChild(required);
+      }
+      // 多选实时露出已选数量：选项多、题目长时，用户不用逐条回看。
+      const selectedCount = question.type === 'multi' ? node('span', 'ask-user-selected') : null;
+      if (selectedCount) legend.appendChild(selectedCount);
       fieldset.appendChild(legend);
 
       if (question.type === 'single' || question.type === 'multi') {
@@ -118,6 +127,14 @@ export function askUserCard(
           label.appendChild(optionBody);
           fieldset.appendChild(label);
         }
+        if (selectedCount) {
+          const renderSelected = (): void => {
+            const count = Array.isArray(answers[question.id]) ? (answers[question.id] as string[]).length : 0;
+            selectedCount.textContent = count > 0 ? `已选 ${count}` : '';
+          };
+          renderSelected();
+          fieldset.addEventListener('change', renderSelected);
+        }
       } else if (question.type === 'date') {
         const input = node('input', 'ask-user-input');
         input.type = 'date';
@@ -151,7 +168,17 @@ export function askUserCard(
 
     const actions = node('div', 'ask-user-actions');
     const hint = node('span', 'ask-user-hint');
-    hint.textContent = '⌘/Ctrl + Enter 确认 · Esc 关闭';
+    const shortcut = (text: string): HTMLElement => {
+      const key = node('kbd', 'ask-user-kbd');
+      key.textContent = text;
+      return key;
+    };
+    hint.append(
+      shortcut('⌘/Ctrl + Enter'),
+      document.createTextNode(' 确认 · '),
+      shortcut('Esc'),
+      document.createTextNode(' 关闭'),
+    );
     const buttons = node('div', 'ask-user-buttons');
     const cancel = node('button', 'setting-btn secondary');
     cancel.type = 'button';

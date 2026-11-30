@@ -3102,7 +3102,7 @@ body.window-maximized .win-resize-zone { display: none; }
 .ask-user .inline-card-box {
   width: 100%;
   max-width: 100%;
-  padding: 12px 14px 10px;
+  padding: 14px 16px 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-card);
@@ -3131,11 +3131,31 @@ body.window-maximized .win-resize-zone { display: none; }
   background: var(--bg-hover);
   color: var(--text);
 }
+.ask-user-close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
 .ask-user-body {
   max-height: 340px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 35%, transparent) transparent;
+}
+.ask-user-body::-webkit-scrollbar {
+  width: 8px;
+}
+.ask-user-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ask-user-body::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--text-tertiary) 35%, transparent) padding-box;
+}
+.ask-user-body::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-tertiary) 55%, transparent) padding-box;
 }
 .ask-user .inline-card-head {
   display: flex;
@@ -3189,8 +3209,8 @@ body.window-maximized .win-resize-zone { display: none; }
   min-width: 0;
 }
 .ask-user-question + .ask-user-question {
-  margin-top: 14px;
-  padding-top: 14px;
+  margin-top: 16px;
+  padding-top: 16px;
   border-top: 1px solid var(--border-light);
 }
 .ask-user-legend {
@@ -3218,50 +3238,103 @@ body.window-maximized .win-resize-zone { display: none; }
   font-size: 10.5px;
   font-weight: 700;
 }
+.ask-user-required {
+  margin-left: 1px;
+  color: var(--danger);
+  font-weight: 700;
+}
+.ask-user-selected {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
 .ask-user-option {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 7px 9px;
+  gap: 11px;
+  padding: 9px 11px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out);
+  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
 }
 .ask-user-option + .ask-user-option {
-  margin-top: 2px;
+  margin-top: 3px;
 }
 .ask-user-option:hover {
   background: var(--bg-hover);
+  border-color: var(--border-light);
 }
-.ask-user-option input:focus-visible {
+.ask-user-option:has(input:focus-visible) {
   outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
   outline-offset: 2px;
 }
 .ask-user-option:has(input:checked) {
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .ask-user-option:has(input:checked) .ask-user-option-label {
   color: var(--accent);
   font-weight: 600;
 }
-.ask-user-option:has(input:checked)::after {
-  content: '✓';
-  margin-left: auto;
-  align-self: center;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 800;
-}
+/* 自绘选择控件：原生 radio/checkbox 在 WebView2 里尺寸小、明暗主题下发灰，
+   且整行已经是可点区域；给一个 16px 的明确选中态比 accent-color 更稳。 */
 .ask-user-option input {
-  width: 15px;
-  height: 15px;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
   margin: 2px 0 0;
   flex: none;
-  accent-color: var(--accent);
+  display: grid;
+  place-content: center;
+  border: 1.5px solid color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+  border-radius: 50%;
+  background: var(--bg-card);
   cursor: pointer;
+  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+}
+.ask-user-option input[type="checkbox"] {
+  border-radius: 5px;
+}
+.ask-user-option input::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bg-card);
+  transform: scale(0);
+  transition: transform 0.12s var(--ease-out);
+}
+.ask-user-option input[type="checkbox"]::before {
+  content: '✓';
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  color: var(--bg-card);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: transform 0.12s var(--ease-out), opacity 0.12s var(--ease-out);
+}
+.ask-user-option input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.ask-user-option input:checked::before {
+  opacity: 1;
+  transform: scale(1);
+}
+.ask-user-option input:focus-visible {
+  outline: none;
 }
 .ask-user-option-body {
   display: flex;
@@ -3275,14 +3348,15 @@ body.window-maximized .win-resize-zone { display: none; }
   color: var(--text);
 }
 .ask-user-option-desc {
-  font-size: 11.5px;
-  line-height: 1.45;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--text-tertiary);
 }
 .ask-user-input {
   width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
+  min-height: 38px;
+  padding: 8px 11px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
@@ -3290,7 +3364,10 @@ body.window-maximized .win-resize-zone { display: none; }
   font: inherit;
   font-size: 13px;
   line-height: 1.5;
-  transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+  transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out), background 0.15s var(--ease-out);
+}
+.ask-user-input:hover {
+  border-color: color-mix(in srgb, var(--text-tertiary) 45%, var(--border));
 }
 textarea.ask-user-input {
   min-height: 72px;
@@ -3311,14 +3388,23 @@ textarea.ask-user-input {
 [data-theme="dark"] .ask-user-input[type="date"] {
   color-scheme: dark;
 }
+.ask-user-input[type="date"] {
+  padding-right: 6px;
+}
+.ask-user-input[type="date"]::-webkit-datetime-edit {
+  padding: 0 2px;
+}
 .ask-user-input[type="date"]::-webkit-calendar-picker-indicator {
-  opacity: 0.6;
+  margin: 0 -2px 0 2px;
+  padding: 4px;
+  opacity: 0.65;
   cursor: pointer;
-  border-radius: 4px;
-  transition: opacity 0.15s var(--ease-out);
+  border-radius: 5px;
+  transition: opacity 0.15s var(--ease-out), background 0.15s var(--ease-out);
 }
 .ask-user-input[type="date"]::-webkit-calendar-picker-indicator:hover {
   opacity: 1;
+  background: var(--bg-hover);
 }
 .ask-user-error {
   margin: 10px 0 0;
@@ -3329,19 +3415,35 @@ textarea.ask-user-input {
   font-size: 12px;
   line-height: 1.45;
 }
+/* 操作区做成卡片底部的一条浅色带：与可滚动的题目区分开，题目再长也
+   不用滚到底才能确认。 */
 .ask-user-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 15px;
-  padding-top: 12px;
+  margin: 15px -16px 0;
+  padding: 12px 16px;
   border-top: 1px solid var(--border-light);
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
 }
 .ask-user-hint {
   font-size: 11px;
   color: var(--text-tertiary);
   white-space: nowrap;
+}
+.ask-user-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
 }
 .ask-user-buttons {
   display: flex;
@@ -3354,7 +3456,25 @@ textarea.ask-user-input {
   border-radius: var(--radius-sm);
 }
 .ask-user-actions .setting-btn.primary {
-  box-shadow: none;
+  min-width: 96px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.ask-user-actions .setting-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .ask-user-actions {
+    flex-wrap: wrap;
+  }
+  .ask-user-hint {
+    order: 2;
+    width: 100%;
+    white-space: normal;
+  }
+  .ask-user-buttons {
+    margin-left: auto;
+  }
 }
 /* 历史回放/结算后的作答是正文，不是命令行输出 */
 .ask-user-answer {
