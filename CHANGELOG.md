@@ -3,7 +3,7 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
-## v4.11.9
+## v4.11.5
 
 **长会话保存不再整份过主线程：消息账独立增量落盘，10MB + 4 支并发实测 0 个长任务**
 
