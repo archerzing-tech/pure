@@ -203,7 +203,10 @@ macOS 真机一回合（流式思考 + 代码产出，窗口在前台）：每 1
 - **真机自测**：`PURE_SAMPLER_SELFTEST=1` 启动 Windows GUI（PowerShell：
   `$env:PURE_SAMPLER_SELFTEST="1"; .\pure.exe`），约 5s 后落一行 `main_thread_sampler_selftest`；
   `ok:true` 且帧数 ≥ 3 就说明 OpenThread → 挂起 → 取现场 → StackWalk64 在本机可用，不必先造出双窗冻结。
-  先有 `main_thread_sampler_selftest_scheduled` 表示开关读到了；`ok:false` 时再看同目录的
+  先有 `main_thread_sampler_selftest_scheduled` 表示开关读到了；`ok:false` 时同一行带
+  `failedAt` / `lastError` / `rip` / `ripModuleBase`：`context` = 取不到寄存器现场（看错误码，
+  5 权限 / 6 句柄失效），`walk` + `ripModuleBase:0` = dbghelp 模块表缺该模块，`walk` 但基址非 0
+  = 上下文或 StackWalk64 参数问题；`suspend` 是挂不起主线程。另有
   `main_thread_sampler_unavailable`（OpenThread / SymInitializeW 的 message）。
 - **还原**：`bun run symbols:gui -- --exe <pure.exe> --latest`（或 `--run <id>`）从
   `gui-windows-pdb` workflow artifact 取同版本 PDB，把日志里的 `pure.exe+偏移` 直接标成函数名，

@@ -3,6 +3,18 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+## v4.11.7-beta
+
+**4.11.6-beta 的真机自测取到空栈：这一版先把断点钉出来**
+
+4.11.6-beta 在 Windows 真机上回传 `ok:false`、`frames:[]`，但 `pingsAnswered:3`——事件循环活着，断在采样链内部，且失败点被吞掉了。这一版不猜，先把坐标补齐：
+
+- `CONTEXT` 改取全量（`CONTROL|INTEGER|FLOATING_POINT`），排除「dbghelp 要全量上下文」这一格。
+- `main_thread_sampler_selftest` 同一行新增 `failedAt`（`not-ready` / `suspend` / `context` / `walk` / `walk-pc`）、`lastError`（Win32 错误码）、`contextFlags`、`rip` / `rsp` / `rbp` / `ripModuleBase`。展不开栈时 `frames` 至少保留主线程 RIP 一帧，能直接看出它停在哪个模块。
+- 冻结期的 `main_thread_stack` 在失败时同样附 `failedAt` / `lastError` / `rip`，不再只落一个空数组。
+
+判读：`failedAt:context` 看错误码（5 = 权限不足，6 = 句柄失效）；`walk` 且 `ripModuleBase:0` = dbghelp 模块表里没有 RIP 所在模块；`walk` 且模块基址非 0 = 上下文或调用参数问题。采样时机、频率、配额、自测开关均与 4.11.6-beta 相同。
+
 ## v4.11.6-beta
 
 **Windows 双窗冻结：停泵时采主线程栈，把「卡在哪个等待上」变成证据**

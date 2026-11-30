@@ -245,15 +245,25 @@ fn watchdog_loop(app: tauri::AppHandle, main_thread_id: u32) {
             let waited = now.duration_since(started_at);
             if verified && waited >= SELFTEST_DELAY && !sampler_log.exhausted() {
                 // 自测与真实采样共用同一条链路，只是不制造冻结、不出 episode 行。
-                let frames = sampler.sample();
+                let attempt = sampler.sample();
                 sampler_log.count_stack();
+                let ok = attempt.frames.len() >= 3;
                 sampler_log.log(
                     "main_thread_sampler_selftest",
                     serde_json::json!({
-                        "ok": matches!(&frames, Some(f) if f.len() >= 3),
+                        "ok": ok,
                         "threadId": main_thread_id,
                         "pingsAnswered": ping_seq,
-                        "frames": frames.unwrap_or_default(),
+                        "frames": attempt.frames,
+                        // 失败阶段 + Win32 错误码 + 寄存器：自测在别人的机器上失败时，
+                        // 这组字段能把「挂不起 / 取不到现场 / 展不开」分开，不用再猜。
+                        "failedAt": attempt.failed_at,
+                        "lastError": attempt.last_error,
+                        "contextFlags": format!("0x{:x}", attempt.context_flags),
+                        "rip": format!("0x{:x}", attempt.rip),
+                        "rsp": format!("0x{:x}", attempt.rsp),
+                        "rbp": format!("0x{:x}", attempt.rbp),
+                        "ripModuleBase": format!("0x{:x}", attempt.rip_module_base),
                     }),
                 );
                 selftest_done = true;
@@ -289,17 +299,20 @@ fn watchdog_loop(app: tauri::AppHandle, main_thread_id: u32) {
                 // 配额用完（next_sample_delay 为 None）就不再采，只等恢复；否则会
                 // 每 250ms 一直采下去，配额形同虚设。
                 let stalled_ms = now.duration_since(ep.since).as_millis() as u64;
-                let frames = sampler.sample();
+                let attempt = sampler.sample();
                 sampler_log.count_stack();
-                sampler_log.log(
-                    "main_thread_stack",
-                    serde_json::json!({
-                        "episode": ep.id,
-                        "sample": ep.samples,
-                        "stalledMs": stalled_ms,
-                        "frames": frames.unwrap_or_default(),
-                    }),
-                );
+                let mut line = serde_json::json!({
+                    "episode": ep.id,
+                    "sample": ep.samples,
+                    "stalledMs": stalled_ms,
+                    "frames": attempt.frames,
+                });
+                if let Some(stage) = attempt.failed_at {
+                    line["failedAt"] = serde_json::json!(stage);
+                    line["lastError"] = serde_json::json!(attempt.last_error);
+                    line["rip"] = serde_json::json!(format!("0x{:x}", attempt.rip));
+                }
+                sampler_log.log("main_thread_stack", line);
                 ep.samples += 1;
                 // 间隔按「已采张数」算：第 10 张之后转 3s 慢采，正好 10 快 + 8 慢。
                 ep.next_sample_at = now + next_sample_delay(ep.samples).unwrap_or(SLOW_INTERVAL);
@@ -404,7 +417,7 @@ mod win {
     use super::{format_frame, log_event};
     use std::collections::HashMap;
     use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
     use windows_sys::Win32::System::Diagnostics::Debug::{
         GetThreadContext, ReadProcessMemory, CONTEXT,
     };
@@ -425,6 +438,10 @@ mod win {
     const CONTEXT_AMD64: u32 = 0x0010_0000;
     const CONTEXT_CONTROL: u32 = CONTEXT_AMD64 | 0x1;
     const CONTEXT_INTEGER: u32 = CONTEXT_AMD64 | 0x2;
+    const CONTEXT_FLOATING_POINT: u32 = CONTEXT_AMD64 | 0x8;
+    // 取全量：CONTROL|INTEGER 已够 Rip/Rsp/Rbp，但 dbghelp 文档的调用示例都用
+    // CONTEXT_FULL；真机自测在 4.11.6-beta 上取到空栈，先把这一格排除掉。
+    const CONTEXT_FULL: u32 = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -528,6 +545,20 @@ mod win {
         ) -> i32;
     }
 
+    /// 一次采样的结果。`failed_at` 只在链路断掉时有值：把「挂不起来 / 取不到
+    /// 现场 / 取到了但展不开」分开记，否则真机自测只能看到 frames 为空。
+    #[derive(Default)]
+    pub(super) struct SampleOutcome {
+        pub frames: Vec<String>,
+        pub failed_at: Option<&'static str>,
+        pub last_error: u32,
+        pub context_flags: u32,
+        pub rip: u64,
+        pub rsp: u64,
+        pub rbp: u64,
+        pub rip_module_base: u64,
+    }
+
     pub(super) struct Sampler {
         process: HANDLE,
         thread: HANDLE,
@@ -582,33 +613,50 @@ mod win {
             sampler
         }
 
-        pub(super) fn sample(&mut self) -> Option<Vec<String>> {
+        pub(super) fn sample(&mut self) -> SampleOutcome {
+            let mut outcome = SampleOutcome::default();
             if !self.ready {
-                return None;
+                outcome.failed_at = Some("not-ready");
+                return outcome;
             }
             let mut context: CONTEXT = unsafe { std::mem::zeroed() };
-            context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            context.ContextFlags = CONTEXT_FULL;
 
             // 挂起只包住 GetThreadContext：取一份一致的寄存器现场就恢复，走栈放到
             // 恢复之后（见文件头「安全取舍」）。
             if unsafe { SuspendThread(self.thread) } == u32::MAX {
-                return None;
+                outcome.failed_at = Some("suspend");
+                outcome.last_error = unsafe { GetLastError() };
+                return outcome;
             }
             let got_context = unsafe { GetThreadContext(self.thread, &mut context) };
+            // 错误码必须紧跟失败调用取：ResumeThread 会把它冲掉。
+            let context_error = if got_context == 0 {
+                unsafe { GetLastError() }
+            } else {
+                0
+            };
             unsafe { ResumeThread(self.thread) };
             if got_context == 0 {
-                return None;
+                outcome.failed_at = Some("context");
+                outcome.last_error = context_error;
+                return outcome;
             }
 
+            outcome.context_flags = context.ContextFlags;
+            outcome.rip = context.Rip as u64;
+            outcome.rsp = context.Rsp as u64;
+            outcome.rbp = context.Rbp as u64;
+            outcome.rip_module_base = unsafe { SymGetModuleBase64(self.process, outcome.rip) };
+
             let mut frame = StackFrame64::default();
-            frame.addr_pc.offset = context.Rip as u64;
+            frame.addr_pc.offset = outcome.rip;
             frame.addr_pc.mode = ADDR_MODE_FLAT;
-            frame.addr_frame.offset = context.Rbp as u64;
+            frame.addr_frame.offset = outcome.rbp;
             frame.addr_frame.mode = ADDR_MODE_FLAT;
-            frame.addr_stack.offset = context.Rsp as u64;
+            frame.addr_stack.offset = outcome.rsp;
             frame.addr_stack.mode = ADDR_MODE_FLAT;
 
-            let mut frames = Vec::with_capacity(MAX_FRAMES);
             for _ in 0..MAX_FRAMES {
                 let walked = unsafe {
                     StackWalk64(
@@ -624,22 +672,27 @@ mod win {
                     )
                 };
                 if walked == 0 {
+                    outcome.failed_at = Some("walk");
+                    outcome.last_error = unsafe { GetLastError() };
                     break;
                 }
                 let pc = frame.addr_pc.offset;
                 if pc == 0 {
+                    outcome.failed_at = Some("walk-pc");
                     break;
                 }
-                frames.push(self.frame_text(pc));
+                outcome.frames.push(self.frame_text(pc));
                 if frame.addr_return.offset == 0 {
                     break;
                 }
             }
-            if frames.is_empty() {
-                None
-            } else {
-                Some(frames)
+            // 展不开时至少留下 RIP：「主线程停在哪个模块」本身就够判读，也让自测
+            // 能区分「取不到现场」（frames 为空、failedAt=context/suspend）和
+            // 「取到了但 dbghelp 展不开」（frames 只有一张、failedAt=walk）。
+            if outcome.frames.is_empty() {
+                outcome.frames.push(self.frame_text(outcome.rip));
             }
+            outcome
         }
 
         fn frame_text(&mut self, pc: u64) -> String {
