@@ -305,6 +305,8 @@ export class TypeDiagnosticsService {
     if (TS_EXTS.has(ext)) {
       if (!this.tsserver) this.tsserver = new TsserverClient(this.workspace);
       if (!this.tsserver.isAvailable()) {
+        this.tsserver.dispose();
+        this.tsserver = null;
         return { provider: 'tsserver', diagnostics: [], note: 'tsserver 未安装（需要 typescript 包）', elapsedMs: Date.now() - started };
       }
       try {
@@ -312,6 +314,12 @@ export class TypeDiagnosticsService {
         return { provider: 'tsserver', diagnostics: diags, elapsedMs: Date.now() - started };
       } catch (e) {
         return { provider: 'tsserver', diagnostics: [], note: `tsserver 诊断失败：${e instanceof Error ? e.message : String(e)}`, elapsedMs: Date.now() - started };
+      } finally {
+        // 每次诊断完立即杀掉 tsserver 子进程：它会把 cwd/打开的文件句柄留在
+        // 工作区目录里，Windows 上 afterAll 的 rmSync 会因 EBUSY/EPERM 失败。
+        // 复用进程省下的 200ms 启动时间不值得这个环境不稳定。
+        this.tsserver?.dispose();
+        this.tsserver = null;
       }
     }
     if (PY_EXTS.has(ext)) return this.runPyright(filePath, started, timeoutMs);
