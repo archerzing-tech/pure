@@ -347,6 +347,9 @@ jobs:
   eval-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # publish 需要读它的 outputs，所以必须在 needs 里；job 级兜底保证万一
+    # 被取消，依赖它的 publish 仍能继续（publish 侧另有 if 守门）。
+    continue-on-error: true
     permissions:
       contents: read
     outputs:
@@ -437,7 +440,10 @@ jobs:
   # 「谁先到谁建 Release」的竞争不存在了。latest.json 的 darwin 签名 `cat`
   # 原样进 json（.sig 已是 base64，勿再编码——见文件头 bug 说明）。
   publish:
-    needs: [build-windows, build-macos-x64]
+    needs: [build-windows, build-macos-x64, eval-smoke]
+    # 平台构建必须全绿才发；eval 侧的 failure/cancelled 不挡发布（读数仍进
+    # body），但要能拿到 needs 的 outputs，所以不能把 eval-smoke 移出 needs。
+    if: ${{ always() && needs.build-windows.result == 'success' && needs.build-macos-x64.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
