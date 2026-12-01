@@ -60,6 +60,35 @@ function hasCommand(cmd: string): boolean {
   } catch { return false; }
 }
 
+interface ProcessRun {
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** spawn 本身失败（ENOENT 等）。必须单独捕获：没有 error 监听的子进程会抛未捕获异常。 */
+  spawnError?: string;
+}
+
+function runProcess(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<ProcessRun> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (run: ProcessRun): void => { if (!settled) { settled = true; resolve(run); } };
+    let p: ReturnType<typeof spawn>;
+    try {
+      p = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      finish({ stdout: '', stderr: '', timedOut: false, spawnError: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    p.stdout?.on('data', (c) => { stdout += c; });
+    p.stderr?.on('data', (c) => { stderr += c; });
+    const timer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } finish({ stdout, stderr, timedOut: true }); }, timeoutMs);
+    p.on('error', (e) => { clearTimeout(timer); finish({ stdout, stderr, timedOut: false, spawnError: e.message }); });
+    p.on('close', () => { clearTimeout(timer); finish({ stdout, stderr, timedOut: false }); });
+  });
+}
+
 // ---------- tsserver 客户端（单进程、按工作区复用） ----------
 
 interface TsserverPending {
@@ -100,6 +129,8 @@ export class TsserverClient {
       p.stdout?.setEncoding('utf8');
       p.stdout?.on('data', (chunk: string) => this.handleData(chunk));
       p.stderr?.on('data', () => { /* ignore */ });
+      // 没有 error 监听的子进程在 ENOENT/EACCES 时会抛未捕获异常，直接崩宿主。
+      p.on('error', () => { this.proc = null; this.ready = false; });
       p.on('exit', () => { this.proc = null; this.ready = false; });
       // tsserver 启动后立即可用；发一个 noop-ish open? 直接标记 ready。
       setTimeout(() => { this.ready = true; resolve(); }, 200);
@@ -161,20 +192,28 @@ export class TsserverClient {
 
   async diagnoseFile(filePath: string, timeoutMs = 8000): Promise<TypeDiagnostic[]> {
     await this.ensureStarted();
+    // 总预算而非每个请求各给 timeoutMs：open/syntactic/semantic/close 串行时
+    // 最坏会叠加成 4×timeoutMs，把一次 edit_file 拖到几十秒。
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(200, deadline - Date.now());
     const abs = pathResolve(filePath);
     // open
-    try { await this.request('open', { file: abs }, timeoutMs); } catch { /* continue */ }
+    try { await this.request('open', { file: abs }, remaining()); } catch { /* continue */ }
     const out: TypeDiagnostic[] = [];
-    // syntactic
-    try {
-      const body = await this.request('syntacticDiagnosticsSync', { file: abs }, timeoutMs) as any[];
-      if (Array.isArray(body)) for (const d of body) out.push(this.mapDiag(abs, d));
-    } catch { /* ignore */ }
-    // semantic
-    try {
-      const body = await this.request('semanticDiagnosticsSync', { file: abs }, timeoutMs) as any[];
-      if (Array.isArray(body)) for (const d of body) out.push(this.mapDiag(abs, d));
-    } catch { /* ignore */ }
+    if (Date.now() < deadline) {
+      // syntactic
+      try {
+        const body = await this.request('syntacticDiagnosticsSync', { file: abs }, remaining()) as any[];
+        if (Array.isArray(body)) for (const d of body) out.push(this.mapDiag(abs, d));
+      } catch { /* ignore */ }
+    }
+    if (Date.now() < deadline) {
+      // semantic
+      try {
+        const body = await this.request('semanticDiagnosticsSync', { file: abs }, remaining()) as any[];
+        if (Array.isArray(body)) for (const d of body) out.push(this.mapDiag(abs, d));
+      } catch { /* ignore */ }
+    }
     // close (best effort)
     try { await this.request('close', { file: abs }, 2000); } catch { /* ignore */ }
     return out;
@@ -313,66 +352,31 @@ export class TypeDiagnosticsService {
   }
 
   private async runPyright(filePath: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
-    if (!hasCommand('pyright')) {
-      // 尝试 python -m pyright
-      if (!hasCommand('python') && !hasCommand('python3')) {
-        return { provider: 'pyright', diagnostics: [], note: 'pyright 未安装', elapsedMs: Date.now() - started };
-      }
+    if (!hasCommand('pyright') && !hasCommand('python') && !hasCommand('python3')) {
+      return { provider: 'pyright', diagnostics: [], note: 'pyright 未安装', elapsedMs: Date.now() - started };
     }
-    return new Promise((resolve) => {
-      const cmd = hasCommand('pyright') ? 'pyright' : (hasCommand('python3') ? 'python3' : 'python');
-      const args = cmd === 'pyright'
-        ? ['--outputjson', filePath]
-        : ['-m', 'pyright', '--outputjson', filePath];
-      const p = spawn(cmd, args, { cwd: this.workspace, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'pyright', diagnostics: [], note: 'pyright 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        const diags: TypeDiagnostic[] = [];
-        try {
-          const json = JSON.parse(stdout);
-          const arr = Array.isArray(json?.generalDiagnostics) ? json.generalDiagnostics : [];
-          for (const d of arr) {
-            diags.push({
-              file: d.file ?? filePath,
-              line: (d.range?.start?.line ?? 0) + 1,
-              column: (d.range?.start?.character ?? 0) + 1,
-              code: String(d.rule ?? d.code ?? ''),
-              message: String(d.message ?? ''),
-              severity: d.severity === 'warning' ? 'warning' : d.severity === 'information' ? 'info' : 'error',
-            });
-          }
-        } catch {
-          if (stderr.trim()) {
-            resolve({ provider: 'pyright', diagnostics: [], note: `pyright 解析失败：${stderr.slice(0, 200)}`, elapsedMs: Date.now() - started });
-            return;
-          }
-        }
-        resolve({ provider: 'pyright', diagnostics: diags, elapsedMs: Date.now() - started });
-      });
-    });
+    const usePyright = hasCommand('pyright');
+    const cmd = usePyright ? 'pyright' : (hasCommand('python3') ? 'python3' : 'python');
+    const args = usePyright ? ['--outputjson', filePath] : ['-m', 'pyright', '--outputjson', filePath];
+    const run = await runProcess(cmd, args, this.workspace, timeoutMs);
+    if (run.spawnError) return { provider: 'pyright', diagnostics: [], note: `pyright 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'pyright', diagnostics: [], note: 'pyright 超时', elapsedMs: Date.now() - started };
+    const all = parsePyrightOutput(run.stdout);
+    if (all.length === 0 && !run.stdout.trim() && run.stderr.trim()) {
+      return { provider: 'pyright', diagnostics: [], note: `pyright 解析失败：${run.stderr.slice(0, 200)}`, elapsedMs: Date.now() - started };
+    }
+    // pyright 会连带报告被 import 的其它文件；编辑后的即时诊断只属于当前文件。
+    return { provider: 'pyright', diagnostics: filterDiagnosticsForFile(all, filePath), elapsedMs: Date.now() - started };
   }
 
   private async runGoVet(filePath: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
     if (!hasCommand('go')) {
       return { provider: 'go vet', diagnostics: [], note: 'go 未安装', elapsedMs: Date.now() - started };
     }
-    const dir = dirname(filePath);
-    return new Promise((resolve) => {
-      const p = spawn('go', ['vet', './...'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'go vet', diagnostics: [], note: 'go vet 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        const diags = parseGoVetOutput(stderr + '\n' + stdout, filePath);
-        resolve({ provider: 'go vet', diagnostics: diags, elapsedMs: Date.now() - started });
-      });
-    });
+    const run = await runProcess('go', ['vet', './...'], dirname(filePath), timeoutMs);
+    if (run.spawnError) return { provider: 'go vet', diagnostics: [], note: `go vet 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'go vet', diagnostics: [], note: 'go vet 超时', elapsedMs: Date.now() - started };
+    return { provider: 'go vet', diagnostics: parseGoVetOutput(run.stderr + '\n' + run.stdout, filePath), elapsedMs: Date.now() - started };
   }
 
   private async runCargoCheck(filePath: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
@@ -390,72 +394,43 @@ export class TypeDiagnosticsService {
     if (!existsSync(join(crateDir, 'Cargo.toml'))) {
       return { provider: 'cargo check', diagnostics: [], note: '未找到 Cargo.toml', elapsedMs: Date.now() - started };
     }
-    return new Promise((resolve) => {
-      const p = spawn('cargo', ['check', '--message-format=json', '--quiet'], { cwd: crateDir, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'cargo check', diagnostics: [], note: 'cargo check 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        const diags = parseCargoCheckOutput(stdout, filePath);
-        resolve({ provider: 'cargo check', diagnostics: diags, elapsedMs: Date.now() - started });
-      });
-    });
+    const run = await runProcess('cargo', ['check', '--message-format=json', '--quiet'], crateDir, timeoutMs);
+    if (run.spawnError) return { provider: 'cargo check', diagnostics: [], note: `cargo check 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'cargo check', diagnostics: [], note: 'cargo check 超时', elapsedMs: Date.now() - started };
+    return { provider: 'cargo check', diagnostics: parseCargoCheckOutput(run.stdout, filePath), elapsedMs: Date.now() - started };
   }
 
   private async runPyrightProject(dir: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
     if (!hasCommand('pyright') && !hasCommand('python') && !hasCommand('python3')) {
       return { provider: 'pyright', diagnostics: [], note: 'pyright 未安装', elapsedMs: Date.now() - started };
     }
-    return new Promise((resolve) => {
-      const usePyright = hasCommand('pyright');
-      const cmd = usePyright ? 'pyright' : (hasCommand('python3') ? 'python3' : 'python');
-      const args = usePyright ? ['--outputjson'] : ['-m', 'pyright', '--outputjson'];
-      const p = spawn(cmd, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'pyright', diagnostics: [], note: 'pyright 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        resolve({ provider: 'pyright', diagnostics: parsePyrightOutput(stdout), elapsedMs: Date.now() - started });
-      });
-    });
+    const usePyright = hasCommand('pyright');
+    const cmd = usePyright ? 'pyright' : (hasCommand('python3') ? 'python3' : 'python');
+    const args = usePyright ? ['--outputjson'] : ['-m', 'pyright', '--outputjson'];
+    const run = await runProcess(cmd, args, dir, timeoutMs);
+    if (run.spawnError) return { provider: 'pyright', diagnostics: [], note: `pyright 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'pyright', diagnostics: [], note: 'pyright 超时', elapsedMs: Date.now() - started };
+    return { provider: 'pyright', diagnostics: parsePyrightOutput(run.stdout), elapsedMs: Date.now() - started };
   }
 
   private async runGoVetProject(dir: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
     if (!hasCommand('go')) {
       return { provider: 'go vet', diagnostics: [], note: 'go 未安装', elapsedMs: Date.now() - started };
     }
-    return new Promise((resolve) => {
-      const p = spawn('go', ['vet', './...'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'go vet', diagnostics: [], note: 'go vet 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        resolve({ provider: 'go vet', diagnostics: parseGoVetOutput(stderr + '\n' + stdout, ''), elapsedMs: Date.now() - started });
-      });
-    });
+    const run = await runProcess('go', ['vet', './...'], dir, timeoutMs);
+    if (run.spawnError) return { provider: 'go vet', diagnostics: [], note: `go vet 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'go vet', diagnostics: [], note: 'go vet 超时', elapsedMs: Date.now() - started };
+    return { provider: 'go vet', diagnostics: parseGoVetOutput(run.stderr + '\n' + run.stdout, ''), elapsedMs: Date.now() - started };
   }
 
   private async runCargoCheckProject(dir: string, started: number, timeoutMs: number): Promise<DiagnoseResult> {
     if (!hasCommand('cargo')) {
       return { provider: 'cargo check', diagnostics: [], note: 'cargo 未安装', elapsedMs: Date.now() - started };
     }
-    return new Promise((resolve) => {
-      const p = spawn('cargo', ['check', '--message-format=json', '--quiet'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      p.stdout?.on('data', (c) => { stdout += c; });
-      p.stderr?.on('data', (c) => { stderr += c; });
-      const timer = setTimeout(() => { try { p.kill(); } catch {} resolve({ provider: 'cargo check', diagnostics: [], note: 'cargo check 超时', elapsedMs: Date.now() - started }); }, timeoutMs);
-      p.on('close', () => {
-        clearTimeout(timer);
-        resolve({ provider: 'cargo check', diagnostics: parseCargoCheckOutput(stdout, ''), elapsedMs: Date.now() - started });
-      });
-    });
+    const run = await runProcess('cargo', ['check', '--message-format=json', '--quiet'], dir, timeoutMs);
+    if (run.spawnError) return { provider: 'cargo check', diagnostics: [], note: `cargo check 无法启动：${run.spawnError}`, elapsedMs: Date.now() - started };
+    if (run.timedOut) return { provider: 'cargo check', diagnostics: [], note: 'cargo check 超时', elapsedMs: Date.now() - started };
+    return { provider: 'cargo check', diagnostics: parseCargoCheckOutput(run.stdout, ''), elapsedMs: Date.now() - started };
   }
 
   dispose(): void {
@@ -474,13 +449,30 @@ function findFirstTsFile(dir: string, depth = 0): string | null {
       return join(dir, entry.name);
     }
   }
-  for (const entry of entries) {
-    if (entry.isDirectory() && !skip.has(entry.name) && !entry.name.startsWith('.')) {
-      const found = findFirstTsFile(join(dir, entry.name), depth + 1);
-      if (found) return found;
-    }
+  // 优先源码目录：根目录的 .ts 常是 tsconfig include 之外的配置脚本，选到它
+  // 会让 tsserver 建 inferred project 而不是加载项目本身。
+  const preferred = ['src', 'app', 'lib', 'packages'];
+  const dirs = entries.filter((entry) => entry.isDirectory() && !skip.has(entry.name) && !entry.name.startsWith('.'));
+  const rank = (name: string): number => {
+    const index = preferred.indexOf(name);
+    return index < 0 ? preferred.length : index;
+  };
+  dirs.sort((a, b) => rank(a.name) - rank(b.name));
+  for (const entry of dirs) {
+    const found = findFirstTsFile(join(dir, entry.name), depth + 1);
+    if (found) return found;
   }
   return null;
+}
+
+function filterDiagnosticsForFile(diags: TypeDiagnostic[], filePath: string): TypeDiagnostic[] {
+  const abs = pathResolve(filePath);
+  const base = filePath.split(/[\\/]/).pop() ?? '';
+  return diags.filter((d) => {
+    if (!d.file) return true;
+    const resolved = pathResolve(d.file);
+    return resolved === abs || resolved.endsWith(`${sep}${base}`) || d.file.endsWith(`/${base}`);
+  });
 }
 
 function parsePyrightOutput(stdout: string): TypeDiagnostic[] {

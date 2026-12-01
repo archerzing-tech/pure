@@ -315,10 +315,12 @@ export class NodeToolAdapter implements ToolAdapter {
    *  诊断，模型不必再跑一遍 typecheck 才知道改坏了什么。 */
   private typeDiagnostics: TypeDiagnosticsService;
 
-  /** 给质量门禁用：工作区级真实类型诊断（tsserver/pyright/go vet/cargo check）。 */
+  /** 给质量门禁用：工作区级真实类型诊断（tsserver/pyright/go vet/cargo check）。
+   *  门禁传的是相对工作区的子项目路径（如 `my-app`），这里必须先对 workspace
+   *  解析成绝对路径：GUI 宿主进程的 cwd 不是工作区，直接用相对路径会诊断错目录。 */
   async diagnoseProject(projectDir: string): Promise<import('../../shared/tsDiagnostics').TsDiagnostic[]> {
     try {
-      const result = await this.typeDiagnostics.diagnoseProject(projectDir);
+      const result = await this.typeDiagnostics.diagnoseProject(pathResolve(this.workspace, projectDir));
       return result.diagnostics.map((d) => ({
         file: d.file,
         line: d.line,

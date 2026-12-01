@@ -450,6 +450,10 @@ async function runVerification(
   if (!result.success) {
     const combinedOutput = `${output}\n${result.error ?? ''}`;
     const failureKind = classifyDeliveryFailure(combinedOutput);
+    // 环境类失败（命令不存在、网络、权限）没有代码可修，也不该再拉起诊断工具。
+    if (verificationOutputIsEnvironmentOnly(combinedOutput)) {
+      return { phase: 'verify', status: 'unavailable', summary: '自动化验证因工具、网络或权限环境问题未完成，暂不启动代码修复', output: combinedOutput, failureKind, repairable: false };
+    }
     const diagnostics = parseTsDiagnostics(combinedOutput);
     // 真实 LSP 客户端补充（2026-12-01）：命令输出解析不到诊断时，用
     // 适配器的 diagnoseProject（tsserver/pyright/go vet/cargo check）再拿一
@@ -462,9 +466,6 @@ async function runVerification(
       } catch { /* ignore */ }
     }
     const diagnosticSummary = combinedDiagnostics.length > 0 ? `；类型诊断 ${combinedDiagnostics.length} 条：\n${formatTsDiagnostics(combinedDiagnostics, 10)}` : '';
-    if (verificationOutputIsEnvironmentOnly(combinedOutput)) {
-      return { phase: 'verify', status: 'unavailable', summary: '自动化验证因工具、网络或权限环境问题未完成，暂不启动代码修复', output: combinedOutput, failureKind, repairable: false };
-    }
     return { phase: 'verify', status: 'failed', summary: `自动化验证失败：${result.error ?? '命令失败'}${diagnosticSummary}`, output: combinedOutput, failureKind: classifyDeliveryFailure(combinedOutput), repairable: true };
   }
   if (output.includes('[verify-unavailable]')) {
