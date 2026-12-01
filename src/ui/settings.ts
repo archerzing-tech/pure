@@ -1857,7 +1857,7 @@ export class SettingsPanel {
         </div>
         ${custom ? `
         <div class="llm-form-row">
-          <label class="llm-form-label" for="cfg-imagegen" data-i18n="llm.custom.imageGen">图片生成（文生图）</label>
+          <label class="llm-form-label" for="cfg-imagegen" data-i18n="llm.custom.imageGen">文生图</label>
           <div class="llm-form-input-group">
             <input id="cfg-imagegen-model" class="setting-input llm-form-input" type="text" placeholder="gpt-image-1" value="${escapeHtml(imageGenModel)}" aria-label="Image model" />
             <label class="toggle"><input type="checkbox" id="cfg-imagegen" ${imageGen ? 'checked' : ''} /><span class="toggle-slider"></span></label>

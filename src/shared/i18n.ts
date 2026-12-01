@@ -533,7 +533,7 @@ const translations: Record<Language, Record<string, string>> = {
     'llm.custom.cancel': '取消',
     'llm.custom.delete': '删除此供应商',
     'llm.custom.delete.hint': '删除后需重新添加',
-    'llm.custom.imageGen': '图片生成（文生图）',
+    'llm.custom.imageGen': '文生图',
     'llm.custom.imageGen.hint': '该供应商支持 OpenAI 兼容的 /images/generations 图片接口时开启；开启后图片请求调用 generate_image 并直接渲染为真实图片，不再输出 SVG（失败时自动回退 SVG）',
     'llm.custom.noKeyBadge': '无需 Key',
     'llm.custom.needKeyBadge': '待填 Key',
