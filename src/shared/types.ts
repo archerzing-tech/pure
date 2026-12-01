@@ -216,6 +216,7 @@ export interface LLMAdapter {
 }
 
 import type { WorkspaceSnapshotPort } from './workspaceSnapshot';
+import type { TsDiagnostic } from './tsDiagnostics';
 
 export interface ToolAdapter {
   execute(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult>;
@@ -229,6 +230,9 @@ export interface ToolAdapter {
   getMetadata(toolName: string): { sideEffects?: boolean; isWrite?: boolean; timeoutMs?: number; interruptible?: boolean } | undefined;
   getTools(): ToolDefinition[];
   getSnapshotPort?(): WorkspaceSnapshotPort | undefined;
+  /** 可选：工作区级真实类型诊断（tsserver/pyright/go vet/cargo check）。质量门禁
+   *  在验证失败时用它补充可定位的诊断，替代仅靠正则解析命令输出。 */
+  diagnoseProject?(projectDir: string): Promise<TsDiagnostic[] | undefined>;
   /** 权限闸前预出卡（2026-11-16 bug1）：agent 类工具在过权限闸之前先亮
    *  「已受理、待批准」卡——同批多支委派的卡不再逐张跟着权限审批冒出来。
    *  可选方法：只有子代理编排器实现它，普通工具适配器不受影响。 */

@@ -61,6 +61,7 @@ import { switchPackageSource } from '../../shared/node/sourceSwitcher';
 import type { TrustTier } from '../../shared/mirrorSources';
 import { destFromUrl } from '../../shared/network/dest';
 import { recordAttempt } from '../../shared/network/ledger';
+import { TypeDiagnosticsService, formatTypeDiagnostics } from './typeDiagnostics';
 
 /** Windows has no POSIX shell (`sh`) or `diff` binary — PowerShell / Git for
  * Windows provide the equivalents. Module-level so every handler branches
@@ -310,6 +311,26 @@ export class NodeToolAdapter implements ToolAdapter {
   private snapshotSequence = 0;
   /** 本会话成功读过的绝对路径——write_file 读前门的凭据（2026-11-22）。 */
   private readPaths = new Set<string>();
+  /** 写后即时诊断（2026-12-01）：tsserver 按工作区常驻，编辑后直接拿增量
+   *  诊断，模型不必再跑一遍 typecheck 才知道改坏了什么。 */
+  private typeDiagnostics: TypeDiagnosticsService;
+
+  /** 给质量门禁用：工作区级真实类型诊断（tsserver/pyright/go vet/cargo check）。 */
+  async diagnoseProject(projectDir: string): Promise<import('../../shared/tsDiagnostics').TsDiagnostic[]> {
+    try {
+      const result = await this.typeDiagnostics.diagnoseProject(projectDir);
+      return result.diagnostics.map((d) => ({
+        file: d.file,
+        line: d.line,
+        column: d.column,
+        code: d.code,
+        message: d.message,
+        severity: d.severity === 'error' || d.severity === 'warning' ? d.severity : 'warning',
+      }));
+    } catch {
+      return [];
+    }
+  }
 
   private tools: ToolDefinition[] = [...BUILT_IN_TOOL_DEFS];
 
@@ -325,6 +346,7 @@ export class NodeToolAdapter implements ToolAdapter {
     this.llmBudgetLine = config.llmBudgetLine;
     this.cacheQualityKeys = config.cacheQualityKeys;
     this.summarizeForExtract = config.summarizeForExtract;
+    this.typeDiagnostics = new TypeDiagnosticsService(this.workspace);
   }
 
   getTools(): ToolDefinition[] {
@@ -739,6 +761,9 @@ export class NodeToolAdapter implements ToolAdapter {
     this.readPaths.add(path);
     const undoAvailable = await this.tryFinishWriteBatch(batch, [pathArg]);
 
+    // 编辑后即时诊断（2026-12-01）：write_file 写入后同步拿增量诊断，让模型立刻看到。
+    const diagInfo = await this.diagnoseAfterWrite(path);
+
     // 累计锚点（2026-11-17 大文件分段写判例）：append 分段写是教过的策略，
     // 但结果只报本次字节数——模型续写时不知道文件已有多大、还差多少。
     // 「file now M bytes」就是那个锚。
@@ -755,7 +780,7 @@ export class NodeToolAdapter implements ToolAdapter {
     return {
       id: `tool_${Date.now()}`,
       toolName: 'write_file',
-      result: `${append ? 'Appended' : 'Wrote'} ${content.length} bytes to ${String(args.path)}${sizeNote}${wholeFileRewriteOfKnown ? ' (whole-file rewrite of a file you had already read — for the next targeted change, edit_file sends only the diff)' : ''}${undoAvailable ? '' : ' (当前写入未提供撤销快照)'}${baseline}`,
+      result: `${append ? 'Appended' : 'Wrote'} ${content.length} bytes to ${String(args.path)}${sizeNote}${wholeFileRewriteOfKnown ? ' (whole-file rewrite of a file you had already read — for the next targeted change, edit_file sends only the diff)' : ''}${undoAvailable ? '' : ' (当前写入未提供撤销快照)'}${baseline}${diagInfo}`,
       success: true,
       duration: Date.now() - start,
     };
@@ -798,13 +823,30 @@ export class NodeToolAdapter implements ToolAdapter {
     // 位置，只能再读一遍；给它带行号的 ±3 行窗口，这一轮就读得回来。
     const range = lineRangeAt(newText, match.index, replacement);
     const hunk = formatEditHunk(newText, range.startLine, range.endLine);
+    // 编辑后即时诊断：拿当前文件的增量诊断并追加到返回体，让模型每次编辑后立刻看到错误。
+    const diagInfo = await this.diagnoseAfterWrite(path);
     return {
       id: `tool_${Date.now()}`,
       toolName: 'edit_file',
-      result: `Replaced ${allowMultiple ? occurrences : 1} occurrence(s) in ${pathArg} (now ${newText.split('\n').length} lines)${match.lineEnding === 'crlf' ? ' (matched CRLF line endings)' : ''}${undoAvailable ? '' : ' (当前写入未提供撤销快照)'}.\nChanged region:\n${hunk}`,
+      result: `Replaced ${allowMultiple ? occurrences : 1} occurrence(s) in ${pathArg} (now ${newText.split('\n').length} lines)${match.lineEnding === 'crlf' ? ' (matched CRLF line endings)' : ''}${undoAvailable ? '' : ' (当前写入未提供撤销快照)'}.\nChanged region:\n${hunk}${diagInfo}`,
       success: true,
       duration: Date.now() - start,
     };
+  }
+
+  /** 编辑后/写入后同步诊断（2026-12-01）。按文件后缀用 tsserver/pyright/go vet/cargo check
+   *  取增量诊断，把结果拼接到 ToolResult 的 result 字符串尾部。出错或不可用时
+   *  返回空字符串，不阻断编辑结果。 */
+  private async diagnoseAfterWrite(path: string): Promise<string> {
+    try {
+      const result = await this.typeDiagnostics.diagnoseFile(path);
+      if (result.provider === 'none' || result.diagnostics.length === 0) return '';
+      const formatted = formatTypeDiagnostics(result);
+      if (!formatted) return '';
+      return `\n${formatted}`;
+    } catch {
+      return '';
+    }
   }
 
   private async handleSearchFiles(args: Record<string, unknown>, start: number): Promise<ToolResult> {

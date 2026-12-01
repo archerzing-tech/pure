@@ -1,6 +1,6 @@
 import type { ToolAdapter, ToolCall, ToolResult } from '../shared/types';
 import { buildVerificationPlan, classifyDeliveryFailure, isVerificationCommand, type DeliveryEvidence, type DeliveryFailureKind, type WorkspaceProfile } from '../shared/delivery';
-import { parseTsDiagnostics, formatTsDiagnostics } from '../shared/tsDiagnostics';
+import { parseTsDiagnostics, formatTsDiagnostics, type TsDiagnostic } from '../shared/tsDiagnostics';
 import { detectShellPlatform } from '../shared/shellEnv';
 
 export type QualityGatePhase = 'review' | 'audit' | 'verify';
@@ -451,7 +451,17 @@ async function runVerification(
     const combinedOutput = `${output}\n${result.error ?? ''}`;
     const failureKind = classifyDeliveryFailure(combinedOutput);
     const diagnostics = parseTsDiagnostics(combinedOutput);
-    const diagnosticSummary = diagnostics.length > 0 ? `；类型诊断 ${diagnostics.length} 条：\n${formatTsDiagnostics(diagnostics, 10)}` : '';
+    // 真实 LSP 客户端补充（2026-12-01）：命令输出解析不到诊断时，用
+    // 适配器的 diagnoseProject（tsserver/pyright/go vet/cargo check）再拿一
+    // 遍增量诊断，避免模型为了确认类型错误再跑一遍 typecheck。
+    let combinedDiagnostics: TsDiagnostic[] = diagnostics;
+    if (diagnostics.length === 0 && typeof tools.diagnoseProject === 'function') {
+      try {
+        const extra = await tools.diagnoseProject(projectDir);
+        if (extra && extra.length > 0) combinedDiagnostics = extra;
+      } catch { /* ignore */ }
+    }
+    const diagnosticSummary = combinedDiagnostics.length > 0 ? `；类型诊断 ${combinedDiagnostics.length} 条：\n${formatTsDiagnostics(combinedDiagnostics, 10)}` : '';
     if (verificationOutputIsEnvironmentOnly(combinedOutput)) {
       return { phase: 'verify', status: 'unavailable', summary: '自动化验证因工具、网络或权限环境问题未完成，暂不启动代码修复', output: combinedOutput, failureKind, repairable: false };
     }
