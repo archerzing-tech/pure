@@ -57,6 +57,15 @@ describe('collapseRepeatedReasoning', () => {
 describe('live thinking card timer (long-silence feedback)', () => {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+  // 共享心跳（heartbeat.ts）在 Windows CI 的重负载下会比标称周期晚到几十
+  // 毫秒，固定 sleep 卡 60/140ms 阈值的写法在那里偶发失败（v4.11.7 两轮
+  // CI）。只等条件成立、不断言具体时刻：生产阈值仍是 15s/45s。
+  async function waitFor(cond: () => boolean, what: string): Promise<void> {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !cond()) await sleep(10);
+    expect(cond(), what).toBe(true);
+  }
+
   function attachedCard() {
     const handle = createThinkingCard();
     document.body.appendChild(handle.el);
@@ -138,26 +147,30 @@ describe('live thinking card timer (long-silence feedback)', () => {
   it('escalates the same hint in place after escalateAfterMs, seconds ticking live', async () => {
     const handle = attachedCard();
     setThinkingLabel(handle, '等待模型首字返回…');
-    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 140 });
-    await sleep(100);
+    // 升级线放宽到 600ms：给慢环境（共享心跳晚到）留足首级文案的存活窗口。
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 600 });
     const hintEl = () => handle.card.querySelector<HTMLElement>('.thinking-hint')!;
-    expect(hintEl()).not.toBeNull();
+    await waitFor(() => hintEl() !== null, '首级 hint 出现');
     const firstCopy = hintEl().textContent ?? '';
     expect(firstCopy).toContain('还在等模型开口');
-    await sleep(150);
-    const escalated = hintEl()?.textContent ?? '';
+    await waitFor(() => (hintEl()?.textContent ?? '').includes('已经等了'), 'hint 原地升级到计时文案');
+    const hintNode = hintEl();
+    const escalated = hintNode.textContent ?? '';
     // 同一元素原地替换（不是新 hint），带实时秒数与弱断言。
+    expect(hintEl()).toBe(hintNode);
     expect(escalated).toContain('已经等了');
     expect(escalated).toMatch(/已经等了 \d+ 秒/);
     expect(escalated).toContain('暂未发现连接问题');
     expect(hintEl().classList.contains('fading')).toBe(false);
     // 秒数不是一次性快照：继续等，hint 里的秒数跟着 chip 一起涨（评审 P1：
-    // 冻结在升级时刻的秒数与持续走秒的 chip 自相矛盾）。秒粒度是 1s，两次
-    // 读取必须跨过整秒边界才必然可比。
-    await sleep(1100);
-    const later = parseInt((hintEl()?.textContent ?? '').match(/已经等了 (\d+) 秒/)?.[1] ?? '0', 10);
+    // 冻结在升级时刻的秒数与持续走秒的 chip 自相矛盾）。秒粒度是 1s，等条件
+    // 成立而不是 sleep(1100)——跨整秒的时刻取决于心跳实际相位。
     const earlier = parseInt(escalated.match(/已经等了 (\d+) 秒/)?.[1] ?? '0', 10);
-    expect(later).toBeGreaterThan(earlier);
+    await waitFor(() => {
+      const now = parseInt((hintEl()?.textContent ?? '').match(/已经等了 (\d+) 秒/)?.[1] ?? '0', 10);
+      return now > earlier;
+    }, 'hint 秒数随心跳继续走');
+    expect(hintEl()).toBe(hintNode);
     stopThinkingTimer(handle);
     handle.el.remove();
   });
@@ -165,15 +178,13 @@ describe('live thinking card timer (long-silence feedback)', () => {
   it('falls back to retry copy when the retry notice arrives AFTER escalation', async () => {
     const handle = attachedCard();
     setThinkingLabel(handle, '等待模型首字返回…');
-    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 140 });
-    await sleep(200);
-    expect(handle.card.querySelector('.thinking-hint')?.textContent).toContain('已经等了');
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 600 });
+    await waitFor(() => (handle.card.querySelector('.thinking-hint')?.textContent ?? '').includes('已经等了'), '升级先于重试通知到达');
     // 升级已发生后 label 才翻成重试态（FailurePolicy 决定晚到）——下一 tick
     // 必须回落到重试专属文案，不能让「暂未发现请求失败」和「正在重试」同卡互斥。
     setThinkingLabel(handle, '模型请求未成功，正在重试（连续第 1 次）…');
-    await sleep(100);
+    await waitFor(() => (handle.card.querySelector('.thinking-hint')?.textContent ?? '').includes('上一阶段未成功'), '下一 tick 回落到重试文案');
     const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
-    expect(hint).toContain('上一阶段未成功');
     expect(hint).not.toContain('已经等了');
     stopThinkingTimer(handle);
     handle.el.remove();
