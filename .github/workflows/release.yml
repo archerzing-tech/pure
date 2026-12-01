@@ -339,6 +339,11 @@ jobs:
   # eval:compare），数字随版本笔进 CHANGELOG；CI 自动跑 full 是 30 分钟+真金
   # 白银，tag 触发无法预算批准。无 key=skipped、跑挂=failed，都写进 body——
   # 缺席必须可见，不能静默。
+  # 2026-12-01 v4.11.7：上一版把判空放在装依赖之后，本仓库没配 eval key，却
+  # 每次陪跑一次完整 bun install；该 job 又独缺下载缓存，Tencent 源卡住 20
+  # 分钟没有任何输出，触发 job 超时 → 整条 release run 被标 cancelled（publish
+  # 其实已经成功）。现在判空先行，装依赖每次限时并设总预算，任何失败都只写
+  # failed 读数，不再把发布拖成取消。
   eval-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -355,32 +360,21 @@ jobs:
         with:
           bun-version: 1.4.3
 
-      # 同 ci.yml：多源轮换装依赖，CDN 掐大包时哪条通路活着走哪条。
-      - name: Install dependencies
-        shell: bash
-        run: |
-          registries=(
-            "https://mirrors.cloud.tencent.com/npm/"
-            "https://registry.npmmirror.com"
-            "https://repo.huaweicloud.com/repository/npm/"
-            "https://registry.npmjs.org"
-          )
-          for r in "${registries[@]}"; do
-            for i in 1 2; do
-              echo "::group::bun install via $r (attempt $i)"
-              if NPM_CONFIG_REGISTRY="$r" bun install; then
-                echo "::endgroup::"
-                exit 0
-              fi
-              echo "::warning::bun install via $r attempt $i failed"
-              echo "::endgroup::"
-              sleep 10
-            done
-          done
-          exit 1
+      # 与 build job 同一份下载缓存：没有它就要重下 onnxruntime/mermaid 等
+      # 大包，镜像一掐就整段无输出地挂住（v4.11.7 两轮发布的实测）。
+      - name: Restore bun download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
 
+      # 判空、安装、跑题收在一步：保证 skipped 时根本不碰网络，任何失败也
+      # 都能在退出前把三态之一写进 outputs，publish 不会拿到空读数。
       - name: Eval smoke (sanity tier)
         id: smoke
+        shell: bash
         continue-on-error: true
         env:
           PURE_EVAL_API_KEY: ${{ secrets.PURE_EVAL_API_KEY }}
@@ -396,17 +390,46 @@ jobs:
             echo "::notice::eval gate skipped: no API key secret"
             exit 0
           fi
+
+          # 每次 install 单独限时，卡住的镜像立刻轮换；总预算 8 分钟。
+          # 上限之和（8m + 10m）必须小于 job 的 20m，否则 job 超时取消时
+          # outputs 全丢，run 结论跟着变 cancelled。
+          registries=(
+            "https://mirrors.cloud.tencent.com/npm/"
+            "https://registry.npmmirror.com"
+            "https://repo.huaweicloud.com/repository/npm/"
+            "https://registry.npmjs.org"
+          )
+          install_ok=0
+          deadline=$((SECONDS + 480))
+          for r in "${registries[@]}"; do
+            [ "$SECONDS" -ge "$deadline" ] && break
+            echo "::group::bun install via $r"
+            if timeout 2m env NPM_CONFIG_REGISTRY="$r" bun install; then
+              install_ok=1
+              echo "::endgroup::"
+              break
+            fi
+            echo "::warning::bun install via $r failed or timed out"
+            echo "::endgroup::"
+          done
+          if [ "$install_ok" -ne 1 ]; then
+            echo "eval_status=failed" >> "$GITHUB_OUTPUT"
+            echo "eval_summary=dependency install failed or timed out — no smoke run; release proceeds, but investigate the registry/CDN" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           AGENT_ARGS=()
           [ -n "$PURE_EVAL_AGENT" ] && AGENT_ARGS+=(--agent "$PURE_EVAL_AGENT")
           [ -n "$PURE_EVAL_MODEL" ] && AGENT_ARGS+=(--model "$PURE_EVAL_MODEL")
-          if timeout 15m bun run scripts/run-evals.ts --limit 3 --report "$RUNNER_TEMP/eval-smoke.json" "${AGENT_ARGS[@]}"; then
+          if timeout 10m bun run scripts/run-evals.ts --limit 3 --report "$RUNNER_TEMP/eval-smoke.json" "${AGENT_ARGS[@]}"; then
             PASS="$(jq -r '.passAt1 // 0' "$RUNNER_TEMP/eval-smoke.json")"
             COUNT="$(jq -r '.taskCount // 0' "$RUNNER_TEMP/eval-smoke.json")"
             echo "eval_status=ran" >> "$GITHUB_OUTPUT"
             echo "eval_summary=${PASS}/${COUNT} passed on a ${COUNT}-fixture smoke (sanity tier — subset is not compared to the full baseline; run eval:baseline + eval:compare locally for comparable numbers)" >> "$GITHUB_OUTPUT"
           else
             echo "eval_status=failed" >> "$GITHUB_OUTPUT"
-            echo "eval_summary=smoke run failed (provider unreachable / all agent_error) — release proceeds, but investigate before trusting quality signals" >> "$GITHUB_OUTPUT"
+            echo "eval_summary=smoke run failed or timed out (provider unreachable / all agent_error) — release proceeds, but investigate before trusting quality signals" >> "$GITHUB_OUTPUT"
           fi
 
   # ── 发布收尾：Release 的唯一写者 ──
@@ -444,9 +467,13 @@ jobs:
           # W2b-3 发布门：eval 读数（或缺席原因）必进 release body——可见性门，
           # 三态都写，不静默（eval-smoke job 头注释有裁定全文）。
           EVAL_STATUS="${{ needs.eval-smoke.outputs.eval_status }}"
-          EVAL_STATUS="${EVAL_STATUS:-skipped}"
           EVAL_SUMMARY="${{ needs.eval-smoke.outputs.eval_summary }}"
-          EVAL_SUMMARY="${EVAL_SUMMARY:-eval job did not complete (timeout or cancelled)}"
+          # 空读数 = job 被超时/取消，不是「没配 key」的 skipped：按 failed
+          # 写，缺席才真的可见，不能混进 skipped 里骗过去。
+          if [ -z "$EVAL_STATUS" ]; then
+            EVAL_STATUS=failed
+            EVAL_SUMMARY="eval job did not produce a readout (timeout or cancelled) — release proceeds, but investigate"
+          fi
           case "$EVAL_STATUS" in
             ran)     EVAL_NOTES="Eval gate (sanity tier): ${EVAL_SUMMARY}";;
             skipped) EVAL_NOTES="Eval gate: skipped — ${EVAL_SUMMARY}";;
