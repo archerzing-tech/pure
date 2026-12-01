@@ -1,5 +1,6 @@
 import type { ToolAdapter, ToolCall, ToolResult } from '../shared/types';
 import { buildVerificationPlan, classifyDeliveryFailure, isVerificationCommand, type DeliveryEvidence, type DeliveryFailureKind, type WorkspaceProfile } from '../shared/delivery';
+import { parseTsDiagnostics, formatTsDiagnostics } from '../shared/tsDiagnostics';
 import { detectShellPlatform } from '../shared/shellEnv';
 
 export type QualityGatePhase = 'review' | 'audit' | 'verify';
@@ -412,7 +413,7 @@ function buildPosixVerifyCommand(profile?: WorkspaceProfile): string {
     if (missingTests) commands.push("echo '[verify-missing-tests] project must expose a test script and discoverable test files'; exit 1");
     if (commands.length > 0) return `${commands.join(' && ')} && echo '[verify-complete]'`;
   }
-  return `# npm run typecheck is the npm-equivalent command when no Bun lockfile is present\nif [ -f package.json ]; then if [ -f bun.lock ] || [ -f bun.lockb ]; then runner='bun run'; else runner='npm run'; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.typecheck ? 0 : 1)" >/dev/null 2>&1; then $runner typecheck; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.lint ? 0 : 1)" >/dev/null 2>&1; then $runner lint; fi; if node -e "const fs=require('fs'); const p=require('./package.json'); const skip=new Set(['node_modules','.git','dist','build','target','.next']); const hasTestFile=(dir)=>fs.readdirSync(dir,{withFileTypes:true}).some(e=>{ if(skip.has(e.name)) return false; const full=dir+'/'+e.name; return e.isDirectory() ? hasTestFile(full) : /(?:^|[./])(?:__tests__[/\\]|[^/\\]+[.](?:test|spec)[.][cm]?[jt]sx?$)/.test(full); }); process.exit(p.scripts?.test && hasTestFile('.') ? 0 : 1)" >/dev/null 2>&1; then if [ "$runner" = 'bun run' ]; then bun run test; else npm test; fi; else echo '[verify-missing-tests] package.json must contain a test script and a discoverable test file/directory'; exit 1; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.build ? 0 : 1)" >/dev/null 2>&1; then $runner build; fi; elif [ -f Cargo.toml ]; then cargo check && cargo test && cargo build; elif [ -f go.mod ]; then go test ./...; elif [ -f pyproject.toml ] || [ -f pytest.ini ]; then if command -v pytest >/dev/null 2>&1; then pytest; else echo '[verify-unavailable] pytest is not installed'; exit 127; fi; else echo '[verify-not-applicable] no standard test manifest'; fi`;
+  return `# npm run typecheck is the npm-equivalent command when no Bun lockfile is present\nif [ -f package.json ]; then if [ -f bun.lock ] || [ -f bun.lockb ]; then runner='bun run'; else runner='npm run'; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.typecheck ? 0 : 1)" >/dev/null 2>&1; then $runner typecheck; elif [ -f tsconfig.json ]; then echo '[verify-step] tsc'; if command -v npx >/dev/null 2>&1; then npx --no-install tsc --noEmit; elif command -v tsc >/dev/null 2>&1; then tsc --noEmit; else echo '[verify-unavailable] tsc is not installed'; exit 127; fi; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.lint ? 0 : 1)" >/dev/null 2>&1; then $runner lint; fi; if node -e "const fs=require('fs'); const p=require('./package.json'); const skip=new Set(['node_modules','.git','dist','build','target','.next']); const hasTestFile=(dir)=>fs.readdirSync(dir,{withFileTypes:true}).some(e=>{ if(skip.has(e.name)) return false; const full=dir+'/'+e.name; return e.isDirectory() ? hasTestFile(full) : /(?:^|[./])(?:__tests__[/\\]|[^/\\]+[.](?:test|spec)[.][cm]?[jt]sx?$)/.test(full); }); process.exit(p.scripts?.test && hasTestFile('.') ? 0 : 1)" >/dev/null 2>&1; then if [ "$runner" = 'bun run' ]; then bun run test; else npm test; fi; else echo '[verify-missing-tests] package.json must contain a test script and a discoverable test file/directory'; exit 1; fi; if node -e "const p=require('./package.json'); process.exit(p.scripts?.build ? 0 : 1)" >/dev/null 2>&1; then $runner build; fi; elif [ -f Cargo.toml ]; then cargo check && cargo test && cargo build; elif [ -f go.mod ]; then go test ./...; elif [ -f pyproject.toml ] || [ -f pytest.ini ]; then if command -v pytest >/dev/null 2>&1; then pytest; else echo '[verify-unavailable] pytest is not installed'; exit 127; fi; else echo '[verify-not-applicable] no standard test manifest'; fi`;
 }
 
 function buildPowerShellVerifyCommand(profile?: WorkspaceProfile): string {
@@ -449,10 +450,12 @@ async function runVerification(
   if (!result.success) {
     const combinedOutput = `${output}\n${result.error ?? ''}`;
     const failureKind = classifyDeliveryFailure(combinedOutput);
+    const diagnostics = parseTsDiagnostics(combinedOutput);
+    const diagnosticSummary = diagnostics.length > 0 ? `；类型诊断 ${diagnostics.length} 条：\n${formatTsDiagnostics(diagnostics, 10)}` : '';
     if (verificationOutputIsEnvironmentOnly(combinedOutput)) {
       return { phase: 'verify', status: 'unavailable', summary: '自动化验证因工具、网络或权限环境问题未完成，暂不启动代码修复', output: combinedOutput, failureKind, repairable: false };
     }
-    return { phase: 'verify', status: 'failed', summary: `自动化验证失败：${result.error ?? '命令失败'}`, output: combinedOutput, failureKind: classifyDeliveryFailure(combinedOutput), repairable: true };
+    return { phase: 'verify', status: 'failed', summary: `自动化验证失败：${result.error ?? '命令失败'}${diagnosticSummary}`, output: combinedOutput, failureKind: classifyDeliveryFailure(combinedOutput), repairable: true };
   }
   if (output.includes('[verify-unavailable]')) {
     return { phase: 'verify', status: 'unavailable', summary: '自动化验证工具不可用，不能宣称验证通过', output };
