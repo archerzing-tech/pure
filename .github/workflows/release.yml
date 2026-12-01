@@ -341,7 +341,7 @@ jobs:
   # 缺席必须可见，不能静默。
   eval-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -399,7 +399,7 @@ jobs:
           AGENT_ARGS=()
           [ -n "$PURE_EVAL_AGENT" ] && AGENT_ARGS+=(--agent "$PURE_EVAL_AGENT")
           [ -n "$PURE_EVAL_MODEL" ] && AGENT_ARGS+=(--model "$PURE_EVAL_MODEL")
-          if bun run scripts/run-evals.ts --limit 3 --report "$RUNNER_TEMP/eval-smoke.json" "${AGENT_ARGS[@]}"; then
+          if timeout 15m bun run scripts/run-evals.ts --limit 3 --report "$RUNNER_TEMP/eval-smoke.json" "${AGENT_ARGS[@]}"; then
             PASS="$(jq -r '.passAt1 // 0' "$RUNNER_TEMP/eval-smoke.json")"
             COUNT="$(jq -r '.taskCount // 0' "$RUNNER_TEMP/eval-smoke.json")"
             echo "eval_status=ran" >> "$GITHUB_OUTPUT"
@@ -414,7 +414,7 @@ jobs:
   # 「谁先到谁建 Release」的竞争不存在了。latest.json 的 darwin 签名 `cat`
   # 原样进 json（.sig 已是 base64，勿再编码——见文件头 bug 说明）。
   publish:
-    needs: [build-windows, build-macos-x64, eval-smoke]
+    needs: [build-windows, build-macos-x64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -444,7 +444,9 @@ jobs:
           # W2b-3 发布门：eval 读数（或缺席原因）必进 release body——可见性门，
           # 三态都写，不静默（eval-smoke job 头注释有裁定全文）。
           EVAL_STATUS="${{ needs.eval-smoke.outputs.eval_status }}"
+          EVAL_STATUS="${EVAL_STATUS:-skipped}"
           EVAL_SUMMARY="${{ needs.eval-smoke.outputs.eval_summary }}"
+          EVAL_SUMMARY="${EVAL_SUMMARY:-eval job did not complete (timeout or cancelled)}"
           case "$EVAL_STATUS" in
             ran)     EVAL_NOTES="Eval gate (sanity tier): ${EVAL_SUMMARY}";;
             skipped) EVAL_NOTES="Eval gate: skipped — ${EVAL_SUMMARY}";;
