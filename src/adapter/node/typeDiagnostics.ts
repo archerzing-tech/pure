@@ -5,7 +5,7 @@
 // 跑一遍 typecheck/typecheck 命令确认。所有实现都在 node 侧（node:* 动态 import）。
 
 import { execSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve as pathResolve, sep } from 'node:path';
 
@@ -197,8 +197,11 @@ export class TsserverClient {
     const deadline = Date.now() + timeoutMs;
     const remaining = () => Math.max(200, deadline - Date.now());
     const abs = pathResolve(filePath);
-    // open
-    try { await this.request('open', { file: abs }, remaining()); } catch { /* continue */ }
+    // open 时必须带上刚刚落盘的 fileContent：tsserver 的 documentRegistry 会缓存
+    // 同路径的旧快照，只发 open 可能拿到改坏之前的诊断（实测改回正确后仍报旧错）。
+    let fileContent: string | undefined;
+    try { fileContent = readFileSync(abs, 'utf8'); } catch { /* 读不到就退回磁盘快照 */ }
+    try { await this.request('open', fileContent === undefined ? { file: abs } : { file: abs, fileContent }, remaining()); } catch { /* continue */ }
     const out: TypeDiagnostic[] = [];
     if (Date.now() < deadline) {
       // syntactic
