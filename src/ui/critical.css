@@ -31,6 +31,20 @@
   /* Slim bottom-bar height shared by #sidebar-bottom and #status-bar: the
      two bottom rows align on one line across the window bottom. */
   --bottom-bar-h: 30px;
+  /* 对话列（转写 + 输入框）的居中列宽上限。只在断点处换档，拖动窗口期间
+     列宽不变，长文档不会每帧重排。定义放在首屏样式里，styles.css 只引用。 */
+  --chat-column-max: 948px;
+}
+
+/* 宽屏阶梯列宽：正文仍限在 ~884px 的可读区间附近（948−64），宽出来的空间
+   主要给代码块、表格、diff、工具卡。不要改成 vw/clamp 连续跟随——那会让长
+   文档在拖窗口时每帧整篇重排（2026-11-23 真机卡死同类问题，见
+   windowResizeGate.ts）。 */
+@media (min-width: 1500px) {
+  :root { --chat-column-max: 1080px; }
+}
+@media (min-width: 1800px) {
+  :root { --chat-column-max: 1200px; }
 }
 
 [data-theme="dark"] {
@@ -346,7 +360,7 @@ body {
 #chat {
   display: none;
   width: 100%;
-  max-width: 1120px;
+  max-width: var(--chat-column-max);
   height: 100%;
   flex: 1;
   flex-direction: column;
@@ -374,7 +388,7 @@ body {
 .bubble mark { background: transparent; color: var(--accent); font-weight: 650; }
 
 #input-bar { display: flex; justify-content: center; min-height: 0; padding: 0 48px 24px; }
-#composer-box { width: 100%; max-width: 1120px; }
+#composer-box { width: 100%; max-width: var(--chat-column-max); }
 #composer-input-row { min-height: 0; }
 #composer-tool-row, #landing-tool-row { display: flex; align-items: center; gap: 8px; }
 .composer-spacer { flex: 1; }
