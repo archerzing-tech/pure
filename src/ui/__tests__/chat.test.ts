@@ -1253,9 +1253,11 @@ describe('plan overview completion state', () => {
     const cfgGate = fireBody.indexOf('if (!cfg || cfg.autoContinue !== true) {');
     expect(cfgGate).toBeGreaterThan(-1);
     expect(fireBody.slice(cfgGate, cfgGate + 120)).toContain('this.roundClose.scheduleDispatch()');
-    const planGate = fireBody.indexOf('if (!this.activeComplexPlan || this.pausePlanCard) {');
+    // 2026-12-01：计划闸多了 planless 出口（技能回合的容量续跑没有计划卡），
+    // 不续跑的判定依赖链自己登记的 planless 标记。
+    const planGate = fireBody.indexOf('if ((!planless && !this.activeComplexPlan) || this.pausePlanCard) {');
     expect(planGate).toBeGreaterThan(-1);
-    expect(fireBody.slice(planGate, planGate + 120)).toContain('this.roundClose.scheduleDispatch()');
+    expect(fireBody.slice(planGate, planGate + 160)).toContain('this.roundClose.scheduleDispatch()');
     // 收尾信号的另一半：activeComplexPlan 已被清走本身就是 terminal——fire
     // 的第一件事就是检查它（!activeComplexPlan 拒发），这种链挂上必然开不了
     // 火。planTerminal 若不接住（旧代码要求快照 complete 标志同时为真），

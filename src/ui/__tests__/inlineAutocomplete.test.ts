@@ -32,13 +32,27 @@ const COMMAND: AutocompleteCandidate = {
   kind: 'command',
 };
 
+const SKILLS: AutocompleteCandidate[] = [
+  { label: 'design-review — 检查界面细节', insert: '@design-review ', kind: 'skill' },
+  { label: 'web-design — 网页视觉规范', insert: '@web-design ', kind: 'skill' },
+];
+
+const COMMANDS: AutocompleteCandidate[] = [
+  { label: '/model — 切换模型', insert: '/model ', kind: 'slash' },
+  { label: '/help — 查看帮助', insert: '/help ', kind: 'slash' },
+];
+
 function mount(value: string): { input: HTMLTextAreaElement; ac: InlineAutocomplete } {
   const input = document.createElement('textarea');
   input.value = value;
   document.body.appendChild(input);
   input.setSelectionRange(value.length, value.length);
   input.focus();
-  const ac = new InlineAutocomplete(input, { extraCandidates: () => [COMMAND] });
+  const ac = new InlineAutocomplete(input, {
+    extraCandidates: () => [COMMAND],
+    skillCandidates: () => SKILLS,
+    commandCandidates: () => COMMANDS,
+  });
   return { input, ac };
 }
 
@@ -117,6 +131,69 @@ describe('InlineAutocomplete', () => {
     await type(input, 'ANTHROPIC');
     input.dispatchEvent(key('Tab'));
     expect(input.value).toBe(`看一下 ${COMMAND.insert}`);
+    ac.destroy();
+  });
+
+  it('lists every skill on a bare @ so the list itself is the entry point', async () => {
+    const { input, ac } = mount('做一个页面 ');
+    await type(input, '@');
+    const rows = [...document.querySelectorAll('.ac-item-text')].map((el) => el.textContent);
+    expect(rows).toEqual(SKILLS.map((s) => s.label));
+    ac.destroy();
+  });
+
+  it('filters skills after @ and inserts the picked name plus a trailing space', async () => {
+    const { input, ac } = mount('做一个页面 ');
+    await type(input, '@des');
+    input.dispatchEvent(key('Tab'));
+    expect(input.value).toBe('做一个页面 @design-review ');
+    ac.destroy();
+  });
+
+  it('keeps the skill list out of ordinary prefix completion', async () => {
+    const { input, ac } = mount('做一个页面 ');
+    await type(input, 'design');
+    expect(document.querySelector('.ac-popup')).toBeNull();
+    ac.destroy();
+  });
+
+  it('lists every command on a bare / and accepts one with Enter', async () => {
+    const { input, ac } = mount('看看 ');
+    await type(input, '/');
+    const rows = [...document.querySelectorAll('.ac-item-text')].map((el) => el.textContent);
+    expect(rows).toEqual(COMMANDS.map((c) => c.label));
+    const enter = key('Enter');
+    input.dispatchEvent(enter);
+    expect(input.value).toBe('看看 /model ');
+    expect(enter.defaultPrevented).toBe(true);
+    ac.destroy();
+  });
+
+  it('filters the command menu after / and only fills the draft', async () => {
+    const { input, ac } = mount('看看 ');
+    await type(input, '/he');
+    const enter = key('Enter');
+    input.dispatchEvent(enter);
+    // 选中只插入：不执行命令、不重新弹出菜单；下一次 Enter 才是发送。
+    expect(input.value).toBe('看看 /help ');
+    expect(enter.defaultPrevented).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(document.querySelector('.ac-popup')).toBeNull();
+    ac.destroy();
+  });
+
+  it('does not open the command menu from a path slash', async () => {
+    const { input, ac } = mount('看看 ');
+    await type(input, 'src/ui');
+    expect(document.querySelector('.ac-popup')).toBeNull();
+    ac.destroy();
+  });
+
+  it('keeps the selected command in the draft when Enter accepts it', async () => {
+    const { input, ac } = mount('');
+    await type(input, '/hel');
+    input.dispatchEvent(key('Tab'));
+    expect(input.value).toBe('/help ');
     ac.destroy();
   });
 });

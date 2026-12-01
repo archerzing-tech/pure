@@ -1966,7 +1966,7 @@ body.window-maximized .win-resize-zone { display: none; }
      Kept in sync with the default window width (tauri.conf.json 1400px minus
      the sidebar) so the wider GUI is actually filled, not padded with margins. */
   width: 100%;
-  max-width: 1120px;
+  max-width: var(--chat-column-max);
   margin: 0 auto;
   /* Programmatic scrollTop assignments happen on every streamed token; smooth
      scrolling would animate each one and cause janky lag during streaming. */
@@ -2705,66 +2705,27 @@ body.window-maximized .win-resize-zone { display: none; }
   padding: 0 2px 4px;
 }
 
-/* download_file: live progress bar + pause button inside the tool row. */
-.download-progress {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 2px 4px;
-  padding: 6px 8px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-radius: 8px;
-}
-.download-track {
-  flex: 1 1 auto;
-  height: 8px;
-  background: color-mix(in srgb, var(--fg) 12%, transparent);
-  border-radius: 99px;
-  overflow: hidden;
-}
-.download-fill {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
-  border-radius: 99px;
-  transition: width 0.25s ease;
-}
-.download-label {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--fg);
-  min-width: 120px;
-  text-align: right;
-  white-space: nowrap;
-}
-.download-pause-btn {
-  flex: 0 0 auto;
-  font-size: 11px;
-  padding: 3px 10px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-}
-.download-pause-btn:hover { border-color: var(--accent); color: var(--accent); }
-.download-pause-btn:disabled { opacity: 0.5; cursor: default; }
-.download-done .download-fill { background: var(--accent); }
-
-/* download_file: completion quick-access card. */
+/* download_file：一张卡贯穿下载中与下载完成。
+   下载时头部是文件名 + 进度文案 + 停止按钮，下面一条细进度条；完成时进度
+   行整体收起，头部原地换成文件名/大小 + 打开所在文件夹。不再出现「行内进
+   度条」和「另一张文件卡」两片块上下拼接。 */
 .download-card {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 8px 2px 2px;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 2px 4px;
   padding: 10px 12px;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface, #fff));
   border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: 10px;
 }
+.download-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .download-card-icon {
+  display: flex;
   font-size: 20px;
   color: var(--accent);
   flex: 0 0 auto;
@@ -2782,6 +2743,9 @@ body.window-maximized .win-resize-zone { display: none; }
   font-size: 11px;
   color: color-mix(in srgb, var(--fg) 65%, transparent);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .download-card-actions { display: flex; gap: 6px; flex: 0 0 auto; }
 .download-card-btn {
@@ -2792,8 +2756,26 @@ body.window-maximized .win-resize-zone { display: none; }
   background: transparent;
   color: var(--fg);
   cursor: pointer;
+  white-space: nowrap;
 }
 .download-card-btn:hover { border-color: var(--accent); color: var(--accent); }
+.download-card-btn:disabled { opacity: 0.5; cursor: default; }
+.download-card-progress { display: flex; }
+.download-track {
+  flex: 1 1 auto;
+  height: 6px;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.download-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+.download-card.is-done .download-fill { background: var(--accent); }
 
 /* ── Tool diff card (edit_file / write_file, inline in the Output panel) ── */
 .tool-diff-head {
@@ -8401,7 +8383,9 @@ select:focus-visible,
 }
 
 #chat {
-  max-width: 948px;
+  /* 居中列宽的唯一来源（变量与宽屏分档都在 critical.css 的 :root）：转写与
+     输入框必须同宽，不要再在这里写死像素值。 */
+  max-width: var(--chat-column-max);
   box-sizing: border-box;
   /* Same constant right gutter as the base rule — keeps the chat width stable
      and leaves room for the multi-agent cards / context panel overlay. */
@@ -8538,12 +8522,12 @@ select:focus-visible,
   gap: 10px;
   padding: 12px 32px 16px;
   border-top: 1px solid var(--border);
-  /* Match the centered chat column (#chat is max-width 948px) so the
+  /* Match the centered chat column (shared --chat-column-max) so the
      composer aligns with the transcript instead of spanning the whole
      window — same width + same 32px side padding means the folder button,
      input and send button line up exactly with the message column edges. */
   width: 100%;
-  max-width: 948px;
+  max-width: var(--chat-column-max);
   margin: 0 auto;
 }
 

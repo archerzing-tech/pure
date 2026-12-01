@@ -3,7 +3,12 @@
 // gates, abort semantics, round budget and stall protection.
 
 import { describe, expect, it } from 'bun:test';
-import { AutoContinueScheduler, DEFAULT_AUTO_CONTINUE_MAX_ROUNDS, type AutoContinueSignals } from '../autoContinue';
+import {
+  AutoContinueScheduler,
+  DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
+  isCapacityStopReason,
+  type AutoContinueSignals,
+} from '../autoContinue';
 
 function signals(over: Partial<AutoContinueSignals> = {}): AutoContinueSignals {
   return {
@@ -162,6 +167,65 @@ describe('AutoContinueScheduler — round budget', () => {
     expect(s.roundCount).toBe(2);
     s.cancel();
     expect(s.roundCount).toBe(0);
+  });
+});
+
+// 2026-12-01：技能回合（没有计划卡）被宿主容量上限掐断时也续跑。
+// 真机判例：@dashi-ppt 第一轮 5 分钟被掐，用户只能手打「继续」，第二轮又
+// 把整份上下文重发一遍。用户按的暂停（reason 'paused'）不在此列。
+describe('AutoContinueScheduler — plan-less capacity stop', () => {
+  it('classifies only host capacity caps as auto-resumable', () => {
+    expect(isCapacityStopReason('Budget exceeded')).toBe(true);
+    expect(isCapacityStopReason('max_turns')).toBe(true);
+    expect(isCapacityStopReason('时间预算已用尽：不是端点故障', 'time_budget_exhausted')).toBe(true);
+    // 用户暂停 / 用户停止 / 模型错误都不算容量上限。
+    expect(isCapacityStopReason('paused')).toBe(false);
+    expect(isCapacityStopReason('aborted')).toBe(false);
+    expect(isCapacityStopReason('llm_stream_error: 401')).toBe(false);
+    expect(isCapacityStopReason(undefined)).toBe(false);
+  });
+
+  it('chains a plan-less turn that hit a capacity cap and marks the chain planless', async () => {
+    const s = new AutoContinueScheduler();
+    let fired = 0;
+    const planned = s.schedule(
+      signals({ planActive: false, planTerminal: true, currentPlan: -1, currentTodo: -1, capacityStop: true }),
+      8,
+      5,
+      () => fired++,
+    );
+    expect(planned).toBe(true);
+    expect(s.planless).toBe(true);
+    await wait(20);
+    expect(fired).toBe(1);
+  });
+
+  it('still refuses a plan-less turn without a capacity stop, or when it asked a question', async () => {
+    const s = new AutoContinueScheduler();
+    const refuse = () => { throw new Error('must not fire'); };
+    expect(s.schedule(signals({ planActive: false, planTerminal: true }), 8, 5, refuse)).toBe(false);
+    expect(s.schedule(
+      signals({ planActive: false, planTerminal: true, capacityStop: true, asksForInput: true }),
+      8,
+      5,
+      refuse,
+    )).toBe(false);
+    // 用户暂停（cleanEnd=false）同样不续。
+    expect(s.schedule(
+      signals({ planActive: false, planTerminal: true, capacityStop: true, cleanEnd: false }),
+      8,
+      5,
+      refuse,
+    )).toBe(false);
+    expect(s.planless).toBe(false);
+  });
+
+  it('cancel() clears the plan-less flag with the chain', async () => {
+    const s = new AutoContinueScheduler();
+    s.schedule(signals({ planActive: false, planTerminal: true, capacityStop: true }), 8, 10, () => {});
+    expect(s.planless).toBe(true);
+    s.cancel();
+    expect(s.planless).toBe(false);
   });
 });
 

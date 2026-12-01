@@ -108,7 +108,7 @@ import {
 } from './plan';
 import { renderAttachmentCard } from './pasteChip';
 import { PlanProgressModel, shouldAdvancePlanAtTurnEnd, type PlanProgressSnapshot } from './planProgress';
-import { AutoContinueScheduler, AUTO_CONTINUE_DELAY_MS, DEFAULT_AUTO_CONTINUE_MAX_ROUNDS, type AutoContinueSignals } from './autoContinue';
+import { AutoContinueScheduler, AUTO_CONTINUE_DELAY_MS, DEFAULT_AUTO_CONTINUE_MAX_ROUNDS, isCapacityStopReason, type AutoContinueSignals } from './autoContinue';
 import { TauriToolAdapter, getWebToolDefs, getSysInfoToolDefs, registerToolOutputListener, registerDownloadProgressListener, cancelDownload, takeGeneratedImages, takeToolDiff, type ImageGenContext, type SummarizeForExtract } from './TauriToolAdapter';
 import { buildExtractPrompt } from '../shared/webExtract';
 import { buildDiffRows, type ToolDiffData } from './toolDiff';
@@ -2116,11 +2116,14 @@ function deriveFallbackPlan(prompt: string): Plan {
 
 // ── ChatController ──
 
-interface DownloadBarState {
-  wrap: HTMLElement;
-  fill: HTMLElement;
-  label: HTMLElement;
+interface DownloadCardState {
+  card: HTMLElement;
+  name: HTMLElement;
+  sub: HTMLElement;
+  actions: HTMLElement;
   pauseBtn: HTMLButtonElement;
+  progress: HTMLElement;
+  fill: HTMLElement;
   lastDownloaded: number;
   lastTs: number;
 }
@@ -2137,36 +2140,16 @@ function pauseDownload(toolCallId: string): void {
   cancelDownload(toolCallId).catch(() => {});
 }
 
-function createDownloadBarEl(row: ToolRowHandle, toolCallId: string): DownloadBarState {
-  const wrap = document.createElement('div');
-  wrap.className = 'download-progress';
-  const track = document.createElement('div');
-  track.className = 'download-track';
-  const fill = document.createElement('div');
-  fill.className = 'download-fill';
-  track.appendChild(fill);
-  const label = document.createElement('div');
-  label.className = 'download-label';
-  label.textContent = '准备下载…';
-  const pauseBtn = document.createElement('button');
-  pauseBtn.className = 'download-pause-btn';
-  pauseBtn.type = 'button';
-  pauseBtn.textContent = '停止';
-  pauseBtn.addEventListener('click', () => {
-    pauseDownload(toolCallId);
-    pauseBtn.textContent = '已停止';
-    pauseBtn.disabled = true;
-  });
-  wrap.append(track, label, pauseBtn);
-  row.el.appendChild(wrap);
-  return { wrap, fill, label, pauseBtn, lastDownloaded: 0, lastTs: 0 };
-}
-
-/** Completion card for a finished download: the one action that matters is
- * revealing the file's folder (opening the file itself lives in the folder). */
-function createDownloadCard(path: string, size: number, via?: string): HTMLElement {
+/** 下载卡只有一张：进度条、暂停按钮和完成后的文件信息共用同一张卡面。
+ * 以前下载中是行内进度条、完成后又在下面挂一张文件卡，两片不同宽度和底色
+ * 的块上下拼接，看着像两个组件没对齐。现在从「准备下载」到「打开所在文件夹」
+ * 都是这张卡，进度行在完成时收起，头部直接变成文件名/大小和操作按钮。 */
+function createDownloadCardEl(toolCallId: string | null): DownloadCardState {
   const card = document.createElement('div');
-  card.className = 'download-card';
+  card.className = 'download-card is-downloading';
+
+  const head = document.createElement('div');
+  head.className = 'download-card-head';
   const icon = document.createElement('span');
   icon.className = 'download-card-icon';
   icon.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-download"/></svg>';
@@ -2174,24 +2157,70 @@ function createDownloadCard(path: string, size: number, via?: string): HTMLEleme
   meta.className = 'download-card-meta';
   const name = document.createElement('div');
   name.className = 'download-card-name';
-  name.textContent = path.split(/[\\/]/).pop() || path;
+  name.textContent = '准备下载…';
   const sub = document.createElement('div');
   sub.className = 'download-card-sub';
-  sub.textContent = `${formatBytes(size)}${via ? ` · 通过 ${via}` : ''}`;
   meta.append(name, sub);
+
   const actions = document.createElement('div');
   actions.className = 'download-card-actions';
+  const pauseBtn = document.createElement('button');
+  pauseBtn.type = 'button';
+  pauseBtn.className = 'download-card-btn download-pause-btn';
+  pauseBtn.textContent = '停止';
+  if (toolCallId) {
+    pauseBtn.addEventListener('click', () => {
+      pauseDownload(toolCallId);
+      pauseBtn.textContent = '已停止';
+      pauseBtn.disabled = true;
+    });
+  } else {
+    // 静态完成卡（无活动下载可停）不占位。
+    pauseBtn.hidden = true;
+  }
+  actions.append(pauseBtn);
+
+  const progress = document.createElement('div');
+  progress.className = 'download-card-progress';
+  const track = document.createElement('div');
+  track.className = 'download-track';
+  const fill = document.createElement('div');
+  fill.className = 'download-fill';
+  track.appendChild(fill);
+  progress.appendChild(track);
+
+  head.append(icon, meta, actions);
+  card.append(head, progress);
+  return { card, name, sub, actions, pauseBtn, progress, fill, lastDownloaded: 0, lastTs: 0 };
+}
+
+/** 完成态：同一张卡换成文件信息 + 「打开所在文件夹」。可重复调用（进度侧
+ * 通道的 done 和 ToolResult 都会走到这里），所以每次都重建动作区，保证按钮
+ * 绑定的是最终路径。 */
+function completeDownloadCard(state: DownloadCardState, path: string, size: number, via?: string): void {
+  state.card.classList.remove('is-downloading');
+  state.card.classList.add('is-done');
+  state.progress.remove();
+  state.name.textContent = path.split(/[\\/]/).pop() || path;
+  state.sub.textContent = `${formatBytes(size)}${via ? ` · 通过 ${via}` : ''}`;
+  state.actions.replaceChildren();
   const openFolder = document.createElement('button');
   openFolder.type = 'button';
-  openFolder.className = 'download-card-btn';
+  openFolder.className = 'download-card-btn download-open-btn';
   openFolder.textContent = '打开所在文件夹';
   // 整个文件路径交给 Rust reveal_path：文件存在 → Finder 定位选中；路径
   // 过期（文件被移走/目录被清）→ 上溯最近存在的祖先目录。不再在 TS 里字符串
   // 剥名猜目录——猜错一次用户就站在一个没有文件的文件夹里。
   openFolder.addEventListener('click', () => revealPath(path));
-  actions.append(openFolder);
-  card.append(icon, meta, actions);
-  return card;
+  state.actions.append(openFolder);
+}
+
+/** Completion card for a finished download: the one action that matters is
+ * revealing the file's folder (opening the file itself lives in the folder). */
+function createDownloadCard(path: string, size: number, via?: string): HTMLElement {
+  const state = createDownloadCardEl(null);
+  completeDownloadCard(state, path, size, via);
+  return state.card;
 }
 
 export interface ChatControllerOptions {
@@ -3155,6 +3184,30 @@ export class ChatController {
   async listMcpPrompts(waitMs = 600): Promise<MCPPromptSummary[]> {
     if (!this.mcpClient) return [];
     return this.mcpClient.listPrompts(waitMs);
+  }
+
+  /**
+   * 输入框 `@` 后面可选的技能：已启用的 Skill Hub 技能（正文在 config，按
+   * 全文内联）+ 已安装的 app skills（~/.pure/skills、工作区 .agents/skills，
+   * 按 path 渐进披露）。只给名字和一句话描述——弹层是选择器，不是正文预览。
+   * 读取复用 loadAppSkills 的 30s 缓存，打字路径上不做磁盘扫描。
+   */
+  async listSkillMentions(): Promise<Array<{ name: string; description: string }>> {
+    const cfg = this.resolvedGuiConfig(loadConfig());
+    const byName = new Map<string, string>();
+    for (const skill of cfg?.hubSkills ?? []) {
+      if (skill.enabled === false) continue;
+      byName.set(sanitizeSkillName(skill.name), skill.description ?? '');
+    }
+    // 同名时以盘上的为准（read_file 真正读到的是它），描述也更接近实际版本。
+    // 名字过一遍 sanitize：技能索引里的 <skill name> 也是这个形态，插入的
+    // `@name` 必须与模型看到的索引逐字对得上（手写 SKILL.md 的名字可能带空格）。
+    for (const skill of await loadAppSkills(this.getWorkspace())) {
+      byName.set(sanitizeSkillName(skill.name), skill.description ?? '');
+    }
+    return [...byName.entries()]
+      .map(([name, description]) => ({ name, description }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /**
@@ -5436,51 +5489,63 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     });
     // Live download progress: download_file streams machine-readable progress
     // (via downloadHub on the Node build, or registerDownloadProgressListener on
-    // the Tauri build). Render it as a progress bar inside the tool row.
-    const downloadBars = new Map<string, DownloadBarState>();
+    // the Tauri build). One card carries the whole lifecycle — the progress row
+    // lives inside it and collapses into the finished file card on completion,
+    // so the transcript never shows a bar stacked on a second card.
+    const downloadCards = new Map<string, DownloadCardState>();
     const unregisterDownloadProgress = registerDownloadProgressListener((toolCallId, p) => {
       if (gen !== this.generation) return;
       const entry = pendingRows.get(toolCallId);
       if (!entry) return;
-      // A failed download must not leave a visible progress bar — tear it down
-      // and forget it (only successful downloads keep a bar). No-op if a bar
+      // A failed download must not leave a visible card behind — tear it down
+      // and forget it (only successful downloads keep one). No-op if a card
       // was never created.
       if (p.state === 'hidden') {
-        const existing = downloadBars.get(toolCallId);
+        const existing = downloadCards.get(toolCallId);
         if (existing) {
-          downloadBars.delete(toolCallId);
-          existing.wrap.remove();
+          downloadCards.delete(toolCallId);
+          existing.card.remove();
         }
         return;
       }
       const row = entry.row;
-      let bar = downloadBars.get(toolCallId);
-      if (!bar) {
+      let card = downloadCards.get(toolCallId);
+      if (!card) {
         if (row.toolName !== 'download_file') return;
-        bar = createDownloadBarEl(row, toolCallId);
-        downloadBars.set(toolCallId, bar);
+        card = createDownloadCardEl(toolCallId);
+        row.el.appendChild(card.card);
+        downloadCards.set(toolCallId, card);
       }
       const now = performance.now();
       let speed = p.speed;
-      if (speed === 0 && bar.lastTs > 0) {
-        const dt = (now - bar.lastTs) / 1000;
-        if (dt > 0) speed = (p.downloaded - bar.lastDownloaded) / dt;
+      if (speed === 0 && card.lastTs > 0) {
+        const dt = (now - card.lastTs) / 1000;
+        if (dt > 0) speed = (p.downloaded - card.lastDownloaded) / dt;
       }
-      bar.lastDownloaded = p.downloaded;
-      bar.lastTs = now;
+      card.lastDownloaded = p.downloaded;
+      card.lastTs = now;
       const pct = p.percent >= 0 ? p.percent : 0;
-      bar.fill.style.width = `${pct}%`;
+      card.fill.style.width = `${pct}%`;
+      if (p.filename) card.name.textContent = p.filename;
       const sizeStr = p.total > 0 ? `${formatBytes(p.downloaded)} / ${formatBytes(p.total)}` : formatBytes(p.downloaded);
       const speedStr = speed > 0 ? ` · ${formatBytes(speed)}/s` : '';
       const viaStr = p.via ? ` · ${p.via}` : '';
       if (p.state === 'done') {
-        bar.wrap.classList.add('download-done');
-        bar.pauseBtn.style.display = 'none';
-        bar.label.textContent = `完成 · ${formatBytes(p.downloaded)}`;
+        // 路径在完成事件里可能还没有（ToolResult 才带最终路径），先把进度行
+        // 收起来；ToolResult 到达时再补成完整的文件动作。
+        if (p.path) {
+          completeDownloadCard(card, p.path, p.downloaded, p.via);
+        } else {
+          card.card.classList.remove('is-downloading');
+          card.card.classList.add('is-done');
+          card.progress.remove();
+          card.actions.replaceChildren();
+          card.sub.textContent = `完成 · ${formatBytes(p.downloaded)}`;
+        }
       } else if (p.state === 'error') {
-        bar.label.textContent = '下载出错';
+        card.sub.textContent = '下载出错';
       } else {
-        bar.label.textContent = `${pct}%${p.total > 0 ? '' : '?'}${speedStr}${viaStr} · ${sizeStr}`;
+        card.sub.textContent = `${pct}%${p.total > 0 ? '' : '?'}${speedStr}${viaStr} · ${sizeStr}`;
       }
     });
     // toolCallId → outcome, replayed as status rows (StoredMessage.toolExec)
@@ -7642,6 +7707,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 本轮是否至少有一个工具真实成功：全失败的工具轮既不能推进阶段，也不能
       // 作为“阶段完成”的证据（hasToolWork 只表示模型调用了工具，含失败）。
       let hasToolSuccess = false;
+      // 回合级「末句在提问」：Completed 分支实测一次，Interrupted 分支的容量
+      // 续跑判定也要用（模型反问后不该被自动续跑硬拽着往下走）。
+      let turnAskedForInput = false;
       for await (const event of events) {
         // First engine event closes the app-side assembly slice: ttft minus
         // this ≈ wire first-token, where the cold-connection tax lives
@@ -8485,7 +8553,15 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 subagentTrace: subagentTraceByCall.get(event.payload.toolCallId) ?? pending.subagentTrace,
               });
               if (downloadMeta && event.payload.result.success) {
-                pending.row.el.appendChild(createDownloadCard(downloadMeta.path, downloadMeta.size, downloadMeta.via));
+                // Reuse the live card when the progress channel already built
+                // one, so completion never appends a second file card below it.
+                const liveCard = downloadCards.get(event.payload.toolCallId);
+                if (liveCard) {
+                  completeDownloadCard(liveCard, downloadMeta.path, downloadMeta.size, downloadMeta.via);
+                  downloadCards.delete(event.payload.toolCallId);
+                } else {
+                  pending.row.el.appendChild(createDownloadCard(downloadMeta.path, downloadMeta.size, downloadMeta.via));
+                }
               }
               if (detachedReceipt) detachedRows.set(event.payload.toolCallId, pending);
               else if (backgroundSettle) detachedRows.delete(event.payload.toolCallId);
@@ -8716,6 +8792,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 已经完成的步骤不一致）；门禁是否通过单独用气泡展示。
             const finalAnswer = String(event.payload.finalOutput ?? '').trim();
             const turnAsksForInput = finalAnswer.length > 0 && /[?？]\s*$/.test(finalAnswer);
+            turnAskedForInput = turnAsksForInput;
             const planFinished = planCard && hasToolSuccess && !event.payload.interrupted
               && !turnAsksForInput && gen === this.generation && !this.pausePlanCard;
             const completionSnapshot = planProgress?.getSnapshot();
@@ -9190,6 +9267,30 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 seg.el.classList.remove('streaming');
                 seg.el.textContent = cancelled;
               }
+            }
+            // 容量上限掐断 = 自动续跑（2026-12-01 真机判例：dashi-ppt 技能
+            // 回合第一轮 5 分钟被掐，用户只能手打「继续」，后面的 21 分钟里
+            // 上下文又被整份重发一次）。与用户暂停分开：reason 'paused' 就是
+            // 用户按的 Esc/⏹（pauseSignal 只在那里产生），那是人的决定，不续。
+            // 预算 / 步数 / 时间上限是宿主的物理参数，续一轮还有机会做完。
+            // 没有计划卡的技能回合以前永远进不了续跑链（Gate1 要 planActive），
+            // 这里用 capacityStop 信号补上同一套有界链：max rounds + stall 闸。
+            if (
+              !interjectReenter
+              && !pausedThisTurn
+              && gen === this.generation
+              && isCapacityStopReason(event.payload.reason, event.payload.reasonCode)
+            ) {
+              this.pendingAutoContinue = {
+                planActive: planCard !== undefined,
+                cleanEnd: gen === this.generation,
+                asksForInput: turnAskedForInput,
+                hasToolSuccess,
+                currentPlan: -1,
+                currentTodo: -1,
+                planTerminal: this.activeComplexPlan === null,
+                capacityStop: true,
+              };
             }
             // Do NOT surface the project-directory card here: an interruption
             // (e.g. max-steps reached) means the project is NOT done. The card
@@ -9714,7 +9815,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       this.roundClose.scheduleDispatch();
       return;
     }
-    if (!this.activeComplexPlan || this.pausePlanCard) {
+    // 技能回合没有计划卡：它进链的门票是「上一轮被容量上限掐断」，续跑时
+    // 同样不该因为 activeComplexPlan 为空就被拦下。
+    const planless = this.autoContinue.planless;
+    if ((!planless && !this.activeComplexPlan) || this.pausePlanCard) {
       this.roundClose.scheduleDispatch();
       return;
     }
@@ -9724,7 +9828,14 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     const round = this.autoContinue.roundCount;
     const max = cfg.autoContinueMaxRounds ?? DEFAULT_AUTO_CONTINUE_MAX_ROUNDS;
     this.activePlanCardHandle?.setAutoContinue(round, max);
-    void this.send('继续', [], `🔁 自动续跑 ${round}/${max}：继续处理计划 ${this.activePlanNumber}`, true);
+    void this.send(
+      '继续',
+      [],
+      planless
+        ? `🔁 自动续跑 ${round}/${max}：继续未完成的任务`
+        : `🔁 自动续跑 ${round}/${max}：继续处理计划 ${this.activePlanNumber}`,
+      true,
+    );
   }
 
   /** 落盘的唯一入口：在飞深度计数 + 归零一拍回调（审计批 4① 评审 P2）。
@@ -10837,6 +10948,11 @@ export class SessionChatManager {
    *  autocomplete, 6.2). Read-only: never connects on its own. */
   async listMcpPrompts(waitMs?: number): Promise<MCPPromptSummary[]> {
     return this.activeNow().listMcpPrompts(waitMs);
+  }
+
+  /** 输入框 `@` 弹层可选的技能（已启用 Hub 技能 + 已安装 app skills）。 */
+  async listSkillMentions(): Promise<Array<{ name: string; description: string }>> {
+    return this.activeNow().listSkillMentions();
   }
 
   /** Resources the visible session's MCP client already discovered (Settings

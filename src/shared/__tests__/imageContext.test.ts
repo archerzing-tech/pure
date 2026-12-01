@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import { FOLDED_IMAGE_NOTE, setHistoricalImagePolicy, trimHistoricalImages } from '../imageContext';
+import {
+  FOLDED_IMAGE_NOTE,
+  FOLDED_TOOL_IMAGE_NOTE,
+  setHistoricalImagePolicy,
+  trimHistoricalImages,
+} from '../imageContext';
 import type { Message } from '../types';
 
 const full = (name: string, bytes: number) => ({
@@ -52,11 +57,57 @@ describe('historical image trimming (P1-2)', () => {
     expect(out[0].content).toContain('这几张图里有什么');
   });
 
-  it('never touches tool screenshots — only user uploads fold', () => {
-    const toolImage: Message = { role: 'tool', content: 'screenshot', toolCallId: 'c1', images: [full('shot', 8)] };
-    const messages: Message[] = [userWithImage('one'), toolImage, userWithImage('two'), userWithImage('three')];
-    const out = trimHistoricalImages(messages, { enabled: true, keepRecentUserImages: 2 });
-    expect(out[1]).toBe(toolImage);
+  it('keeps the newest tool screenshots and folds older ones into a text note with the path', () => {
+    // read_file 读图走 ToolResult.images，没有 thumbDataUrl——折叠后只剩文字说明。
+    const shot = (name: string): Message => ({
+      role: 'tool',
+      content: `[image: /tmp/${name}.png — image/png, 200KB — returned as a visible image attachment]`,
+      toolCallId: `call_${name}`,
+      toolName: 'read_file',
+      images: [{ dataUrl: `data:image/png;base64,${name}`, mimeType: 'image/png', path: `/tmp/${name}.png` }],
+    });
+    const messages: Message[] = [shot('slide-01'), shot('slide-02'), shot('slide-03'), shot('slide-04')];
+
+    const out = trimHistoricalImages(messages, { enabled: true, keepRecentToolImages: 3 });
+
+    expect(out[0].images).toBeUndefined();
+    expect(out[0].content).toContain(FOLDED_TOOL_IMAGE_NOTE);
+    expect(out[0].content).toContain('/tmp/slide-01.png');
+    expect(out[1].images?.[0].dataUrl).toContain('slide-02');
+    expect(out[3].images?.[0].dataUrl).toContain('slide-04');
+  });
+
+  it('keeps every tool screenshot when the tool policy is negative or nothing is old enough', () => {
+    const shot = (name: string): Message => ({
+      role: 'tool',
+      content: name,
+      toolCallId: name,
+      images: [{ dataUrl: `data:image/png;base64,${name}`, mimeType: 'image/png' }],
+    });
+    const recent = [shot('a'), shot('b')];
+    expect(trimHistoricalImages(recent, { keepRecentToolImages: 3 })).toBe(recent);
+    const messages = [shot('a'), shot('b'), shot('c'), shot('d')];
+    expect(trimHistoricalImages(messages, { keepRecentToolImages: -1 })).toBe(messages);
+  });
+
+  it('folds tool screenshots to a thumbnail when one exists (visual evidence survives)', () => {
+    const messages: Message[] = [1, 2, 3].map((n) => ({
+      role: 'tool' as const,
+      content: `shot ${n}`,
+      toolCallId: `c${n}`,
+      images: [full(`t${n}`, 8)],
+    }));
+    const out = trimHistoricalImages(messages, { keepRecentToolImages: 1 });
+    expect(out[0].images?.[0].dataUrl).toContain('thumb-t1');
+    expect(out[1].images?.[0].dataUrl).toContain('thumb-t2');
+    expect(out[2].images?.[0].dataUrl).toContain('data:image/png;base64,t3');
+  });
+
+  it('leaves assistant/system messages alone', () => {
+    const assistant: Message = { role: 'assistant', content: 'x', images: [full('meta', 4)] };
+    const messages: Message[] = [assistant, ...Array.from({ length: 4 }, (_, i) => userWithImage(`u${i}`))];
+    const out = trimHistoricalImages(messages, { keepRecentUserImages: 1, keepRecentToolImages: 1 });
+    expect(out[0]).toBe(assistant);
   });
 
   it('can be switched off (old behaviour: every historical image keeps its bytes)', () => {

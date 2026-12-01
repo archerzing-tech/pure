@@ -436,8 +436,8 @@ const sidebarSettingsBtn = document.getElementById('sidebar-settings-btn') as HT
 // inserts `/mcp-prompt <server__name>` for the user to fill in. The prompt
 // source is read-only — it reports prompts of an already-connected client and
 // never connects (typing must not spawn third-party subprocesses).
-const mcpPromptCandidates = async (): Promise<AutocompleteCandidate[]> => {
-  const prompts = await chat.listMcpPrompts();
+const mcpPromptCandidates = async (waitMs = 600): Promise<AutocompleteCandidate[]> => {
+  const prompts = await chat.listMcpPrompts(waitMs);
   return prompts.map((prompt) => ({
     label: describeMcpPrompt(prompt),
     insert: `${MCP_PROMPT_COMMAND} ${prompt.key} `,
@@ -449,15 +449,41 @@ const mcpPromptCandidates = async (): Promise<AutocompleteCandidate[]> => {
 const slashCandidates = (): AutocompleteCandidate[] =>
   SLASH_COMMANDS.map((name) => ({
     label: `${name} — ${t(SLASH_COMMAND_I18N[name].desc)}`,
-    insert: name === '/model' ? '/model ' : name,
+    // 选中只把命令填进输入框（opencode 的 insertSlash 同款），执行留给下一次
+    // Enter：用户能先看清/补充参数，也不会因为菜单里按了一下 Enter 就直接
+    // 清空会话或弹提示。尾随空格让过滤菜单关闭。
+    insert: `${name} `,
     kind: 'slash' as const,
   }));
-const composerExtraCandidates = async (): Promise<AutocompleteCandidate[]> => [
+// `/` 是命令菜单（内置命令 + MCP 提示模板），`@` 是技能菜单，两者与普通
+// 前缀补全分开：打 `/` 不该冒出会话标题，打 `@` 也不该冒出历史命令。
+// 刚打 `/` 要立刻出内置命令：MCP 提示模板只取已经发现的（waitMs=0），
+// 不为一个可能不存在的服务拖住整个菜单。
+const commandCandidates = async (): Promise<AutocompleteCandidate[]> => [
   ...slashCandidates(),
-  ...(await mcpPromptCandidates()),
+  ...(await mcpPromptCandidates(0)),
 ];
-new InlineAutocomplete(promptEl, { extraCandidates: composerExtraCandidates });
-if (landingPrompt) new InlineAutocomplete(landingPrompt, { extraCandidates: composerExtraCandidates });
+// `@` 是技能选择入口：只列已启用的 Hub skill 和已安装的 app skill，选中后
+// 插入 `@name `，后面接着写任务内容。引擎侧靠技能索引把这行点名读成显式选择
+// （见 PromptAssembler.buildSkills）。match 只给名字：描述里的词不参与匹配，
+// 否则一个技能会因为描述提到 "文件" 而出现在 @file 的意图里。
+const skillCandidates = async (): Promise<AutocompleteCandidate[]> =>
+  (await chat.listSkillMentions()).map((skill) => {
+    const desc = skill.description.trim();
+    return {
+      label: desc ? `${skill.name} — ${desc.length > 80 ? `${desc.slice(0, 80)}…` : desc}` : skill.name,
+      insert: `@${skill.name} `,
+      kind: 'skill' as const,
+      match: skill.name,
+    };
+  });
+const composerSources = {
+  extraCandidates: mcpPromptCandidates,
+  commandCandidates,
+  skillCandidates,
+};
+new InlineAutocomplete(promptEl, composerSources);
+if (landingPrompt) new InlineAutocomplete(landingPrompt, composerSources);
 
 // ── 11.3 ambiguity hint (read-only: show, never rewrite) ────────────────────
 // When a typed path fits ≥2 files equally well, correction declines (no unique
@@ -1840,6 +1866,10 @@ landingPrompt.addEventListener('input', () => {
 landingPrompt.addEventListener('keydown', (e) => {
   // 输入法组字（拼音→汉字）时，Enter 是确认候选字，绝不能当成发送。
   if (e.isComposing || e.keyCode === 229) return;
+  // 同一元素上先注册的监听器（补全弹层）已经处理了这次按键：preventDefault
+  // 只阻止浏览器默认行为，不会阻止后面的监听器。不在这里让路，`@skill` /
+  // `/help` 菜单里按 Enter 选中后会紧接着发出一条空消息或半截草稿。
+  if (e.defaultPrevented) return;
   // 输入历史：首屏输入框与主输入框共用一份历史（弹层开着时让路）。
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && landingHistory?.handleArrowKeyDown(e)) return;
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -1972,6 +2002,9 @@ document.addEventListener('contextmenu', (e) => {
 promptEl.addEventListener('keydown', (e) => {
   // 输入法组字（拼音→汉字）时，Enter 是确认候选字，绝不能当成发送。
   if (e.isComposing || e.keyCode === 229) return;
+  // 补全弹层先处理过这次按键（选中技能/命令）——同元素多监听器不共享阻止，
+  // 不在这里让路就会"选中即发送"（@skill 为用户报的 bug）。
+  if (e.defaultPrevented) return;
   // 输入历史：↑/↓ 在 shell 口径下翻回之前发过的指令（弹层开着时让路）。
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && promptHistory.handleArrowKeyDown(e)) return;
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -2096,8 +2129,12 @@ function runModelCommand(arg: string): void {
   const cfg = loadConfig() ?? defaults();
   const entries = modelOptionsForConfig(cfg);
   if (!arg) {
-    // Bare /model opens the same picker as the toolbar dropdown.
-    const select = modelSelects.get('composer-model-select');
+    // Bare /model opens the same picker as the toolbar dropdown — of the
+    // SURFACE IN FRONT. The chat composer's select stays in the DOM (hidden)
+    // on the landing view, and its 0×0 rect made the popup anchor at the
+    // window's top-left corner. Pick the landing select there instead.
+    const select = modelSelects.get(hasStartedChat ? 'composer-model-select' : 'landing-model-select')
+      ?? modelSelects.get('composer-model-select');
     if (select && entries.length > 0) {
       select.showPicker();
       return;

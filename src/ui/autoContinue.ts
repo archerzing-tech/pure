@@ -35,6 +35,19 @@ export interface AutoContinueSignals {
   currentTodo: number;
   /** Plan reached a terminal state (completed or delivery gate blocked). */
   planTerminal: boolean;
+  /** 回合是被宿主侧容量上限掐断的（预算 / 步数 / 时间预算），不是用户按的
+   *  暂停，也不是模型在提问。没有计划卡的技能回合（`@skill` 直跑）只有这个
+   *  信号能进续跑链——它们从未有过 plan card，旧闸门让它们永远停在「已暂停/
+   *  已停止」等用户打「继续」。 */
+  capacityStop?: boolean;
+}
+
+/** 这些中断 reason 是宿主自己的容量上限，不是模型判定，也不是用户操作：
+ *  续一轮就还有机会做完，让用户手打「继续」只是白等一次上下文重发。 */
+export function isCapacityStopReason(reason: string | undefined, reasonCode?: string): boolean {
+  if (reasonCode === 'time_budget_exhausted') return true;
+  if (!reason) return false;
+  return reason === 'max_turns' || reason.startsWith('Budget exceeded');
 }
 
 /**
@@ -53,10 +66,13 @@ export class AutoContinueScheduler {
    *  round still continues (the model may be mid-report); two in a row ends
    *  the chain with denyReason 'stall'. */
   private stallRounds = 0;
-  /** Why the chain last refused to continue ('budget' = round cap, 'stall' =
-   *  repeated no-progress rounds) — surfaced to the user instead of the badge
+    /** Why the chain last refused to continue ('budget' = round cap, 'stall' =
+   *   repeated no-progress rounds) — surfaced to the user instead of the badge
    *  silently vanishing. */
   private deny: 'budget' | 'stall' | null = null;
+  /** 当前链是不是「没有计划卡」的容量续跑（技能回合）。fire 侧据此放行，
+   *  plan card 的徽章在无卡时本来就没有宿主。 */
+  private chainPlanless = false;
 
   /** True when a continuation is currently scheduled (pending gap). */
   get pending(): boolean {
@@ -74,6 +90,11 @@ export class AutoContinueScheduler {
     return this.deny;
   }
 
+  /** True when the live chain was started for a plan-less capacity stop. */
+  get planless(): boolean {
+    return this.chainPlanless;
+  }
+
   /** Clear any pending continuation and reset the round budget + stall cursor. */
   cancel(): void {
     this.token++;
@@ -86,6 +107,7 @@ export class AutoContinueScheduler {
     this.lastTodo = -1;
     this.stallRounds = 0;
     this.deny = null;
+    this.chainPlanless = false;
   }
 
   /**
@@ -106,8 +128,10 @@ export class AutoContinueScheduler {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    // Gate 1: only clean plan turns with real work chain.
-    if (!signals.planActive || !signals.cleanEnd || signals.asksForInput || signals.planTerminal) return false;
+    // Gate 1: only clean turns with real work chain. 计划回合照旧要求在计划
+    // 未终结；没有计划卡的技能回合只在容量上限掐断时续（用户按的暂停不续）。
+    const eligible = signals.planActive ? !signals.planTerminal : signals.capacityStop === true;
+    if (!eligible || !signals.cleanEnd || signals.asksForInput) return false;
     // Stall handling (relaxed): a round with no successful tool and no plan
     // movement may be a premature stop (text-only report) — the "继续" nudge
     // frequently recovers it. ONE stall round still continues; TWO in a row
@@ -130,6 +154,7 @@ export class AutoContinueScheduler {
       return false;
     }
     this.deny = null;
+    this.chainPlanless = !signals.planActive && signals.capacityStop === true;
     this.lastPlan = signals.currentPlan;
     this.lastTodo = signals.currentTodo;
     const myToken = this.token;
