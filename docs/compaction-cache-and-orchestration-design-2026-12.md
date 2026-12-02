@@ -259,7 +259,9 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 
 ### B3.2 `steer_branch` 工具（P1，已落 2026-12-02）
 
-落地形状：工具只在「有在飞支 **且** 宿主配了转向通路」时进模型清单；执行器 `executeSteerBranchTool` 与 stop_branch 同构（按名短路，不建账）。宿主缝是编排器配置的两个回调：`enqueueSteer`（投递）与 `hasPendingUserSteer`（用户优先）。GUI 接 `steerBus`（`displayText` 非空 = 用户条目），CLI 同源；`ToolRegistry` 按名转发。观测用 `appendTrace({type:'branch_steered'})` + 子引擎既有的 `SteerInjected`→`lifecycle:'steered'` 回执；**`sessionLedger` 未接**（它是 GUI 宿主侧的问答账，编排器不持有）。
+落地形状：工具只在「有在飞支 **且** 宿主配了转向通路」时进模型清单；执行器 `executeSteerBranchTool` 与 stop_branch 同构（按名短路，不建账）。宿主缝是编排器配置的两个回调：`enqueueSteer`（投递，带 `source`）与 `hasPendingUserSteer`（用户优先）。GUI 接 `steerBus`（`source !== 'model'` + `displayText` 非空 = 用户条目），CLI 同源；`ToolRegistry` 按名转发。观测用 `appendTrace({type:'branch_steered'})` + 子引擎既有的 `SteerInjected`→`lifecycle:'steered'` 回执；**`sessionLedger` 未接**（它是 GUI 宿主侧的问答账，编排器不持有）。
+
+**递送确认（补，2026-12-02）**：入队成功 ≠ 已被读到。编排器在 `enqueueSteer` 成功后记 `pendingModelSteers`，子引擎发 `SteerInjected` 时清零（一次 drain 会取走该支所有可投条目）；结算时仍有余额，就在结算体的 `output`/`reason` 追加 `[steer not delivered]`，说明改向没被读到、要按新方向继续需重新委派并把方向写进任务书。工具本身的回执只承诺「已排入转向队列」，不再说「已送达」。队列条目带 `source: 'user' | 'model'`，用户优先不再靠 `displayText` 反推。
 
 **schema**（与 `STOP_BRANCH_TOOL_DEF` 并列）：
 ```ts
@@ -322,7 +324,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 | 期 | 内容 | 验收判据 |
 |---|---|---|
 | B-P0（已落 2026-12-02） | B3.1 账本 + B3.5 教学常驻 | `live_branches` 事实与 `branchView()` 一致；无支时零注入；常驻体积红线过；插话/委派相关 prompt 测试零回归 |
-| B-P1（已落 2026-12-02） | B3.2 `steer_branch` + B3.4 `budget` | 定向投递只到被点名支；用户插话优先级；不命中自纠；无 tool 配对破坏；钳制回告。落地测试：`__tests__/branchControl.test.ts`（15 例），未改写既有 steer/预算用例 |
+| B-P1（已落 2026-12-02） | B3.2 `steer_branch` + B3.4 `budget` | 定向投递只到被点名支；用户插话优先级；不命中自纠；无 tool 配对破坏；钳制回告。落地测试：`__tests__/branchControl.test.ts`（16 例，含递送确认），未改写既有 steer/预算用例 |
 | B-P2（未开工） | B3.3 `depends_on` + B3.6 失败现状 | DAG 起飞顺序、成环拒绝、依赖失败给事实不自动重派、queued 超时起算、终局闸纳入 queued；`SubagentOrchestrator.detach.test.ts` 三退回同步用例零回归 |
 | B-P3（未开工，不推荐立即做） | relay 运行中追加阶段 / 支级 worktree | 需先建立支级隔离与合并契约（`worktreeBinding` + `FileWriteOwnership` 现状不够），另立文档 |
 

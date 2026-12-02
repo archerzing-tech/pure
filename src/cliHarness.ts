@@ -791,9 +791,11 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
       detachDelegations: process.env.PURE_DETACHED_DELEGATION !== '0',
       // B3.2：模型 steer_branch 与用户插话共用同一条队列；用户条目（有原话）
       // 优先，模型不得覆盖。CLI 没有插话输入路时这两条只会是空转。
-      enqueueSteer: (target, message) => steerBus.enqueue({ message, target, displayText: '' }),
+      enqueueSteer: (target, message, source) => steerBus.enqueue({ message, target, displayText: '', source }),
       hasPendingUserSteer: (callId, branchName) => steerBus.entries().some((entry) =>
-        Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
+        entry.source !== 'model' && Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
+      hasPendingModelSteer: (callId, branchName) => steerBus.entries().some((entry) =>
+        entry.source === 'model' && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
     });
     subagentOrchestrator = orchestrator;
     for (const def of [...BUILT_IN_SUBAGENTS, ...CODING_AGENT_ROLES, ...externalRoles.defs]) {

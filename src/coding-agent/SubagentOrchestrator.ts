@@ -350,10 +350,15 @@ export interface SubagentOrchestratorConfig {
   /** B3.2 模型改向：把一条定向 steer 投进宿主的转向队列（与用户插话同一条
    *  总线、同一套定向语义）。缺席 = steer_branch 不进模型清单——投递通路
    *  不存在时亮这个工具，等于给模型一个只会失败的把手。 */
-  enqueueSteer?: (target: import('../shared/steerTargeting').SteerTarget, message: Message) => void;
+  enqueueSteer?: (target: import('../shared/steerTargeting').SteerTarget, message: Message, source?: 'user' | 'model') => void;
   /** B3.2 用户插话优先：该支是否已有待消费的用户 steer。模型自己的改向
    *  不算（否则自锁）；宿主闭包自己筛，编排器只问一句。 */
   hasPendingUserSteer?: (callId: string, branchName: string) => boolean;
+  /** B3.2 递送确认（补，2026-12-02）：该支是否还有**模型**发出的定向 steer
+   *  没被 THINK 边界取走（用户条目不算）。入队成功不等于读到——分支若在
+   *  下一个推理边界前收工，队列里的指令永远不会被 drain。宿主不提供时编排
+   *  器用自己收到的 SteerInjected 事件判断，两者只需一个就够。 */
+  hasPendingModelSteer?: (callId: string, branchName: string) => boolean;
   /** 阶段 13.3 — role name → 进化 overlay 文本（~/.pure/personas/<role>.overlay.md）。
    * 命中的角色在 spawn 时把 overlay 追加在 base persona 之后（只增补，不重写）；
    * 无命中的角色 prompt 逐字节不变。宿主装载（启动扫描），运行中不热删。 */
@@ -421,6 +426,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
   private readonly detachedAliases = new Map<string, string[]>();
   /** 已结算、还没被引擎取走的后台结果（配平点取即清）。 */
   private detachedSettled: DetachedBranchSettlement[] = [];
+  /** B3.2 递送确认：模型 steer_branch 已入队、尚未被该支 THINK 边界取走
+   *  的条数（callId → count）。子代理引擎 drain 后发 SteerInjected，说明
+   *  那一次 drain 把它能投的定向条目全取走了，计数即清。结算时若仍 >0，
+   *  说明这支在读到改向之前就收工了——结算体必须如实说，不能报成功。 */
+  private readonly pendingModelSteers = new Map<string, number>();
   /** 终局闸的等待者：任一支结算即唤醒。 */
   private readonly detachedWaiters = new Set<() => void>();
 
@@ -693,7 +703,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       this.detachedAliases.set(liveCallId, aliases);
       return this.acceptedReceipt(toolCall, def, { liveCallId });
     }
-    if (!this.shouldDetach(args)) return this.runDelegation(toolCall, parentSignal);
+    if (!this.shouldDetach(args)) {
+      return this.noteUndeliveredSteer(toolCall, def, await this.runDelegation(toolCall, parentSignal));
+    }
     return this.startDetached(toolCall, def, sessionId, parentSignal, budgetPlan.notes);
   }
 
@@ -723,7 +735,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     this.queuedAgentIds.set(toolCall.id, agentId);
     this.detachedInFlight.set(toolCall.id, { toolName: def.name, sessionId });
     if (sessionId) this.detachedBySession.set(sessionId, toolCall.id);
-    const settle = (result: ToolResult): void => {
+    const settle = (rawResult: ToolResult): void => {
+      const result = this.noteUndeliveredSteer(toolCall, def, rawResult);
       this.detachedInFlight.delete(toolCall.id);
       if (sessionId && this.detachedBySession.get(sessionId) === toolCall.id) {
         this.detachedBySession.delete(sessionId);
@@ -1223,6 +1236,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         } else if (event.type === 'SteerInjected') {
           // 插话已并入子代理的下一轮 THINK —— 给活动卡一条可见回执（lifecycle
           // 'steered' → 卡片 trace 行 📨），别让用户猜"话到底递到没有"。
+          // 一次 drain 会把该支所有可投条目一起取走（含模型 steer_branch），
+          // 所以这枚事件就是「模型的改向已被读到」的确认，清掉待确认账。
+          this.pendingModelSteers.delete(toolCall.id);
           kickWatchdog();
           emit(progress?.onState, { state: 'STEER', lifecycle: 'steered' });
         } else if (event.type === 'ToolStarted') {
@@ -1647,17 +1663,43 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       content: `COURSE CHANGE (from the orchestrator, not the user): ${instruction}${reason ? `\nWhy: ${reason}` : ''}\nAdjust what you are doing from here; keep completed work, do not restart from scratch.`,
     };
     try {
-      this.config.enqueueSteer({ branchCallId: callId, branchName: branch.agentName }, message);
+      this.config.enqueueSteer({ branchCallId: callId, branchName: branch.agentName }, message, 'model');
     } catch (err) {
       return fail(`改向指令投递失败：${err instanceof Error ? err.message : String(err)}`);
     }
+    // 入队 ≠ 读到（2026-12-02）：分支可能在下一个 THINK 边界前就结算，定向
+    // 条目永远不会被 drain。这里只承诺「排进队列」，真正确认交给子代理的
+    // SteerInjected；结算时仍未确认的，noteUndeliveredSteer 会如实回告。
+    this.pendingModelSteers.set(callId, (this.pendingModelSteers.get(callId) ?? 0) + 1);
     try { appendTrace({ type: 'branch_steered', subagentId: callId, reason, snippet: instruction.slice(0, 60) }); } catch {}
     return {
       ...base,
       success: true,
-      result: `已把改向指令送达「${branch.agentName}」（call_id=${callId}）：它会在下一轮推理前看到，分支不重启、已完成的活保留。`,
+      result: `已把改向指令排入「${branch.agentName}」的转向队列（call_id=${callId}）：它会在下一次推理边界读到，分支不重启、已完成的活保留。若它在这之前收工，结算回执会注明这条没被读到。`,
       duration: Date.now() - startTime,
     };
+  }
+
+  /** B3.2 递送确认（补，2026-12-02）：结算时把「入队了但没被读到」的改向
+   *  如实写进结果。事实来源优先问宿主队列（hasPendingModelSteer），宿主
+   *  没给就看自己收到的 SteerInjected 确认账——两者任一能回答即可。 */
+  private noteUndeliveredSteer(toolCall: ToolCall, def: SubagentDefinition, toolResult: ToolResult): ToolResult {
+    const pending = this.config.hasPendingModelSteer?.(toolCall.id, def.name)
+      ? true
+      : (this.pendingModelSteers.get(toolCall.id) ?? 0) > 0;
+    const count = this.pendingModelSteers.get(toolCall.id) ?? 0;
+    this.pendingModelSteers.delete(toolCall.id);
+    if (!pending) return toolResult;
+    const note = `\n\n[steer not delivered] 你发给这一支的改向指令没有被读到（分支在下一次推理边界前就收工了）${count > 0 ? `，共 ${count} 条` : ''}。已完成的工作不受影响；要按新方向继续，请重新委派同一任务，并把改向写进任务书。`;
+    const inner = toolResult.result;
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      const obj = inner as Record<string, unknown>;
+      if (typeof obj.output === 'string') return { ...toolResult, result: { ...obj, output: obj.output + note } };
+      if (typeof obj.reason === 'string') return { ...toolResult, result: { ...obj, reason: obj.reason + note } };
+      return { ...toolResult, result: { ...obj, steerNote: note.trim() } };
+    }
+    if (typeof inner === 'string') return { ...toolResult, result: inner + note };
+    return { ...toolResult, error: `${toolResult.error ?? ''}${note}` };
   }
 }
 

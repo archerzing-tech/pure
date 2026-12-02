@@ -18,6 +18,10 @@ export interface SteerQueueEntry {
   /** 用户原话（渲染一致性：残留重入用原话，不是引擎框架文）。 */
   displayText: string;
   images?: MessageImage[];
+  /** 来源（2026-12-02）：用户插话与模型 steer_branch 走同一条队列，但「用户
+   *  优先」与残留处置不能只靠 displayText 猜——模型条目同样是 internal 且
+   *  无原话，二者以前分不开。缺省 user 保持旧宿主行为。 */
+  source?: 'user' | 'model';
 }
 
 export class SteerBus {

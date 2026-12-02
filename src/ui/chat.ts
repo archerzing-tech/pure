@@ -6301,9 +6301,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 这里只剩 GUI 特有的折入铺排，经父边界回调缝交给 bus（bus 不猜
         // 在飞状态，回调里自己判）。
         // B3.2：模型 steer_branch 走同一条队列（定向 target），用户插话优先。
-        enqueueSteer: (target, message) => this.steerBus.enqueue({ message, target, displayText: '' }),
+        enqueueSteer: (target, message, source) => this.steerBus.enqueue({ message, target, displayText: '', source }),
         hasPendingUserSteer: (callId, branchName) => this.steerBus.entries().some((entry) =>
-          Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
+          entry.source !== 'model' && Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
+        hasPendingModelSteer: (callId, branchName) => this.steerBus.entries().some((entry) =>
+          entry.source === 'model' && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
         takeSteerMessages: async (recipient) => {
           // 分支拉取不铺排折入（bus 的身份检查本来会跳过回调）；早派 hold
           // 也只该等在父边界——分支的 THINK 不为别人的追加买单（刀 2.2）。

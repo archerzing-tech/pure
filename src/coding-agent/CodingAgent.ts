@@ -113,6 +113,8 @@ export interface CodingAgentConfig {
   enqueueSteer?: SubagentOrchestratorConfig['enqueueSteer'];
   /** B3.2 用户插话优先：该支是否已有待消费的用户 steer。 */
   hasPendingUserSteer?: SubagentOrchestratorConfig['hasPendingUserSteer'];
+  /** B3.2 递送确认：该支是否还有模型发出的定向 steer 没被取走。 */
+  hasPendingModelSteer?: SubagentOrchestratorConfig['hasPendingModelSteer'];
   /** 代执行回合（2026-09-22 插话重设计）：宿主在 THINK 边界给出的本轮
    *  toolCalls——引擎跳过模型调用，走原生 ACT 管线。只接父引擎；子代理
    *  引擎不传（折入的交付只属于父任务汇合轮，闸门在宿主闭包里）。 */
@@ -270,6 +272,7 @@ export class CodingAgent {
       // B3.2：改向与用户插话共用同一条总线；用户插话永远优先。
       enqueueSteer: config.enqueueSteer,
       hasPendingUserSteer: config.hasPendingUserSteer,
+      hasPendingModelSteer: config.hasPendingModelSteer,
       // 13.3：宿主装载好的角色 overlay 透传给编排器（spawn 时合并进 system prompt）。
       personaOverlays: config.personaOverlays,
       // P0-3 两柱焊点：父会话同一份记忆库 + 项目域 + 进化总开关透传给编排器

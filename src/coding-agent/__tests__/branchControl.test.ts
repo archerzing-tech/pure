@@ -266,4 +266,20 @@ describe('steer_branch（模型改向）', () => {
       expect(String(res.error)).toContain('no steering channel');
     });
   });
+
+  it('入队成功但分支先收工：结算体如实说明改向没被读到', async () => {
+    const orch = makeOrch({ enqueueSteer: () => {} });
+    const running = orch.execute(toolCall('call_unread', 'test_researcher', { prompt: 'long task' }));
+    await sleep(20);
+    const steer = await orch.execute(toolCall('call_unread_steer', STEER_BRANCH_TOOL_NAME, {
+      call_id: 'call_unread',
+      instruction: 'go left',
+    }));
+    // 入队这一刻只能承诺「排进队列」，不能先说「已送达」。
+    expect(steer.success).toBe(true);
+    expect(String(steer.result)).toContain('排入');
+    orch.abortBranch('call_unread');
+    const settled = await running;
+    expect(String((settled.result as { reason?: string }).reason)).toContain('steer not delivered');
+  });
 });
