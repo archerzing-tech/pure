@@ -40,6 +40,7 @@ import {
   observeRequestUsage as observeCacheWindowUsage,
   planCompaction,
   recordCacheWindowDisclosure,
+  takeCacheWindowDisclosure,
   type CacheSampleMeta,
   type CacheWindowState,
   type CompactionSchedule,
@@ -88,6 +89,10 @@ export interface ContextEngineConfig {
   microcompaction?: ContextMicrocompactionConfig | false;
   /** L3 post-compaction rehydration. `false` disables the layer entirely. */
   rehydration?: ContextRehydrationConfig | false;
+  /** 跨回合缓存窗口披露的会话键（2026-12-02）。多窗口/多会话共进程时，
+   *  没有它会串话：A 会话的 defer 事实被 B 会话的 envFacts 取走。缺省空串
+   *  保持单会话宿主（测试、一次性 CLI）的旧行为。 */
+  cacheWindowKey?: string;
 }
 
 export interface ContextCompactionOptions {
@@ -752,6 +757,7 @@ export class ContextEngine {
       llm: config.llm,
       microcompaction: config.microcompaction,
       rehydration: config.rehydration,
+      cacheWindowKey: config.cacheWindowKey,
     };
   }
 
@@ -828,8 +834,18 @@ export class ContextEngine {
     );
     // 跨回合递话（A-P2 补）：defer 的事实带进下一回合的 envFacts；一旦决定
     // 压缩（或未到软线）就把旧披露清掉——它描述的前缀已经作废。
-    recordCacheWindowDisclosure(schedule.action === 'defer' ? schedule.disclosure : null);
+    recordCacheWindowDisclosure(
+      schedule.action === 'defer' ? schedule.disclosure : null,
+      this.config.cacheWindowKey,
+    );
     return schedule;
+  }
+
+  /** 引擎在回合内已经递过这条事实后调用（2026-12-02）：清掉本会话的跨回合
+   *  信箱，避免下一回合 envFacts 再念一遍同一句。键由本引擎持有，调用方
+   *  不需要知道会话 id。 */
+  clearCacheWindowDisclosure(): void {
+    takeCacheWindowDisclosure(this.config.cacheWindowKey);
   }
 
   /** 记一次请求的 usage（A-P2）。调用方保证已按请求聚合；命中序列只服务

@@ -107,16 +107,22 @@ export interface CompactionSchedule {
 }
 
 /** 最近一次 defer 的披露行；nil 表示没有可跨回合递话的事实（已压 / 未到
- *  软线 / 没数据）。宿主在 envFacts 装配处读走，读即清——同一行不重复念。 */
-let pendingDisclosure: string | null = null;
+ *  软线 / 没数据）。宿主在 envFacts 装配处读走，读即清——同一行不重复念。
+ *
+ *  按会话键隔离（2026-12-02）：模块级单槽在多窗口/多会话共进程时会串话，
+ *  一个会话的 defer 事实可能被另一个会话的 envFacts 取走。键由宿主给
+ *  （ContextEngine 的 `cacheWindowKey`），缺省空串保持单会话旧行为。 */
+const pendingDisclosures = new Map<string, string>();
 
-export function recordCacheWindowDisclosure(disclosure: string | null | undefined): void {
-  pendingDisclosure = disclosure && disclosure.trim() ? disclosure : null;
+export function recordCacheWindowDisclosure(disclosure: string | null | undefined, key = ''): void {
+  const trimmed = disclosure && disclosure.trim() ? disclosure : null;
+  if (trimmed) pendingDisclosures.set(key, trimmed);
+  else pendingDisclosures.delete(key);
 }
 
-export function takeCacheWindowDisclosure(): string | undefined {
-  const value = pendingDisclosure;
-  pendingDisclosure = null;
+export function takeCacheWindowDisclosure(key = ''): string | undefined {
+  const value = pendingDisclosures.get(key);
+  pendingDisclosures.delete(key);
   return value ?? undefined;
 }
 

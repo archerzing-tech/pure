@@ -387,6 +387,10 @@ export interface ReactiveContextCompactor {
     messages: Message[],
     opts?: { force?: boolean; staleWrite?: boolean },
   ): CompactionSchedule;
+  /** 引擎已在回合内递过缓存窗口事实，清掉本会话的跨回合信箱（A-P2 补，
+   *  2026-12-02）。键由 compactor 自己持有——引擎不需要知道会话 id。
+   *  可选：旧 stub 没有它就保持单槽旧行为。 */
+  clearCacheWindowDisclosure?(): void;
   /** Provider-taught budget correction (2026-10-29 会话楔死修复): when a
    *  rejection body names the REAL input limit ("maximum context length is X"),
    *  the engine pushes it into the compactor so every later trim — preflight

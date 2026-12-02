@@ -705,6 +705,7 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     llm: adapter,
     promptBudget: promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
     toolsProvider: () => tools?.getTools() ?? toolsDefs,
+    cacheWindowKey: sessionId,
     // E1.2 — preload the cross-session failure history from error_pattern
     // memories so already-seen traps escalate the failure ladder immediately.
     failureHistory: failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true })),

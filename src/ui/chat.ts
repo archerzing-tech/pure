@@ -3376,6 +3376,7 @@ export class ChatController {
       maxMessages: 20,
       maxTokens: resolvePromptBudget(promptBudgetForProvider(config?.customProviders, config?.provider, config?.model, config?.providerOverrides, config?.capabilityProbes)).availableInputTokens,
       rehydration: this.contextRehydration(),
+      cacheWindowKey: this.sessionId,
     });
     this.contextEngine = contextEngine;
     const result = await contextEngine.compact(messages, { force: true });
@@ -7684,7 +7685,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ...this.worldState.renderTurn({
           // P2 下沉：惯例 + 运行时 + 网络 + shell 走 user turn（envFacts），
           // `conventions` is in scope from the pre-analysis build above.
-          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure()),
+          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId)),
           buildProtocol: userBuildProtocol,
           plan: userPlan,
           contract: taskContract ? formatTaskContract(taskContract) : undefined,
@@ -10198,6 +10199,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           maxTokens,
           llm: createLLMAdapter(cfg),
           rehydration: this.contextRehydration(),
+          cacheWindowKey: this.sessionId,
         }),
         placeholderSystem,
         transcriptMessages,

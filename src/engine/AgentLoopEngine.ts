@@ -5,7 +5,7 @@
 
 import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
 import { mergeTokenUsage } from '../shared/usage';
-import { takeCacheWindowDisclosure, type CompactionSchedule } from '../shared/cacheWindow';
+import type { CompactionSchedule } from '../shared/cacheWindow';
 import { interruptedReasonFor } from '../shared/pauseSignal';
 import { classifyFailure, isPayloadIndependentHttp4xx, isProviderHttp4xx, parseProviderContextLimit } from '../shared/netGuard';
 import { stripAllPatterns } from '../shared/schemaSanitize';
@@ -715,8 +715,9 @@ export class AgentLoopEngine {
           }
           if (deferCompaction) {
             // 引擎已经把这条事实递进本轮上下文（push 或历史里已有），清掉
-            // 跨回合信箱，免得下一回合 envFacts 再念一遍同一句。
-            takeCacheWindowDisclosure();
+            // 本会话的跨回合信箱，免得下一回合 envFacts 再念一遍同一句。
+            // 键由 compactor 持有，引擎不碰会话 id。
+            compactor?.clearCacheWindowDisclosure?.();
           }
           if (!proactiveCompactionDisabled && !deferCompaction && compactor?.needsCompaction && compactBeforeSend && compactor.needsCompaction(messages)) {
             // attempt 0 distinguishes this from the reactive retries (1..N).

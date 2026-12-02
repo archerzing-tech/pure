@@ -162,6 +162,15 @@ describe('跨回合披露通道（读即清）', () => {
     recordCacheWindowDisclosure('   ');
     expect(takeCacheWindowDisclosure()).toBeUndefined();
   });
+
+  it('按会话键隔离：一个会话的 defer 事实不会被另一个会话取走', () => {
+    recordCacheWindowDisclosure('session A fact', 'session-a');
+    recordCacheWindowDisclosure('session B fact', 'session-b');
+    expect(takeCacheWindowDisclosure('session-a')).toBe('session A fact');
+    expect(takeCacheWindowDisclosure('session-a')).toBeUndefined();
+    expect(takeCacheWindowDisclosure('session-b')).toBe('session B fact');
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
+  });
 });
 
 describe('源码锁', () => {

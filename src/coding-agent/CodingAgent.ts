@@ -234,6 +234,7 @@ export class CodingAgent {
       toolsProvider: () => this.toolRegistry.getTools(),
       failureHistory: config.failureHistory,
       rehydration: config.rehydration,
+      cacheWindowKey: config.sessionId,
     });
     this.verifier = config.verifier ?? plumbing.verifier;
     this.hooks = config.hooks ?? plumbing.hooks;

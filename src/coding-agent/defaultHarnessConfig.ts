@@ -37,6 +37,9 @@ export interface DefaultHarnessConfigOptions {
    *  defaulted here — this factory is shared by hosts with and without a
    *  filesystem, so an fs import would break the WebView bundle. */
   rehydration?: ContextRehydrationConfig | false;
+  /** 跨回合缓存窗口披露的会话键（2026-12-02）：多窗口/多会话共进程时隔离
+   *  信箱；缺省空串保持单会话旧行为。 */
+  cacheWindowKey?: string;
 }
 
 export function createDefaultHarnessConfig(options: DefaultHarnessConfigOptions): DefaultHarnessPlumbing {
@@ -47,6 +50,7 @@ export function createDefaultHarnessConfig(options: DefaultHarnessConfigOptions)
       toolsProvider: options.toolsProvider,
       llm: options.llm,
       rehydration: options.rehydration,
+      cacheWindowKey: options.cacheWindowKey,
     }),
     verifier: createDefaultVerifier(),
     hooks: new DefaultHookRouter(),

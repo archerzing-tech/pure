@@ -3652,6 +3652,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
         reason: 'warm-window' as const,
         disclosure,
       }),
+      clearCacheWindowDisclosure: () => { takeCacheWindowDisclosure(); },
     };
     const llm: LLMAdapter = {
       stream: async function* (): AsyncGenerator<LLMChunk, void, void> {

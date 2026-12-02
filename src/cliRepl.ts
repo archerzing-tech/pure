@@ -323,6 +323,8 @@ async function assembleCliPrompt(
   tools?: ToolAdapter,
   /** 分支事实（B3.1/B3.5）：在飞账本与「本会话是否派过支」的宿主事实。 */
   delegation?: { live: BranchLedgerEntry[]; hasDelegated: boolean },
+  /** 会话键（A-P2 补）：缓存窗口披露信箱按会话隔离，多会话共进程不串话。 */
+  sessionId = '',
 ) {
   const userWorkspace = args.workspace && args.workspace !== 'true'
     ? args.workspace
@@ -406,8 +408,8 @@ async function assembleCliPrompt(
     // 四期 4b 分区化：REPL 传入了渲染器就走 diff（同内容回合只发指针）；
     // 一次性 -p 模式不传，保持逐字全量。
     envFacts: worldState
-      ? worldState.renderTurn({ envFacts: buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure()) }).envFacts
-      : buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure()),
+      ? worldState.renderTurn({ envFacts: buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId)) }).envFacts
+      : buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId)),
   });
 }
 
@@ -918,7 +920,7 @@ async function runOneShot(args: CliArgs) {
   }, mcpClient, undefined, needsDeliveryGate, tools, {
     live: subagentOrchestrator?.branchView() ?? [],
     hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-  });
+  }, sessionId);
   const systemPrompt = assembly.systemPrompt;
   const userTurn = assembly.userPrompt ?? args.prompt;
   const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
@@ -1236,7 +1238,7 @@ async function runRepl(args: CliArgs) {
     }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
       live: subagentOrchestrator?.branchView() ?? [],
       hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-    });
+    }, sessionId);
     const systemPrompt = assembly.systemPrompt;
     const userTurn = assembly.userPrompt ?? input;
 
