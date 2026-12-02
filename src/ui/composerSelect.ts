@@ -168,10 +168,29 @@ export class ComposerSelect {
     // transforms, or ancestor clipping can never cut the list off.
     const rect = this.trigger.getBoundingClientRect();
     const popupRect = this.popup.getBoundingClientRect();
-    const below = Math.max(8, rect.bottom + 6);
-    const fitsBelow = below + popupRect.height <= window.innerHeight - 8;
-    this.popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - popupRect.width - 8))}px`;
-    this.popup.style.top = `${fitsBelow ? below : Math.max(8, rect.top - popupRect.height - 6)}px`;
+    const margin = 8;
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    // 优先贴在触发器下方；空间不够时先收缩高度而不是翻到上方——
+    // 翻转会让弹层跳到窗口上半部、与触发器脱节，用户会误以为「跑到中间去了」。
+    // 只有下方几乎无空间（< 120px）且上方更宽时才翻转。
+    let top: number;
+    let maxHeight: number | null = null;
+    if (spaceBelow >= 120 || spaceBelow >= spaceAbove) {
+      top = Math.max(margin, rect.bottom + 6);
+      if (popupRect.height > spaceBelow) {
+        maxHeight = Math.max(120, spaceBelow - 6);
+      }
+    } else {
+      const h = Math.min(popupRect.height, spaceAbove);
+      top = Math.max(margin, rect.top - h - 6);
+      if (popupRect.height > spaceAbove) {
+        maxHeight = Math.max(120, spaceAbove - 6);
+      }
+    }
+    this.popup.style.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - popupRect.width - margin))}px`;
+    this.popup.style.top = `${top}px`;
+    if (maxHeight !== null) this.popup.style.maxHeight = `${maxHeight}px`;
     this.activeIndex = Math.max(0, this.options.findIndex((o) => o.value === this.value));
     this.highlightActive();
     this.open = true;
