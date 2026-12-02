@@ -12,6 +12,11 @@
 //
 // 本模块只产出排期与一行事实披露；接线（suggestCompaction / defer 注入）
 // 是 A-P2 的事，默认行为必须与今天的 85%→70% 逐字节一致。
+//
+// 跨回合披露（A-P2 补）：回合内注入只对那一次请求有效，下一回合装配时
+// 引擎早已不在场——idle 压缩与冷却状态得靠这条读即清通道递话，否则模型
+// 只能从 85% 猜「刚才压没压」。只记 defer：compact-now 之后前缀已经换掉，
+// 再念旧命中率是过期事实。
 
 import type { TokenUsage } from './types';
 
@@ -99,6 +104,20 @@ export interface CompactionSchedule {
   reason: CompactionReason;
   /** 一行事实披露：进 user turn 的 envFacts，不写成指令。 */
   disclosure: string;
+}
+
+/** 最近一次 defer 的披露行；nil 表示没有可跨回合递话的事实（已压 / 未到
+ *  软线 / 没数据）。宿主在 envFacts 装配处读走，读即清——同一行不重复念。 */
+let pendingDisclosure: string | null = null;
+
+export function recordCacheWindowDisclosure(disclosure: string | null | undefined): void {
+  pendingDisclosure = disclosure && disclosure.trim() ? disclosure : null;
+}
+
+export function takeCacheWindowDisclosure(): string | undefined {
+  const value = pendingDisclosure;
+  pendingDisclosure = null;
+  return value ?? undefined;
 }
 
 export function emptyCacheWindowState(): CacheWindowState {

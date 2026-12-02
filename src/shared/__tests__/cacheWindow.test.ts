@@ -6,6 +6,8 @@ import {
   noteCompaction,
   observeRequestUsage,
   planCompaction,
+  recordCacheWindowDisclosure,
+  takeCacheWindowDisclosure,
   type CacheWindowState,
 } from '../cacheWindow';
 
@@ -143,6 +145,22 @@ describe('observeRequestUsage', () => {
     expect(compacted.warmStreak).toBe(0);
     expect(compacted.prefixGen).toBe(state.prefixGen + 1);
     expect(compacted.lastCompactionAt).toBe(3);
+  });
+});
+
+describe('跨回合披露通道（读即清）', () => {
+  it('defer 的披露行只递一次，读取后清空', () => {
+    recordCacheWindowDisclosure('cache window: 80% hit · 2-hit streak');
+    expect(takeCacheWindowDisclosure()).toBe('cache window: 80% hit · 2-hit streak');
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
+  });
+
+  it('null / 空白清掉上一条——决定压缩后旧命中率作废', () => {
+    recordCacheWindowDisclosure('cache window: 80% hit');
+    recordCacheWindowDisclosure(null);
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
+    recordCacheWindowDisclosure('   ');
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
   });
 });
 

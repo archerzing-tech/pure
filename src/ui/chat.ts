@@ -5,6 +5,7 @@
 import { loadConfig, hasConfiguredKey, providerSecretKeyFor, persistConfig, refreshConfigFromFile, modelListForProvider, type PureConfig } from './config';
 import { recordGuiDiagnostic } from './errorLedger';
 import { planProviderSelfHeal, recordProviderHealEvent, takeProviderHealFacts } from '../shared/providerSelfHeal';
+import { takeCacheWindowDisclosure } from '../shared/cacheWindow';
 import { takeBuildParallelNudge } from '../shared/parallelNudge';
 import { takeSchemaQuarantineFacts } from '../shared/schemaQuarantineHeal';
 import { abortPaused, upgradeToHardStop, abortReenter } from '../shared/pauseSignal';
@@ -1258,7 +1259,7 @@ function buildSystemPrompt(hasWorkspace: boolean, temporaryWorkspace = false, co
  * 缓存地基刀A（2026-11-06）吞并两件回合级事实：时间基准行（每回合现算现注入,
  * timeContext 设计意图在此真正落地——冻进 system 时首回合日期会被用到会话结束）
  * 与本会话网络熔断注（随熔断发生逐轮出现,不再让跨会话前缀互不一致）。 */
-function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string): string {
+function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string): string {
   const parts: string[] = [];
   // 时间基准行常驻：时间是每回合都要校准的参考点（timeContext.ts 顶部定调）。
   const time = formatTimeContextLine(currentTimeContext()).trim();
@@ -1309,6 +1310,11 @@ function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFa
   // 出现（无支零注入），措辞是花名册不是命令。
   const branches = branchLedger?.trim();
   if (branches) parts.push(branches);
+  // 缓存窗口事实（A-P3）：上一发被推迟/冷却时记下的那一行，下一回合在这里
+  // 到达——回合内注入只属于那一次请求，跨回合的 idle 压缩必须靠 envFacts
+  // 递话，否则模型看到的是「刚压完」却没有窗口状态。读即清，无推迟零注入。
+  const cacheWindow = cacheWindowFacts?.trim();
+  if (cacheWindow) parts.push(`CACHE WINDOW (host fact, from the previous request): ${cacheWindow}`);
   return parts.join('\n\n');
 }
 
@@ -7678,7 +7684,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ...this.worldState.renderTurn({
           // P2 下沉：惯例 + 运行时 + 网络 + shell 走 user turn（envFacts），
           // `conventions` is in scope from the pre-analysis build above.
-          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger),
+          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure()),
           buildProtocol: userBuildProtocol,
           plan: userPlan,
           contract: taskContract ? formatTaskContract(taskContract) : undefined,
@@ -9858,14 +9864,55 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     const round = this.autoContinue.roundCount;
     const max = cfg.autoContinueMaxRounds ?? DEFAULT_AUTO_CONTINUE_MAX_ROUNDS;
     this.activePlanCardHandle?.setAutoContinue(round, max);
-    void this.send(
-      '继续',
-      [],
-      planless
-        ? `🔁 自动续跑 ${round}/${max}：继续未完成的任务`
-        : `🔁 自动续跑 ${round}/${max}：继续处理计划 ${this.activePlanNumber}`,
-      true,
-    );
+    const gen = this.generation;
+    const label = planless
+      ? `🔁 自动续跑 ${round}/${max}：继续未完成的任务`
+      : `🔁 自动续跑 ${round}/${max}：继续处理计划 ${this.activePlanNumber}`;
+    // A-P3（2026-12-02）：容量间隙先按排期压缩再续跑。这条链的入场券就是
+    // 「上一轮被容量上限掐断」，窗口往往已经很高——直接重发同一份上下文，
+    // 下一轮大概率停在同一处。只压 compact-now；defer 的语义是「缓存还热，
+    // 别动前缀」，照旧发。压缩期间用户可能已经接管（新 send 或 Stop），
+    // 两重守卫后不再续跑。
+    void this.compactCapacityGap().then((ready) => {
+      if (!ready || gen !== this.generation || this.streaming) return;
+      void this.send('继续', [], label, true);
+    });
+  }
+
+  /** A-P3：autoContinue 容量间隙的单次压缩尝试。
+   *  返回 false 表示压缩已改写消息而回合被新请求取代——别再续跑。
+   *  压缩失败不拦续跑：宁可带着旧窗口继续，也不让链静默断掉。 */
+  private async compactCapacityGap(): Promise<boolean> {
+    const agent = this.codingAgentRef;
+    const ctx = agent?.getHarness().getContextEngine();
+    if (!ctx?.suggestCompaction) return true;
+    const transcriptMessages = this.messages;
+    // 系统提示词用占位版：Harness.continueTurn 会用真提示词重装配，且
+    // 预算只取决于消息体量；与 preCompactAfterLoad 同一取舍。
+    const systemPrompt = BASE_SYSTEM_PROMPT(!!(this.effectiveWorkspace || this.workspace));
+    const priorSummaries = transcriptMessages.filter((message) => message.role === 'system' && message.content.startsWith('Earlier conversation summary:'));
+    const compactionInput: Message[] = [
+      { role: 'system', content: systemPrompt },
+      ...priorSummaries,
+      ...transcriptMessages.filter((message) => message.role !== 'system'),
+    ];
+    const schedule = ctx.suggestCompaction(compactionInput);
+    if (schedule.action !== 'compact-now') return true;
+    try {
+      const compaction = await ctx.compact(compactionInput, { soft: { trigger: schedule.trigger, target: schedule.target } });
+      if (this.messages !== transcriptMessages) return false;
+      this.preCompactedMessages = compaction.messages;
+      this.preCompactSourceMessages = transcriptMessages;
+      this.preCompactSessionId = this.sessionId;
+      this.preCompactMessageCount = transcriptMessages.length;
+      // 淘汰过历史（evictedMessages>0）就让分区指针全部失效——指针引用的
+      // 全量拷贝可能正好在被淘汰的那段里。
+      if (compaction.evictedMessages > 0) this.worldState.reset();
+      if (compaction.messages !== compactionInput) this.recordCompaction();
+      return true;
+    } catch {
+      return true;
+    }
   }
 
   /** 落盘的唯一入口：在飞深度计数 + 归零一拍回调（审计批 4① 评审 P2）。

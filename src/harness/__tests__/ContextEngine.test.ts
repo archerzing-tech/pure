@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'bun:test';
 import { ContextEngine, DEFAULT_IMAGE_TOKEN_ESTIMATE, collectModifiedFilePaths, collectTouchedFilePaths, buildRehydrationMessage, estimateImageTokens, estimateTokens, microcompactWriteBodies } from '../ContextEngine';
 import type { Message } from '../../shared/types';
+import { takeCacheWindowDisclosure } from '../../shared/cacheWindow';
 
 function makeMsgs(count: number, prefix = 'msg'): Message[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -1149,5 +1150,47 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
 
     expect(schedule.action).toBe('compact-now');
     expect(schedule.reason).toBe('stale-write');
+  });
+
+  // ── A-P2 补：披露行跨回合递话（宿主 envFacts 读即清） ────────────
+  it('defer 的披露行留给下一回合的 envFacts，读取即清', () => {
+    takeCacheWindowDisclosure();
+    const { msgs, maxTokens } = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+    for (let i = 0; i < 3; i++) {
+      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
+    }
+
+    const schedule = engine.suggestCompaction(msgs);
+    expect(schedule.action).toBe('defer');
+    expect(takeCacheWindowDisclosure()).toBe(schedule.disclosure);
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
+  });
+
+  it('决定压缩时清掉旧披露——它描述的前缀已经作废', () => {
+    const { msgs, maxTokens } = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+    for (let i = 0; i < 3; i++) {
+      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
+    }
+    engine.suggestCompaction(msgs); // defer → 记下一条
+    expect(takeCacheWindowDisclosure()).toBeTruthy();
+
+    const writeCall = (id: string) => ({
+      role: 'assistant' as const,
+      content: '',
+      toolCalls: [{
+        id,
+        index: 0,
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(2_000) }) },
+      }],
+    });
+    const staleMsgs: Message[] = [writeCall('a'), writeCall('b')];
+    const stale = new ContextEngine({ maxMessages: 100_000, maxTokens: 1_000_000 });
+    for (let i = 0; i < 3; i++) {
+      stale.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, staleMsgs);
+    }
+    expect(stale.suggestCompaction(staleMsgs).action).toBe('compact-now');
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
   });
 });

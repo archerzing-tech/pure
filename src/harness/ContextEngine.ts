@@ -39,6 +39,7 @@ import {
   noteCompaction,
   observeRequestUsage as observeCacheWindowUsage,
   planCompaction,
+  recordCacheWindowDisclosure,
   type CacheSampleMeta,
   type CacheWindowState,
   type CompactionSchedule,
@@ -815,7 +816,7 @@ export class ContextEngine {
    */
   suggestCompaction(messages: Message[], opts: { force?: boolean; staleWrite?: boolean } = {}): CompactionSchedule {
     const toolTokens = this.scaleTokens(estimateToolDefinitionTokens(this.config.toolsProvider?.() ?? this.config.tools));
-    return planCompaction(
+    const schedule = planCompaction(
       this.cacheWindow,
       {
         estimatedTokens: this.scaledEstimate(messages),
@@ -825,6 +826,10 @@ export class ContextEngine {
       { force: opts.force, staleWrite: opts.staleWrite ?? this.hasStaleWritePressure(messages) },
       DEFAULT_CACHE_WINDOW_CONFIG,
     );
+    // 跨回合递话（A-P2 补）：defer 的事实带进下一回合的 envFacts；一旦决定
+    // 压缩（或未到软线）就把旧披露清掉——它描述的前缀已经作废。
+    recordCacheWindowDisclosure(schedule.action === 'defer' ? schedule.disclosure : null);
+    return schedule;
   }
 
   /** 记一次请求的 usage（A-P2）。调用方保证已按请求聚合；命中序列只服务
