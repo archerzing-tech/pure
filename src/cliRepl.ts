@@ -1294,6 +1294,9 @@ async function runRepl(args: CliArgs) {
             try {
               await new Promise((resolve) => setTimeout(resolve, 0));
               if (messages !== source) return;
+              // A-P2：与 GUI 同口径——缓存窗口排期说 defer 就不压，免得把
+              // 一段还热的前缀打掉再重写。
+              if (ctx.suggestCompaction?.(source)?.action === 'defer') return;
               const compaction = await ctx.compact(source, { soft: { trigger: 0.85, target: 0.7 } });
               if (messages !== source) return;
               if (compaction.compacted) {

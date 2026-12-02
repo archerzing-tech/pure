@@ -4,6 +4,7 @@
 
 import type { UserHooksConfig } from './userHooks';
 import type { UserHookRunner } from './userHookRunner';
+import type { CompactionSchedule } from './cacheWindow';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -367,6 +368,25 @@ export interface ReactiveContextCompactor {
    *  tokenizer/template instead of trusting the heuristic forever. Optional —
    *  a compactor without it simply never calibrates. */
   observePromptUsage?(promptTokens: number | undefined, messages: Message[]): void;
+  /** 缓存窗口观测（2026-12 A-P2）：**一次请求聚合后**的 usage。
+   *
+   * 为什么要求调用方先聚合：Anthropic 把 cache read/write 拆在 message_start
+   * 与 message_delta 两帧，逐 chunk 喂会把一次请求记成两次，连续命中与冷却
+   * 计时都会翻倍。可选——stubs 没有它就退回只用 observePromptUsage 的旧口径。 */
+  observeRequestUsage?(
+    usage: TokenUsage,
+    messages: Message[],
+    meta?: { provider?: string; model?: string },
+  ): void;
+  /** 发送前缓存窗口排期（A-P2）：这一发要不要压、压到哪里。
+   *
+   *  'defer' 表示缓存还热，先不改写前缀（披露行由调用方递给模型）；'none'
+   *  表示未到软线；'compact-now' 与旧的 85% 判定同义。可选——没有它的
+   *  compactor 仍走 needsCompaction/compactBeforeSend 的旧路径。 */
+  suggestCompaction?(
+    messages: Message[],
+    opts?: { force?: boolean; staleWrite?: boolean },
+  ): CompactionSchedule;
   /** Provider-taught budget correction (2026-10-29 会话楔死修复): when a
    *  rejection body names the REAL input limit ("maximum context length is X"),
    *  the engine pushes it into the compactor so every later trim — preflight

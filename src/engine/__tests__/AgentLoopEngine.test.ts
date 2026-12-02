@@ -22,6 +22,7 @@ import type {
   EngineEvent,
   BudgetConfig,
   SubagentActivityEvent,
+  TokenUsage,
 } from '../../shared/types';
 
 const STD_BUDGET: BudgetConfig = {
@@ -3569,6 +3570,72 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
 
     expect(observed).toEqual([4321]);
     expect(events.find(e => e.type === 'Completed')).toBeDefined();
+  });
+
+  // ── A-P2：缓存窗口观测与排期闸门 ─────────────────────────────────────
+  it('observes ONE cache sample per request, merging multi-frame usage', async () => {
+    const observed: TokenUsage[] = [];
+    const compactor = {
+      compact: async (msgs: Message[]) => ({ messages: msgs }),
+      observeRequestUsage: (usage: TokenUsage) => { observed.push(usage); },
+    };
+    const llm: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        // Anthropic 把 prompt 与 output 拆在 message_start / message_delta 两帧：
+        // 逐帧观测会把一次请求记成两次，命中连续性与冷却期都会翻倍。
+        yield { type: 'usage', usage: { promptTokens: 4_000, cacheHitTokens: 3_000, cacheMissTokens: 1_000 } };
+        yield { type: 'usage', usage: { completionTokens: 12 } };
+        yield { type: 'content', content: 'ok' };
+        yield { type: 'done', content: 'ok', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'ok' }),
+    };
+
+    await collect(new AgentLoopEngine().run(
+      { sessionId: 's-usage-cache-window', systemPrompt: 'sys', userPrompt: 'hi', budget: STD_BUDGET },
+      baseCtx({ llm, contextEngine: compactor }),
+    ));
+
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({
+      promptTokens: 4_000,
+      completionTokens: 12,
+      cacheHitTokens: 3_000,
+      cacheMissTokens: 1_000,
+    });
+  });
+
+  it('defers the proactive compaction on a warm cache window and discloses it once', async () => {
+    let compactions = 0;
+    const compactor = {
+      compact: async (msgs: Message[]) => { compactions++; return { messages: msgs }; },
+      needsCompaction: () => true,
+      compactBeforeSend: async (msgs: Message[]) => { compactions++; return { messages: msgs }; },
+      suggestCompaction: () => ({
+        action: 'defer' as const,
+        trigger: 0.85,
+        target: 0.7,
+        reason: 'warm-window' as const,
+        disclosure: 'cache window: 90% hit · 3-hit streak · 12% headroom left · compaction deferred at 85%',
+      }),
+    };
+    const llm: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        yield { type: 'done', content: 'ok', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'ok' }),
+    };
+
+    const events = await collect(new AgentLoopEngine().run(
+      { sessionId: 's-cache-defer', systemPrompt: 'sys', userPrompt: 'hi', budget: STD_BUDGET },
+      baseCtx({ llm, contextEngine: compactor }),
+    ));
+
+    expect(compactions).toBe(0);
+    const messages = events.find(e => e.type === 'Completed')!.payload.messages!;
+    const disclosures = messages.filter(m => m.role === 'user' && m.internal && m.content.startsWith('CACHE WINDOW'));
+    expect(disclosures).toHaveLength(1);
+    expect(disclosures[0].content).toContain('cache window: 90% hit');
   });
 });
 

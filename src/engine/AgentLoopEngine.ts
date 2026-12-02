@@ -5,6 +5,7 @@
 
 import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
 import { mergeTokenUsage } from '../shared/usage';
+import type { CompactionSchedule } from '../shared/cacheWindow';
 import { interruptedReasonFor } from '../shared/pauseSignal';
 import { classifyFailure, isPayloadIndependentHttp4xx, isProviderHttp4xx, parseProviderContextLimit } from '../shared/netGuard';
 import { stripAllPatterns } from '../shared/schemaSanitize';
@@ -482,6 +483,9 @@ export class AgentLoopEngine {
     // repeat the check-and-summarize cycle every round for a window that
     // cannot shrink further — an oversized newest group, typically.
     let proactiveCompactionDisabled = false;
+    // 最近一次递进转录的缓存窗口披露行（见主动压缩前的 defer 分支）：
+    // 只在内容变化时注入，避免连续推迟把同一句事实重复成噪声。
+    let injectedCacheDisclosure: string | null = null;
     // Schema-rejection quarantine (2026-11-01 rea 判例): the endpoint's
     // strict validator rejects a bundled tool schema — the whole request
     // 400s and NO model output can fix it. Instead of stopping (the old
@@ -682,7 +686,26 @@ export class AgentLoopEngine {
           // a no-op compaction returns the same array and costs no LLM call.
           const compactor = ctx.contextEngine;
           const compactBeforeSend = compactor?.compactBeforeSend;
-          if (!proactiveCompactionDisabled && compactor?.needsCompaction && compactBeforeSend && compactor.needsCompaction(messages)) {
+          // 缓存窗口排期（2026-12 A-P2）：命中序列说「还热」就这一发先不改写
+          // 前缀。推迟不是沉默——披露行作为 internal user 事实件随这一发送达，
+          // 同一句话只递一次（连续推迟时每轮重复只是纯噪声）。硬预算与
+          // stale-write 已在 planCompaction 内部越过 defer，不会走到这里。
+          let cacheSchedule: CompactionSchedule | undefined;
+          try {
+            cacheSchedule = compactor?.suggestCompaction?.(messages);
+          } catch {
+            cacheSchedule = undefined;
+          }
+          const deferCompaction = cacheSchedule?.action === 'defer';
+          if (cacheSchedule && deferCompaction && cacheSchedule.disclosure !== injectedCacheDisclosure) {
+            injectedCacheDisclosure = cacheSchedule.disclosure;
+            messages.push({
+              role: 'user' as const,
+              content: `CACHE WINDOW (host fact): ${cacheSchedule.disclosure}`,
+              internal: true,
+            });
+          }
+          if (!proactiveCompactionDisabled && !deferCompaction && compactor?.needsCompaction && compactBeforeSend && compactor.needsCompaction(messages)) {
             // attempt 0 distinguishes this from the reactive retries (1..N).
             yield { type: 'ContextCompactRetry', payload: { stage: 'start', attempt: 0, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }, timestamp: Date.now() };
             try {
@@ -710,6 +733,8 @@ export class AgentLoopEngine {
               if (!replaced || compactor.needsCompaction?.(messages)) {
                 proactiveCompactionDisabled = true;
               }
+              // 压过一代前缀，下一轮披露从头记：窗口变了，旧事实不再成立。
+              injectedCacheDisclosure = null;
             } catch {
               // A failed proactive compaction must not break the round; the
               // reactive path still answers a provider rejection.
@@ -733,6 +758,9 @@ export class AgentLoopEngine {
           // after the soft cap — Math.max(1, 0) used to become a 1ms deadline
           // that instantly timed out every remaining round.
           const streamTimeoutMs = budget.streamDeadlineMs();
+          // 请求级 usage（2026-12 A-P2）：同一发可能给多帧 usage（Anthropic 的
+          // message_start + message_delta），这里先聚合，流结束后只观测一次。
+          let requestUsage: TokenUsage | undefined;
           for await (const chunk of this.withThinkActivity(
             streamLlmTurn({
               llm: llmForPhase(ctx, 'THINK'),
@@ -786,6 +814,7 @@ export class AgentLoopEngine {
                 break;
               case 'usage':
                 turnUsage = mergeTokenUsage(turnUsage, chunk.usage);
+                requestUsage = mergeTokenUsage(requestUsage, chunk.usage);
                 // Self-calibration: this request's real prompt size against our
                 // estimate. `messages` is the exact array just sent; the
                 // compactor folds the ratio into later pressure checks.
@@ -802,6 +831,16 @@ export class AgentLoopEngine {
                   yield { type: 'TokenDelta', payload: { content: '', stateId: sid(), isToolCall: true, toolCallBuffer: tc.function.arguments, toolCallName: tc.function.name, toolCallId: tc.id }, timestamp: Date.now() };
                 }
                 break;
+            }
+          }
+
+          // 请求级缓存窗口观测：聚合后一次（逐帧会把一次请求记成两次，命中
+          // 连续性与冷却计时都翻倍）。观测失败不该影响回合。
+          if (requestUsage) {
+            try {
+              ctx.contextEngine?.observeRequestUsage?.(requestUsage, messages);
+            } catch {
+              // 观测是排期输入，不是回合的必经环节。
             }
           }
 

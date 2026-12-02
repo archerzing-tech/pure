@@ -64,10 +64,19 @@ describe('planCompaction（A-P1 判定顺序）', () => {
   });
 
   it('压缩冷却期内推迟，并把触发线抬到 0.95', () => {
-    const schedule = planCompaction(warmState(2, 1), budget(90_000), {}, CFG);
+    // 冷却的前提是「刚压过一代」：prefixGen 由 noteCompaction 推进。
+    const justCompacted = { ...warmState(2, 1), prefixGen: 1 };
+    const schedule = planCompaction(justCompacted, budget(90_000), {}, CFG);
     expect(schedule.action).toBe('defer');
     expect(schedule.reason).toBe('cooldown');
     expect(schedule.trigger).toBe(0.95);
+  });
+
+  it('从未压过的会话没有冷却：第一次到软线就压', () => {
+    const cold = { ...emptyCacheWindowState(), sendsSinceCompaction: 0 };
+    const schedule = planCompaction(cold, budget(90_000), {}, CFG);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
   });
 
   it('硬预算越过冷却：立即 aggressive 压缩', () => {

@@ -61,7 +61,9 @@ export interface CacheWindowState {
   prefixGen: number;
   /** 同一代次内连续命中（hit > 0）的请求次数；一次 miss 归零。 */
   warmStreak: number;
-  /** 距上次压缩发了几次请求；压后归零，是冷却期的计时轴。 */
+  /** 距上次压缩发了几次请求；压后归零，是冷却期的计时轴。
+   *  只有 prefixGen > 0（真压过一代）时它才有冷却语义：新会话的 0 表示
+   *  「还没压过」，不是「刚压完」。 */
   sendsSinceCompaction: number;
   /** 仅展示与披露用，不参与判定（TTL 不可知，判定不看时间）。 */
   lastCompactionAt: number | null;
@@ -242,7 +244,10 @@ export function planCompaction(
 
   // 4. 冷却期内：刚压过一代前缀，立刻再改是纯浪费；把触发线抬高，
   //    只给「真到 95%」留一条出路（硬线已在 #1 处理）。
-  if (state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends)) {
+  //    prefixGen 是前提：新会话的 sendsSinceCompaction === 0 表示「从未压
+  //    过」，不是「刚压完」——不区分的话每个会话的第一次软线压缩都会被
+  //    无缘无故推后三发，而那时根本没有可保的缓存。
+  if (state.prefixGen > 0 && state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends)) {
     return emit('defer', deferredTrigger, softTarget, 'cooldown');
   }
 

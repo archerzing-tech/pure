@@ -2784,6 +2784,7 @@ export class ChatController {
   private contextEngine?: {
     compact(messages: Message[], options?: { force?: boolean }): Promise<ContextCompactionResult>;
     getLastCompactionResult?(): ContextCompactionResult | undefined;
+    suggestCompaction?(messages: Message[]): import('../shared/cacheWindow').CompactionSchedule;
   };
   private preCompactedMessages: Message[] | null = null;
   private lastPreemptiveCompactToastAt = 0;
@@ -10207,6 +10208,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // force——窗口在 50%~100% 之间时它整个是 no-op，永远等撞墙
             // （provider 拒超长 / 发送期同步 trim）才开始压。给了 soft 档，
             // 窗口过 85% 就在 idle 槽 shed 到 70%，撞墙这件事从关键路径上消失。
+            // A-P2：闲时槽也过缓存窗口排期。连续命中时压一次会把整段前缀打掉，
+            // 推迟到缓存自然断掉再压更便宜；defer 时这一槽直接跳过（下一槽会
+            // 重新问，冷却/命中序列由 ContextEngine 自己记）。
+            if (ctx.suggestCompaction?.(compactionInput)?.action === 'defer') return;
             const compaction = await ctx.compact(compactionInput, { soft: { trigger: IDLE_PRECOMPACT_SOFT_TRIGGER, target: IDLE_PRECOMPACT_SOFT_TARGET } });
             const trimmed = compaction.messages;
             if (gen === this.generation && this.messages === transcriptMessages) {

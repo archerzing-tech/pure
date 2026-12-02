@@ -33,7 +33,17 @@ import { estimateTextTokens } from '../shared/tokenEstimate';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { closeDanglingFence } from '../shared/fenceHygiene';
 import { formatSymbolOutline } from '../shared/symbolOutline';
-import type { Message, MessageImage, LLMAdapter, ToolDefinition } from '../shared/types';
+import {
+  DEFAULT_CACHE_WINDOW_CONFIG,
+  emptyCacheWindowState,
+  noteCompaction,
+  observeRequestUsage as observeCacheWindowUsage,
+  planCompaction,
+  type CacheSampleMeta,
+  type CacheWindowState,
+  type CompactionSchedule,
+} from '../shared/cacheWindow';
+import type { Message, MessageImage, LLMAdapter, ToolDefinition, TokenUsage } from '../shared/types';
 
 export interface ContextMicrocompactionConfig {
   /** Count ceiling for the protected tail (default 8). */
@@ -728,6 +738,9 @@ export class ContextEngine {
    *  and a provider that rejects it. */
   private usageScale = 1;
   private usageSamples = 0;
+  /** 缓存窗口命中序列（2026-12 A-P2）：provider 每次请求的命中/未命中与
+   *  压缩代次。只做排期，不影响估价比（usageScale 仍是独立一路）。 */
+  private cacheWindow: CacheWindowState = emptyCacheWindowState();
 
   constructor(config: ContextEngineConfig) {
     this.config = {
@@ -778,6 +791,12 @@ export class ContextEngine {
     }
     // 过期写入正文是独立于预算的第二个触发器：它每轮都要重发，而中等任务
     // （实测 4×12k ≈ 1.6 万 token / 32k 窗口）永远到不了 85% 触发线。
+    return this.hasStaleWritePressure(messages);
+  }
+
+  /** 过期写入正文（每轮重发的固定成本）是否在场。抽出来是因为排期也要
+   *  用它：stale-write 不允许被缓存经济推迟，而这不属于「到没到软线」。 */
+  private hasStaleWritePressure(messages: Message[]): boolean {
     if (this.config.microcompaction === false) return false;
     const setting = this.config.microcompaction ?? {};
     return hasStaleWriteBodies(
@@ -785,6 +804,44 @@ export class ContextEngine {
       Math.min(setting.keepRecent ?? MICROCOMPACT_KEEP_RECENT, WRITE_BODY_KEEP_RECENT),
       setting.minChars ?? MICROCOMPACT_MIN_CHARS,
     );
+  }
+
+  /**
+   * 发送前缓存窗口排期（A-P2）：把命中序列 + 当前水位交给纯策略。
+   *
+   * 没有 token 预算（计数窗口回退）时 maxTokens 传 0——planCompaction 于是
+   * 只在 stale-write 上给 compact-now，其余返回 none，调用方退回
+   * needsCompaction 的旧判定，行为不变。
+   */
+  suggestCompaction(messages: Message[], opts: { force?: boolean; staleWrite?: boolean } = {}): CompactionSchedule {
+    const toolTokens = this.scaleTokens(estimateToolDefinitionTokens(this.config.toolsProvider?.() ?? this.config.tools));
+    return planCompaction(
+      this.cacheWindow,
+      {
+        estimatedTokens: this.scaledEstimate(messages),
+        maxTokens: this.config.maxTokens ?? 0,
+        toolTokens,
+      },
+      { force: opts.force, staleWrite: opts.staleWrite ?? this.hasStaleWritePressure(messages) },
+      DEFAULT_CACHE_WINDOW_CONFIG,
+    );
+  }
+
+  /** 记一次请求的 usage（A-P2）。调用方保证已按请求聚合；命中序列只服务
+   *  排期，估价比仍由 observePromptUsage 单独学习。 */
+  observeRequestUsage(usage: TokenUsage, _messages: Message[], meta: CacheSampleMeta = {}): void {
+    this.cacheWindow = observeCacheWindowUsage(
+      this.cacheWindow,
+      usage,
+      Date.now(),
+      DEFAULT_CACHE_WINDOW_CONFIG,
+      meta,
+    );
+  }
+
+  /** 只读投影，供诊断与测试读数。 */
+  getCacheWindowState(): CacheWindowState {
+    return this.cacheWindow;
   }
 
   /** Feed one provider response's prompt-token count back into the estimator.
@@ -1222,6 +1279,11 @@ export class ContextEngine {
 
   private remember(result: ContextCompactionResult): ContextCompactionResult {
     this.lastCompactionResult = result;
+    // 真改写才算一代：no-op（包括 soft 档低于触发线）也记 compression 的话，
+    // 冷却期会被每轮的空白压缩重置，defer 永远不会发生。
+    if (result.compacted || result.summarized || (result.evictedMessages ?? 0) > 0) {
+      this.cacheWindow = noteCompaction(this.cacheWindow, Date.now());
+    }
     return result;
   }
 

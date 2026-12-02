@@ -149,13 +149,13 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 
 | 缝 | 改动 | 约束 |
 |---|---|---|
-| `types.ts:350-376` `ReactiveContextCompactor` | 加可选 `observeRequestUsage?(usage, now?)`、`suggestCompaction?(budget, opts)`；保留旧 `observePromptUsage?` 兼容嵌入式调用方 | shared/types 不 import harness |
-| `ContextEngine.ts:795-804` | 旁挂 `CacheWindowState`；`observePromptUsage` 保留并委托给 `observeRequestUsage`（usage 字段缺则记 miss 未知）；新增 `suggestCompaction()` 调纯策略 | 不改 L1/L2/L3 内部；`compact()` 继续接受 `{soft}` |
-| `ContextEngine.ts:773-790` | 把「预算压力」与「stale-write 压力」拆成两个查询（`needsCompaction` 返回原因或新增 `staleWritePressure()`），让排期器能区分 | 现有调用方行为不变：任一为真都照旧触发 |
-| `AgentLoopEngine.ts:780-786` | **按请求**聚合 usage 后传 `observeRequestUsage(usage)`（Anthropic 把 cache read/write 拆在 `message_start` 与 `message_delta` 两帧，逐 chunk 计会把 1 次请求数成 2 次） | 现有 usage 校准测试 `AgentLoopEngine.test.ts:3550-3572` 需扩断言而不破坏 |
-| `AgentLoopEngine.ts:664-711` | `compactBeforeSend` 前问 `suggestCompaction()`：`defer` 则跳过压缩并把 disclosure 作为 internal user 注入件随下一轮送达；`compact-now` 照旧；hard 用 aggressive | 注入件走 user turn，不碰 system 前缀；`ContextCompactRetry` 事件不变 |
+| `types.ts:350-376` `ReactiveContextCompactor` | **已落**：可选 `observeRequestUsage?(usage, messages, meta?)`、`suggestCompaction?(messages, opts?)`；`observePromptUsage?` 原样保留 | shared/types 只 `import type` shared/cacheWindow |
+| `ContextEngine.ts:795-804` | **已落**：旁挂 `CacheWindowState`；`observeRequestUsage()` 只记命中序列（估价比仍由 `observePromptUsage` 独立学习，同一份 usage 两路各一次）；`suggestCompaction()` 调纯策略；`remember()` 在真改写时 `noteCompaction` | 不改 L1/L2/L3 内部；`compact()` 继续接受 `{soft}` |
+| `ContextEngine.ts:773-790` | **已落**：抽出 `hasStaleWritePressure()`，`needsCompaction` 与 `suggestCompaction` 共用；排期器靠 `staleWrite` 选项区分 | 现有调用方行为不变：任一为真都照旧触发 |
+| `AgentLoopEngine.ts:780-786` | **已落**：每发先聚合 `requestUsage`，流结束后只喂一次 `observeRequestUsage`（Anthropic 把 cache read/write 拆在 `message_start` 与 `message_delta` 两帧，逐 chunk 计会把 1 次请求数成 2 次） | 旧 `observePromptUsage` 逐帧调用保留；两者互不重复计数 |
+| `AgentLoopEngine.ts:664-711` | **已落**：`compactBeforeSend` 前问 `suggestCompaction()`；`defer` 跳过压缩并把 disclosure 作为 internal user 注入件随这一发送达（同文只递一次，压过一代后重置）；`none`/无排期器仍走 `needsCompaction`（计数窗口与 stale-write 不丢） | 注入件走 user turn，不碰 system 前缀；`ContextCompactRetry` 事件不变 |
 | `AgentLoopEngine.ts:846-965` 反应式 | provider 教会真实窗口后同步更新 `hardMarginTokens`，仍 `force+aggressive` | 不动 400 解析逻辑 |
-| `chat.ts:10075-10131,10148-10221` / `cliRepl.ts:1267-1297` | idle 预压缩加同一道闸门：`suggestCompaction().action==='compact-now'` 才跑；保留 generation/sessionId/数组引用三重守卫与双重让渡 | 不碰 toast 冷却与 `preCompactedMessages` 通道 |
+| `chat.ts:10075-10131,10148-10221` / `cliRepl.ts:1267-1297` | **已落**：idle 预压缩前问同一排期器，`defer` 直接跳过这一槽；`none`/无排期器照旧调 `compact({soft})`（低于软线本来就是 no-op）；三重守卫与双重让渡原样保留 | 不碰 toast 冷却与 `preCompactedMessages` 通道 |
 | `chat.ts:9504-9543` + `autoContinue.ts:119-169` + `roundClosePlane.ts:202` | 容量停的 1.2s 间隙：若 schedule 为 `compact-now`，在续跑前先压缩；defer 则原样续跑 | 必须与 `autoContinuePending()` 让路契约协调，不能新增长任务堵主线程 |
 | `store.ts` `SessionStats` + `main.ts renderSessionStats` + `index.html` | **已落（2026-12-01）**：`compactions` 计数随会话落 `stats.json`，面板与缓存命中率同屏 | 计数点 = 引擎 `ContextCompactRetry done` + idle 预压实改动了窗口；不重复计 |
 | `providers.ts` / `modelCapabilities.ts` | **不改**；不新增 TTL 字段 | 避免把 provider 细节混进 token 预算语义 |
@@ -176,9 +176,9 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - `noteCompaction` 清 warmStreak、`sendsSinceCompaction=0`、+1 代；
 - 源码锁：`cacheWindow.ts` 不出现 `ttl`（调度不得回退到时间轴）。
 
-集成测试：
-- `AgentLoopEngine.test.ts` 扩 usage 用例：usage 带 `cacheHitTokens` 时 `observeRequestUsage` 收到完整对象；schedule=defer 时不触发 `compactBeforeSend` 且有 disclosure 注入。
-- `ContextEngine.test.ts` 现有 60+ 例（尤其 `:759-848` 静态 85/70、usage 校准）零回归；新增 stale-write 不被 defer 的用例。
+集成测试（已落）：
+- `AgentLoopEngine.test.ts`：两帧 usage 聚合成一次 `observeRequestUsage`（cache 字段完整）；schedule=defer 时零 `compactBeforeSend` 且 disclosure 只注入一次。
+- `ContextEngine.test.ts`：现有 60+ 例（静态 85/70、usage 校准）零回归；新增暖窗 defer / 无数据仍 85% / 无预算惰性 / 真压缩才起冷却 / stale-write 不被 defer 五例。
 - `cliPreCompact.test.ts` / `chat.test.ts` 的源码文本断言：保留 `soft: { trigger: 0.85, target: 0.7 }` 字面量与 `messages !== source` 守卫。
 
 真机验收（付费端点，free 池不作验收面，沿用 blueprint P1 口径）：
@@ -189,8 +189,8 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 ## A6. 分期
 
 - **A-P0（已落，2026-12-01）**：只补观测——`compactions` 计数落 `SessionStats`、面板与命中率同屏。先取基线：每会话压缩次数、压缩前后命中率。**没有这组读数之前不写调度器**。
-- **A-P1（已落 2026-12-02，当前是纯模块）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，15 例）；默认用旧规则（无 cache 数据）。**usage 断链与 `suggestCompaction` 接线属 A-P2，尚未落地**——模块今天还没有调用方，行为零变化。
-- **A-P2**：接 `suggestCompaction` 到发送前主动档与 idle 槽；披露行双面接线；按真机读数调参。
+- **A-P1（已落 2026-12-02）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，16 例）。
+- **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**未落**：披露行还没进宿主 envFacts（今天只随引擎回合内送达，跨回合的 idle 压缩不递话）；autoContinue 容量间隙（A-P3）；真机读数调参。
 - **A-P3**：接 autoContinue 容量间隙；再把 L2/L3 摘要挪到断点之后（会动产物顺序与大量断言，单列一刀）——这才是「压缩时改写多少」的大头，优先级高于继续调「何时压」。
 
 ---

@@ -1060,4 +1060,94 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(result.microcompactedWriteBodies).toBeGreaterThan(0);
     expect(String(argsOf(result.messages.find(m => m.role === 'assistant')).content)).toContain('write body cleared');
   });
+
+  // ── A-P2：缓存窗口排期（usage 断链的接线段） ────────────────────────
+  // 0.87 水位：过 85% 软线，且剩 13% 高于 deferHeadroomRatio（5%）——推迟带宽
+  // 真正存在的那一小段。窗口按生产量级建（≈5 万 token），因为 hardMarginTokens
+  // 是绝对 4000：小窗口里硬线会先于软线命中，推迟本来就不该发生。
+  function overSoft(): { msgs: Message[]; maxTokens: number } {
+    const msgs: Message[] = [
+      { role: 'user', content: 'do it' },
+      ...pair('a', 'x'.repeat(100_000)),
+      ...pair('b', 'x'.repeat(100_000)),
+    ];
+    return { msgs, maxTokens: Math.ceil(estimateTokens(msgs) / 0.87) };
+  }
+
+  it('suggestCompaction defers inside a warm window instead of rewriting a hot prefix', () => {
+    const { msgs, maxTokens } = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+    // 三次请求都命中：过了冷却期（3 发）且连续命中达 minWarmReads。
+    for (let i = 0; i < 3; i++) {
+      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
+    }
+
+    const schedule = engine.suggestCompaction(msgs);
+
+    expect(schedule.action).toBe('defer');
+    expect(schedule.reason).toBe('warm-window');
+    expect(schedule.disclosure).toContain('90% hit');
+    expect(engine.getCacheWindowState().warmStreak).toBe(3);
+  });
+
+  it('suggestCompaction keeps the 85% line when no cache data exists', () => {
+    const over = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: over.maxTokens });
+    const schedule = engine.suggestCompaction(over.msgs);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+
+    const under = new ContextEngine({ maxMessages: 100_000, maxTokens: Math.ceil(estimateTokens(over.msgs) / 0.8) });
+    expect(under.suggestCompaction(over.msgs).action).toBe('none');
+  });
+
+  it('suggestCompaction stays inert without a token budget (count fallback)', () => {
+    const engine = new ContextEngine({ maxMessages: 2 });
+    const msgs = Array.from({ length: 9 }, (_, i) => pair(`p${i}`)).flat();
+    expect(engine.suggestCompaction(msgs).action).toBe('none');
+  });
+
+  it('a real compaction starts the cooldown; a no-op pass does not', async () => {
+    const { msgs, maxTokens } = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+
+    const noop = await engine.compact([{ role: 'user', content: 'small' }], { soft: { trigger: 0.85, target: 0.7 } });
+    expect(noop.compacted).toBe(false);
+    expect(engine.getCacheWindowState().prefixGen).toBe(0);
+
+    const compacted = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
+    expect(compacted.compacted).toBe(true);
+    const state = engine.getCacheWindowState();
+    expect(state.prefixGen).toBe(1);
+    expect(state.sendsSinceCompaction).toBe(0);
+
+    // 刚压过一代：即使没有命中数据也不再立刻改一遍，退到冷却期的 0.95 线。
+    const schedule = engine.suggestCompaction(msgs);
+    expect(schedule.action).toBe('defer');
+    expect(schedule.reason).toBe('cooldown');
+    expect(schedule.trigger).toBe(0.95);
+  });
+
+  it('stale write bodies still compact now, even inside a warm window', () => {
+    const writeCall = (id: string) => ({
+      role: 'assistant' as const,
+      content: '',
+      toolCalls: [{
+        id,
+        index: 0,
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(2_000) }) },
+      }],
+    });
+    const msgs: Message[] = [writeCall('a'), writeCall('b')];
+    // 窗口极大：完全没有预算压力，推迟的诱因只有热窗本身。
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: 1_000_000 });
+    for (let i = 0; i < 3; i++) {
+      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
+    }
+
+    const schedule = engine.suggestCompaction(msgs);
+
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('stale-write');
+  });
 });
