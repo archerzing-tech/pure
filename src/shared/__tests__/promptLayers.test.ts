@@ -23,12 +23,10 @@ import {
   CAPABILITY_GAP_PROMPT,
   CAPABILITY_GAP_LADDER,
   MULTI_AGENT_MECHANICS_PROMPT,
-  PARALLEL_FIRST_DIRECTIVE,
   PARALLEL_SCOPE_NOTE,
   composeUserTurn,
   stripUserTurnContext,
   wantsCapabilityLadder,
-  wantsDelegationScale,
   wantsHandsOnWorkflow,
   detectSimulationRequest,
   SIMULATED_DATA_PROMPT,
@@ -442,7 +440,7 @@ describe('L1 behavior contracts', () => {
     expect(HUMAN_TONE_PROMPT).not.toContain('silence is fine');
   });
 
-  it('keeps the capability ladder as an on-demand slice and the delegation mechanics on their gate', () => {
+  it('keeps the capability ladder on demand and the delegation mechanics off request-shaped gates', () => {
     // 大头①切片派生不变式（2026-10-14）：梯子仍是 CAPABILITY_GAP_PROMPT 的
     // 尾段切片——改一处不可能只改半边。
     expect(CAPABILITY_GAP_PROMPT.includes(CAPABILITY_GAP_LADDER)).toBe(true);
@@ -468,57 +466,31 @@ describe('L1 behavior contracts', () => {
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('Solo when instances are few');
     expect(MULTI_AGENT_MECHANICS_PROMPT).not.toContain('T1');
     expect(MULTI_AGENT_MECHANICS_PROMPT).not.toContain('Exception (do NOT delegate)');
-    // 闸门：普通请求不带细则，装东西/缺能力或多主题的请求带。
+    // 能力梯子仍是按需闸门（与委派拆开：这条判据不是措辞猜场景）。
     expect(wantsCapabilityLadder('把 README 里的 typo 修一下')).toBe(false);
     expect(wantsCapabilityLadder('帮我装 ffmpeg')).toBe(true);
-    expect(wantsDelegationScale('改一下标题', 'build')).toBe(false);
-    expect(wantsDelegationScale('改一下标题')).toBe(false);
-    expect(wantsDelegationScale('分别研究 A、B、C 三个方向')).toBe(true);
-    // 2026-11-02 体量拆路增补：素材量大/盘点类请求也开闸（fan-out 规则同步补体量触发，
-    // 对齐 Claude Code「量检测→拆路并行→只收结论」编排形态）。
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('flood the main session');
-    expect(wantsDelegationScale('把这批历史文档盘点一遍')).toBe(true);
-    expect(wantsDelegationScale('通读所有文档写一份摘要')).toBe(true);
-    // 2026-11-15 真机判例：用户说"从多个平台帮我快速整理最新国漫上新剧集"，
-    // 模型手里有 researcher 却连打 6 个 web_search——来源集合当时不在词表里，
-    // 编排规则没进提示词，"快速"又把它推向自己串行查。来源集合 = N 路调研。
-    expect(wantsDelegationScale('从多个平台帮我快速的整理一下最新的国漫上新剧集')).toBe(true);
-    expect(wantsDelegationScale('对比 B 站、腾讯、爱奇艺各平台的国漫上新')).toBe(true);
-    expect(wantsDelegationScale('去各社区看看大家怎么评价这个模型')).toBe(true);
-    expect(wantsDelegationScale('多渠道确认一下这个价格')).toBe(true);
-    // 单一来源的检索不开闸：别把一次普通搜索也说成多路。
-    expect(wantsDelegationScale('帮我搜一下国漫上新')).toBe(false);
-    // 2026-11-22 主判据：单文件/单链路不因 mode=build 被抬成可拆任务。
-    expect(wantsDelegationScale('修复 src/ui/chat.ts 里的滚动抖动并补测试', 'build')).toBe(false);
-    expect(wantsDelegationScale('改这个文件里的空指针', 'build')).toBe(false);
-    expect(wantsDelegationScale('给这个函数补一个单测', 'plan')).toBe(false);
-    // 真正的项目级产物才开闸。
-    expect(wantsDelegationScale('做一个后台管理系统', 'build')).toBe(true);
-    expect(wantsDelegationScale('做一个多文件的网页应用', 'build')).toBe(true);
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('A sources set counts as N investigations');
-
-    // 2026-11-22：并行从「默认立场」收回「按规模触发」。常驻的只有成本事实，
-    // 拆分教学只在规模命中时进场——单文件修复被推给 worker 是用户说的"绕弯子"。
-    expect(PARALLEL_SCOPE_NOTE).toContain('Keep work you can finish yourself in one pass');
-    expect(PARALLEL_SCOPE_NOTE).toContain('a fresh brief, the same files read again');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('Parallel is worth it only when the work genuinely decomposes');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('Do NOT split work you can finish yourself in one pass');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('one or two files, a single call chain');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('N delegations issued in ONE batch');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('pin the shared contract in the main thread first');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('Whole-file generation of multi-KB modules belongs in worker sessions');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('Handing work off is worth one sentence');
-    expect(PARALLEL_FIRST_DIRECTIVE).toContain('never a stock formula');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('Say the parallel plan out loud once');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('not a status template');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('fake "meanwhile" sentence is worse than silence');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('what you are doing with the time they buy you');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('Produce fan-out');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('one code_editor delegation per independent module in the SAME batch');
+
+    // 2026-12 B3.5：规模正则整族退役——常驻只留成本事实，机制细则的在场
+    // 判据是「本会话真的派过支」这个宿主事实（PromptAssembler 的
+    // hasDelegationActivity）。措辞不再参与判断，所以请求文本里写什么都不会
+    // 改变这两段的取舍。
+    expect(PARALLEL_SCOPE_NOTE).toContain('Keep work you can finish yourself in one pass');
+    expect(PARALLEL_SCOPE_NOTE).toContain('a fresh brief, the same files read again');
+    const layersSrc = readFileSync(new URL('../promptLayers.ts', import.meta.url), 'utf8');
+    expect(layersSrc).not.toContain('wantsDelegationScale');
+    expect(layersSrc).not.toContain('DELEGATION_SCALE_RE');
+    expect(layersSrc).not.toContain('PARALLEL_FIRST_DIRECTIVE');
     const assemblerSrc = readFileSync(new URL('../PromptAssembler.ts', import.meta.url), 'utf8');
-    // 完整立场必须挂在规模闸门后面；常驻的只能是那条成本事实。
-    expect(assemblerSrc).toContain('context.hasSubagents && scale ? PARALLEL_FIRST_DIRECTIVE : \'\'');
-    expect(assemblerSrc).toContain('context.hasSubagents && !scale ? PARALLEL_SCOPE_NOTE : \'\'');
+    expect(assemblerSrc).toContain('context.hasSubagents ? PARALLEL_SCOPE_NOTE : \'\'');
+    expect(assemblerSrc).toContain('context.hasSubagents && context.hasDelegationActivity ? MULTI_AGENT_MECHANICS_PROMPT : \'\'');
   });
 
   it('uses dynamic capability tools for skills and MCP services', () => {

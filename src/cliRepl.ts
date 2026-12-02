@@ -55,6 +55,7 @@ import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } fr
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
 import { wantsHandsOnWorkflow } from './shared/promptLayers';
+import { renderBranchLedger, type BranchLedgerEntry } from './shared/branchLedger';
 import { collectRepoMap } from './shared/repoMapSource';
 import { collectVerificationEntry } from './shared/verificationEntrySource';
 import { loadConfig, defaultCliAutoApprove, PURE_DIR, resolveDefaultModel } from './cliConfig';
@@ -319,6 +320,8 @@ async function assembleCliPrompt(
   buildTurn = false,
   /** 仓库地图的采集面（工具面）：缺省=地图不采集（无工作区/纯问答）。 */
   tools?: ToolAdapter,
+  /** 分支事实（B3.1/B3.5）：在飞账本与「本会话是否派过支」的宿主事实。 */
+  delegation?: { live: BranchLedgerEntry[]; hasDelegated: boolean },
 ) {
   const userWorkspace = args.workspace && args.workspace !== 'true'
     ? args.workspace
@@ -395,13 +398,15 @@ async function assembleCliPrompt(
     // delegation is possible — enable the multi_agent protocol fragment. Gated
     // on actual subagent tool presence (see hasSubagents above).
     hasSubagents,
+    // B3.5：细则的在场判据是「本会话真派过支」，不再看请求措辞。
+    hasDelegationActivity: delegation?.hasDelegated ?? false,
   }, userText, {
     ...context,
     // 四期 4b 分区化：REPL 传入了渲染器就走 diff（同内容回合只发指针）；
     // 一次性 -p 模式不传，保持逐字全量。
     envFacts: worldState
-      ? worldState.renderTurn({ envFacts: buildCliEnvFacts(conventions, repoMap, verificationEntry) }).envFacts
-      : buildCliEnvFacts(conventions, repoMap, verificationEntry),
+      ? worldState.renderTurn({ envFacts: buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? [])) }).envFacts
+      : buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? [])),
   });
 }
 
@@ -425,7 +430,7 @@ function cliProviderHealContext(args: CliArgs): { provider: string; model: strin
  *  刀 6 CLI 面回流（2026-11-03）：围栏块在文本投影/线框渲染失败时 cliDiagram
  *  记了事件——每回合装配读走（读即清）注入 envFacts 区，模型看到自己上一
  *  回合哪些块没渲染出来。无事件=空串，零注入。 */
-function buildCliEnvFacts(conventions?: string, repoMap?: string, verificationEntry?: string): string {
+function buildCliEnvFacts(conventions?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string): string {
   const parts: string[] = [];
   // 时间基准行常驻（刀A，2026-11-06）：每回合现算现注入，timeContext 设计
   // 意图落地；不再冻进 system 首回合前缀。
@@ -480,6 +485,9 @@ function buildCliEnvFacts(conventions?: string, repoMap?: string, verificationEn
   // 空串（小仓库/无工具面）直接跳过。
   const map = repoMap?.trim();
   if (map) parts.push(map);
+  // 分支事实账本（2026-12 B3.1）：与 GUI 面同源同形；无在飞支时为空串。
+  const branches = branchLedger?.trim();
+  if (branches) parts.push(branches);
   return parts.join('\n\n');
 }
 
@@ -835,7 +843,7 @@ async function runSkillDistillCli(llm: LLMAdapter, instruction: string): Promise
 
 async function runOneShot(args: CliArgs) {
   const { adapter, label } = createAdapter(args);
-  const { harness, tools, sessionId, projectPath, toolsDefs, mcpClient } = await createHarness(args, {
+  const { harness, tools, sessionId, projectPath, toolsDefs, mcpClient, subagentOrchestrator } = await createHarness(args, {
     conventionsPreloaded: () => preloadedNestedSources,
   });
   const hasTools = toolsDefs.length > 0;
@@ -902,7 +910,10 @@ async function runOneShot(args: CliArgs) {
   const assembly = await assembleCliPrompt(analysis.mode, args, toolsDefs, args.prompt, {
     ...workflow.userContext,
     contract: taskContract ? formatTaskContract(taskContract) : undefined,
-  }, mcpClient, undefined, needsDeliveryGate, tools);
+  }, mcpClient, undefined, needsDeliveryGate, tools, {
+    live: subagentOrchestrator?.branchView() ?? [],
+    hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
+  });
   const systemPrompt = assembly.systemPrompt;
   const userTurn = assembly.userPrompt ?? args.prompt;
   const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
@@ -970,7 +981,7 @@ async function runOneShot(args: CliArgs) {
 
 async function runRepl(args: CliArgs) {
   const { adapter, label } = createAdapter(args);
-  const { harness, tools, sessionId, projectPath, toolsDefs, mcpClient } = await createHarness(args, {
+  const { harness, tools, sessionId, projectPath, toolsDefs, mcpClient, subagentOrchestrator } = await createHarness(args, {
     conventionsPreloaded: () => preloadedNestedSources,
   });
   const hasTools = toolsDefs.length > 0;
@@ -1217,7 +1228,10 @@ async function runRepl(args: CliArgs) {
     const assembly = await assembleCliPrompt(analysis.mode, args, toolsDefs, turnInput, {
       ...workflow.userContext,
       contract: taskContract ? formatTaskContract(taskContract) : undefined,
-    }, mcpClient, cliWorldState, needsDeliveryGate, tools);
+    }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
+      live: subagentOrchestrator?.branchView() ?? [],
+      hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
+    });
     const systemPrompt = assembly.systemPrompt;
     const userTurn = assembly.userPrompt ?? input;
 

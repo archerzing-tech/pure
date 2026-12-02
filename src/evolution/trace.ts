@@ -13,6 +13,7 @@ export type TraceEventType =
   | 'cancel_before_dispatch'
   | 'route_decided'
   | 'delegate'
+  | 'branch_steered'
   | 'turn_route_prefetch'
   | 'turn_route_decided'
   | 'soul_override';

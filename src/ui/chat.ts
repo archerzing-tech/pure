@@ -42,6 +42,7 @@ import {
 } from '../shared/conventions';
 import { DEFAULT_AGENTS_MD } from '../shared/defaultAgentsMd';
 import { stripUserTurnContext, wantsHandsOnWorkflow } from '../shared/promptLayers';
+import { renderBranchLedger } from '../shared/branchLedger';
 import { repoMapBubbleText } from '../shared/repoMap';
 import { collectRepoMap } from '../shared/repoMapSource';
 import { collectVerificationEntry } from '../shared/verificationEntrySource';
@@ -71,7 +72,7 @@ import { InterjectOrchestrator } from '../coding-agent/interjectOrchestrator';
 import { foldTaskState, type SideEffectEntry, type TaskStateSnapshot } from '../coding-agent/taskState';
 import { appendTrace } from '../evolution/trace';
 import { sanitizeSkillName } from './skillHub';
-import { type SteerTarget, matchInFlightBranch } from '../shared/steerTargeting';
+import { type SteerTarget, matchInFlightBranch, steerDeliversTo } from '../shared/steerTargeting';
 import { SteerBus } from '../coding-agent/steerBus';
 import { DelegationControlPlane } from '../coding-agent/delegationControl';
 import { FoldInLedger } from '../coding-agent/foldInLedger';
@@ -1257,7 +1258,7 @@ function buildSystemPrompt(hasWorkspace: boolean, temporaryWorkspace = false, co
  * 缓存地基刀A（2026-11-06）吞并两件回合级事实：时间基准行（每回合现算现注入,
  * timeContext 设计意图在此真正落地——冻进 system 时首回合日期会被用到会话结束）
  * 与本会话网络熔断注（随熔断发生逐轮出现,不再让跨会话前缀互不一致）。 */
-function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string): string {
+function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string): string {
   const parts: string[] = [];
   // 时间基准行常驻：时间是每回合都要校准的参考点（timeContext.ts 顶部定调）。
   const time = formatTimeContextLine(currentTimeContext()).trim();
@@ -1303,6 +1304,11 @@ function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFa
   // 地图是纯开销。扫描失败返回空串，环境事实照旧。
   const map = repoMap?.trim();
   if (map) parts.push(map);
+  // 分支事实账本（2026-12 B3.1）：模型自己派出去的支，此前只有插话裁决器
+  // 看得到 call_id——模型想用 stop_branch 点名只能靠用户转述。有在飞支才
+  // 出现（无支零注入），措辞是花名册不是命令。
+  const branches = branchLedger?.trim();
+  if (branches) parts.push(branches);
   return parts.join('\n\n');
 }
 
@@ -3667,6 +3673,14 @@ export class ChatController {
   private persistStats(): void {
     saveSessionStats(this.sessionId, this.sessionStats);
     this.onStatsChanged?.(this.sessionStats);
+  }
+
+  /** 压缩埋点（2026-12）：压缩是缓存前缀最大的破坏源，次数必须落进
+   *  sessionStats（stats.json），与同一份 usage 里的命中率同屏可比。
+   *  只在压缩真发生（引擎 done 事件 / idle 预压实改动了窗口）时调用。 */
+  private recordCompaction(): void {
+    this.sessionStats.compactions = (this.sessionStats.compactions ?? 0) + 1;
+    this.persistStats();
   }
 
   /** 回合落定三件套一次提交：耗时账入 turnTimings、转录增量落 turn_messages、
@@ -6278,6 +6292,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // S2 第一刀 — 队列本体已抽住宿主无关的 SteerBus（语义真相一份）；
         // 这里只剩 GUI 特有的折入铺排，经父边界回调缝交给 bus（bus 不猜
         // 在飞状态，回调里自己判）。
+        // B3.2：模型 steer_branch 走同一条队列（定向 target），用户插话优先。
+        enqueueSteer: (target, message) => this.steerBus.enqueue({ message, target, displayText: '' }),
+        hasPendingUserSteer: (callId, branchName) => this.steerBus.entries().some((entry) =>
+          Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
         takeSteerMessages: async (recipient) => {
           // 分支拉取不铺排折入（bus 的身份检查本来会跳过回调）；早派 hold
           // 也只该等在父边界——分支的 THINK 不为别人的追加买单（刀 2.2）。
@@ -7618,6 +7636,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 核对）。只在真正附了图时出现——小仓库一次 list_files 就看完，没有图
       // 可给，气泡也就不该凭空多一行。
       if (repoMap) this.addStatusBubble(repoMapBubbleText(repoMap), false, false, 'info', repoMap);
+      // B3.1：分支事实账本随 envFacts 进模型上下文（有在飞支才非空）。
+      const branchLedger = renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
       const assembly = promptAssembler.assemble({
         surface: 'gui',
         capabilities: buildGuiCapabilities(!!effectiveWorkspace, usingTemporaryWorkspace, { imageGeneration: imageGen, hasImageAttachment: (userMessageAttachments?.length ?? 0) > 0 }),
@@ -7646,6 +7666,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // fire when delegation is actually possible. Without a workspace there
         // are no subagent tools — don't tell the model to delegate.
         hasSubagents: !!effectiveWorkspace,
+        // B3.5（2026-12）：机制段不再由请求措辞的规模正则决定，而是由
+        // 「本会话真的派过支」这个宿主事实决定——派过之后每一轮都需要它
+        // 来编排/改向；首次委派的形状由委派工具描述承载。
+        hasDelegationActivity: codingAgent.subagentOrchestrator.hasDelegated(),
       }, userText, {
         // 四期 4b 分区化：世界状态分区走 diff 渲染——与上一回合相同的分区
         // 只发一行指针（近零 token），变了自然全量重发。buildProtocol/plan/
@@ -7653,7 +7677,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ...this.worldState.renderTurn({
           // P2 下沉：惯例 + 运行时 + 网络 + shell 走 user turn（envFacts），
           // `conventions` is in scope from the pre-analysis build above.
-          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry),
+          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger),
           buildProtocol: userBuildProtocol,
           plan: userPlan,
           contract: taskContract ? formatTaskContract(taskContract) : undefined,
@@ -7869,6 +7893,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 dismissThinkingHint(thinkingCard, HINT_LINGER_MS);
               }
               this.scrollUi(chatEl);
+            } else if (event.payload.stage === 'done') {
+              // 埋点：done 只在窗口真被改写后发出（消息数组换了引用），这里
+              // 是主动预压缩与被动压缩两条路的共同落点。idle 预压缩不走
+              // 引擎事件，单独在 scheduleBackgroundPreCompaction 里记。
+              this.recordCompaction();
             }
             break;
           }
@@ -10193,6 +10222,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 淘汰过历史（evictedMessages>0）就让分区指针全部失效——
               // 指针引用的全量拷贝可能正好在被淘汰的那段里。
               if (compaction.evictedMessages > 0) this.worldState.reset();
+              // idle 预压缩不走引擎的 ContextCompactRetry，改动同样要计数。
+              if (compaction.messages !== compactionInput) this.recordCompaction();
             }
           } catch {
             // Background pre-compaction must never break the session.

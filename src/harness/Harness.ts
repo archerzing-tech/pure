@@ -178,6 +178,8 @@ export interface HarnessConfig {
   /** 后台委派端口（2026-11-18 档二，见 EngineContext）：宿主的子代理编排器
    *  实现它（在飞账 / 结算队列）。不接 = 委派一律同步占住批次。 */
   detachedBranches?: EngineContext['detachedBranches'];
+  /** 在飞支账本（见 EngineContext）：宿主注入 branchView 的渲染闭包。 */
+  liveBranchFacts?: EngineContext['liveBranchFacts'];
   /** E1.1 lesson reflector tuning; omitted = defaults (enabled, 20/day,
    * multi-step threshold 3 tool calls). */
   reflection?: ReflectionConfig;
@@ -522,6 +524,8 @@ export class Harness {
       isDelegationCall: this.config.isDelegationCall,
       // 后台委派端口：配平点取结果、终局前等收齐。
       detachedBranches: this.config.detachedBranches,
+      // 在飞支账本：HANDOVER 收尾陈述要看得见还没回来的支。
+      liveBranchFacts: this.config.liveBranchFacts,
       tools: this.config.tools,
       toolsDefs: this.currentToolsDefs(),
       toolsDefsProvider: this.config.toolsDefsProvider,

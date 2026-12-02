@@ -22,7 +22,6 @@ import {
   INSERTION_PROTOCOL_PROMPT,
   LEDGER_PROTOCOL_PROMPT,
   MULTI_AGENT_MECHANICS_PROMPT,
-  PARALLEL_FIRST_DIRECTIVE,
   ROUTING_ESSENTIALS,
   SVG_OUTPUT_PROMPT,
   CODING_TONE_PROMPT,
@@ -42,7 +41,6 @@ import {
   INVESTIGATION_PROMPT,
   wantsCapabilityLadder,
   PARALLEL_SCOPE_NOTE,
-  wantsDelegationScale,
   wantsHandsOnWorkflow,
   type UserTurnContext,
 } from './promptLayers';
@@ -100,6 +98,9 @@ export interface PromptAssemblyContext {
    * delegate — set by each surface (GUI: has a workspace; CLI: subagents
    * registered). */
   hasSubagents?: boolean;
+  /** 本会话是否真的发生过委派（2026-12 B3.5）：机制细则的在场判据。
+   *  宿主事实，不来自请求措辞——首次委派的形状住委派工具描述。 */
+  hasDelegationActivity?: boolean;
   /** The actual provider/model requested for this turn, distinct from the app identity. */
   modelIdentity?: { provider: string; model: string };
   /**
@@ -356,24 +357,19 @@ function buildRequestDetailFragments(
   userText: string | undefined,
 ): PromptFragment[] {
   const text = userText ?? '';
-  const scale = wantsDelegationScale(text, context.mode);
   return [
-    // 2026-11-22：并行不再常驻。规模命中时给完整立场，否则只留一条成本事实
-    // ——单文件/单链路的活留在主线（见 promptLayers 的 judgment note）。
-    fragment(
-      'parallel_first',
-      context.hasSubagents && scale ? PARALLEL_FIRST_DIRECTIVE : '',
-      60,
-    ),
+    // 2026-12 B3.5：常驻只留成本事实（独立工作并行、有依赖按序、单文件留
+    // 主线）。机制细则在本会话真的派过支之后进场——不再用请求正则替模型
+    // 判「这个活该不该拆」（判例两侧都翻过车）。
     fragment(
       'parallel_scope',
-      context.hasSubagents && !scale ? PARALLEL_SCOPE_NOTE : '',
+      context.hasSubagents ? PARALLEL_SCOPE_NOTE : '',
       60,
     ),
     fragment('capability_gap_ladder', wantsCapabilityLadder(text) ? CAPABILITY_GAP_LADDER : '', 59),
     fragment(
       'multi_agent_mechanics',
-      context.hasSubagents && scale ? MULTI_AGENT_MECHANICS_PROMPT : '',
+      context.hasSubagents && context.hasDelegationActivity ? MULTI_AGENT_MECHANICS_PROMPT : '',
       // 59（2026-11-16）：58 排在预算裁剪的牺牲区——长任务恰恰是工具表最大、
       // 最容易把这块挤掉的回合，而它缺席的代价是 fan-out 变逐个串行（真机
       // bug3）。与 capability_gap_ladder 同档，仅次于常驻的 parallel_first。

@@ -520,6 +520,11 @@ export interface EngineContext {
    *  支在飞则先等收齐再重入 THINK——「回合不能带着自己派出去的支收尾」是
    *  物理不变量，不是教学。不设 ⇒ 旧行为（委派一律同步占住批次）。 */
   detachedBranches?: DetachedBranchPort;
+  /** 在飞支账本（2026-12 B3.1）：宿主给出的「此刻有哪些支」事实渲染。
+   *  与 user turn 的 envFacts 同一份来源，区别是引擎在它自己向模型陈述现状的
+   *  内部指令里（当前是 HANDOVER）引用——收尾总结在支还在飞时不能写成做完。
+   *  无在飞支时返回空串；不设 = 不注入（旧行为）。 */
+  liveBranchFacts?: () => string;
 }
 
 export interface LockManager {

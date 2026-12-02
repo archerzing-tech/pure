@@ -2671,6 +2671,9 @@ function renderSessionStats() {
   setText('stat-cache-rate', rate === null ? '—' : `${rate}%`);
   setText('stat-cache-hit', formatTokens(hit));
   setText('stat-cache-miss', formatTokens(miss));
+  // 压缩埋点（2026-12）：次数与命中率同屏——压缩是前缀失效的最大来源，
+  // 两者放在一起才看得出来「命中率掉是因为压过」。
+  setText('stat-compactions', String(stats.compactions ?? 0));
   const bar = document.getElementById('stat-cache-bar');
   if (bar) bar.style.width = rate === null ? '0%' : `${Math.max(2, Math.min(100, rate))}%`;
 

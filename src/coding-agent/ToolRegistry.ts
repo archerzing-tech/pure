@@ -463,6 +463,11 @@ export class ToolRegistry implements ToolAdapter {
     if (toolCall.function.name === 'stop_branch' && this.subagentExecutor) {
       return this.subagentExecutor.execute(toolCall, signal);
     }
+    // steer_branch（B3.2）同构：模型改向只在宿主给了转向通路时出现在清单，
+    // 执行转发编排器（其 execute 顶部按名短路）。不设权限卡（改向不破坏）。
+    if (toolCall.function.name === 'steer_branch' && this.subagentExecutor) {
+      return this.subagentExecutor.execute(toolCall, signal);
+    }
     // request_plan（决策边界刀 2，2026-11-07）同构转发：宿主 PlanControl
     // 桥接规划编排（planByThinking + 出卡），规划产物随工具结果回填。同样
     // 放在 known 检查之前——它天然不在公共/委派 defs 里。不设权限卡（规划

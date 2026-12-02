@@ -73,6 +73,26 @@ function withDetachSchema(inputSchema: Record<string, unknown>): Record<string, 
   return { ...inputSchema, properties: { ...existing, detach: DETACH_INPUT_SCHEMA } };
 }
 
+/** 保留参数 budget（2026-12 B-P1）：模型在宿主硬上限内调低这一支的预算。
+ *  与其把话放进每个角色的描述（模型看得见的是工具 description，不是别的
+ *  角色），集中注入让全部委派工具同形。 */
+const BUDGET_INPUT_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  description: '可选：为这一支分配预算（只能调低，宿主硬上限不可越过）。maxTurns = 最多推理轮数；maxTokens = 累计 token；maxWallMs = 总墙钟毫秒。钳制结果会随委派结果一并回告。',
+  properties: {
+    maxTurns: { type: 'number', description: '这一支最多跑几轮推理（正整数）。' },
+    maxTokens: { type: 'number', description: '这一支累计可用的 token 上限（正整数）。' },
+    maxWallMs: { type: 'number', description: '这一支的总墙钟上限，毫秒（正整数）。' },
+  },
+};
+
+function withBudgetSchema(inputSchema: Record<string, unknown>): Record<string, unknown> {
+  const props = inputSchema.properties;
+  const existing = props && typeof props === 'object' && !Array.isArray(props) ? props : {};
+  if ('budget' in existing) return inputSchema;
+  return { ...inputSchema, properties: { ...existing, budget: BUDGET_INPUT_SCHEMA } };
+}
+
 /**
  * A single progress snapshot emitted by the orchestrator while a subagent runs.
  * The host UI turns these into a live "which agent is working" view.
@@ -171,6 +191,81 @@ export interface SubagentProgress {
  * review (read several files, write a structured verdict) needs, so the
  * reviewer always aborted mid-review — is locked by a unit test. Most roles
  * stay tighter via their own `defaultTimeoutMs` AbortSignal. */
+export interface DelegationBudgetClamp {
+  budget: BudgetConfig;
+  /** 请求值与宿主上限不一致时的逐项回告（空 = 完全按请求或未请求）。 */
+  notes: string[];
+  /** 只有显式请求了 maxWallMs 时才有值：这一支的「父等多久」。
+   *  未请求时不要拿它覆盖角色的 defaultTimeoutMs——分段切片本来就靠
+   *  defaultTimeoutMs / hardMaxTime 的比值决定能跑几段。 */
+  wallMs?: number;
+  /** 请求非法时的诚实理由；调用方应直接拒绝这次委派，不静默改成默认值。 */
+  invalid?: string;
+}
+
+function compactBudgetNumber(value: number): string {
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`;
+  if (value >= 1_000) return `${Number((value / 1_000).toFixed(1))}k`;
+  return String(value);
+}
+
+/**
+ * 委派预算的下放与钳制（2026-12 B-P1）：模型可以调低一支的预算，不能越过
+ * 宿主硬上限。钳制必须逐项回告——只钳不报，模型会以为额度放开了。
+ * 纯函数：不改 base，不改 raw。
+ */
+export function clampDelegationBudget(base: BudgetConfig, raw: unknown): DelegationBudgetClamp {
+  const budget: BudgetConfig = { ...base };
+  if (raw === undefined || raw === null) return { budget, notes: [] };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { budget, notes: [], invalid: 'budget 必须是对象：{ maxTurns?, maxTokens?, maxWallMs? }。' };
+  }
+  const request = raw as Record<string, unknown>;
+  const notes: string[] = [];
+
+  const readPositive = (key: 'maxTurns' | 'maxTokens' | 'maxWallMs'): number | undefined | { error: string } => {
+    const value = request[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      return { error: `budget.${key} 必须是正数（收到 ${String(value)}）。` };
+    }
+    return key === 'maxTurns' ? Math.max(1, Math.floor(value)) : Math.floor(value);
+  };
+
+  const apply = (
+    key: 'maxTurns' | 'maxTokens' | 'maxWallMs',
+    ceiling: number,
+    field: 'maxTurns' | 'maxTotalTokens' | 'maxExecutionTime',
+  ): string | undefined => {
+    const requested = readPositive(key);
+    if (requested === undefined) return undefined;
+    if (typeof requested === 'object') return requested.error;
+    if (requested > ceiling) {
+      notes.push(`budget ${key} ${compactBudgetNumber(requested)} → clamped ${compactBudgetNumber(ceiling)} (host ceiling)`);
+      budget[field] = ceiling;
+    } else {
+      budget[field] = requested;
+    }
+    return undefined;
+  };
+
+  const turnError = apply('maxTurns', base.maxTurns, 'maxTurns');
+  if (turnError) return { budget, notes: [], invalid: turnError };
+  const tokenError = apply('maxTokens', base.maxTotalTokens, 'maxTotalTokens');
+  if (tokenError) return { budget, notes: [], invalid: tokenError };
+  const wallError = apply('maxWallMs', base.maxExecutionTime, 'maxExecutionTime');
+  if (wallError) return { budget, notes: [], invalid: wallError };
+  const wallMs = request.maxWallMs === undefined ? undefined : budget.maxExecutionTime;
+
+  // 总墙钟被调低时，单片时间不能比总时长还长（分段切片按 hardMaxTime 算）。
+  if (budget.hardMaxTime !== undefined) {
+    budget.hardMaxTime = Math.min(budget.hardMaxTime, budget.maxExecutionTime);
+  } else if (budget.maxExecutionTime < base.maxExecutionTime) {
+    budget.hardMaxTime = budget.maxExecutionTime;
+  }
+  return { budget, notes, ...(wallMs !== undefined ? { wallMs } : {}) };
+}
+
 export function deriveSubagentBudget(parent: BudgetConfig): BudgetConfig {
   return {
     maxTurns: Math.min(parent.maxTurns, 20),
@@ -252,6 +347,13 @@ export interface SubagentOrchestratorConfig {
    * broadcast remark is copied to every working branch and still consumed by
    * the parent at the confluence round. */
   takeSteerMessages?: (recipient?: import('../shared/steerTargeting').SteerRecipient) => Message[] | Promise<Message[]>;
+  /** B3.2 模型改向：把一条定向 steer 投进宿主的转向队列（与用户插话同一条
+   *  总线、同一套定向语义）。缺席 = steer_branch 不进模型清单——投递通路
+   *  不存在时亮这个工具，等于给模型一个只会失败的把手。 */
+  enqueueSteer?: (target: import('../shared/steerTargeting').SteerTarget, message: Message) => void;
+  /** B3.2 用户插话优先：该支是否已有待消费的用户 steer。模型自己的改向
+   *  不算（否则自锁）；宿主闭包自己筛，编排器只问一句。 */
+  hasPendingUserSteer?: (callId: string, branchName: string) => boolean;
   /** 阶段 13.3 — role name → 进化 overlay 文本（~/.pure/personas/<role>.overlay.md）。
    * 命中的角色在 spawn 时把 overlay 追加在 base persona 之后（只增补，不重写）；
    * 无命中的角色 prompt 逐字节不变。宿主装载（启动扫描），运行中不热删。 */
@@ -294,7 +396,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
    * 按它定向叫停；结算出账后即删（暂停支的续跑 = 同参重派新调用，新账
    * 本）。这是「能 abort 的把手」账本，别与宿主 agentActivities（观测投
    * 影）混同。 */
-  private readonly branches = new Map<string, { controller: AbortController; machine: BranchLifecycle; inputSnippet?: string; role?: string }>();
+  private readonly branches = new Map<string, { controller: AbortController; machine: BranchLifecycle; inputSnippet?: string; role?: string; startedAt: number; tokensUsed: number }>();
+  /** 本会话是否真的派过支（2026-12 B3.5）：机制教学不再按请求措辞的规模
+   *  正则决定，而是按这个宿主事实——派过一次之后，编排/改向/收执的细则
+   *  才值得每轮都在场。停支/续跑都不清零：会话内事实。 */
+  private delegatedOnce = false;
   /** 权限闸前预出卡（2026-11-16 bug1）：callId → 预分配的 agentId。rail 卡的
    *  出生时刻此前被压在权限批准之后（onStart 在 ToolRegistry 的权限闸之后
    *  才发），同批多支委派的卡逐张跟着权限审批冒出来，看起来像没并行。闸前
@@ -404,7 +510,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         //  - relay（北极星第 5 步）：同一条消息里声明串行依赖链，协调器按
         //    拓扑序交接；
         //  - detach（2026-11-18 档二）：后台执行开关，默认 true。
-        input_schema: withDetachSchema(withRelaySchema(def.input_schema)),
+        input_schema: withBudgetSchema(withDetachSchema(withRelaySchema(def.input_schema))),
       });
     }
     return tools;
@@ -553,10 +659,24 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
    */
   async execute(toolCall: ToolCall, parentSignal?: AbortSignal): Promise<ToolResult> {
     const def = this.defs.get(toolCall.function.name);
-    if (toolCall.function.name === STOP_BRANCH_TOOL_NAME || !def) {
+    if (toolCall.function.name === STOP_BRANCH_TOOL_NAME
+      || toolCall.function.name === STEER_BRANCH_TOOL_NAME
+      || !def) {
       return this.runDelegation(toolCall, parentSignal);
     }
     const args = parseToolArguments(toolCall.function.arguments);
+    // B-P1：非法预算在“受理”之前就想掉——不能先给一张已受理收执、再在
+    // 后台把它拒掉，那会让模型误以为活已经派出去了。
+    const budgetPlan = clampDelegationBudget(this.subagentBudget(), args.budget);
+    if (budgetPlan.invalid) {
+      return {
+        id: toolCall.id,
+        toolName: def.name,
+        error: `${budgetPlan.invalid} 这次委派没有派出——修正 budget 后重派。`,
+        success: false,
+        duration: 0,
+      };
+    }
     const sessionId = this.config.stateStore
       ? SubagentOrchestrator.stableSessionId(this.config.parentSessionId, def.name, args)
       : undefined;
@@ -570,7 +690,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       return this.acceptedReceipt(toolCall, def, { liveCallId });
     }
     if (!this.shouldDetach(args)) return this.runDelegation(toolCall, parentSignal);
-    return this.startDetached(toolCall, def, sessionId, parentSignal);
+    return this.startDetached(toolCall, def, sessionId, parentSignal, budgetPlan.notes);
   }
 
   private shouldDetach(args: Record<string, unknown>): boolean {
@@ -591,6 +711,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     def: SubagentDefinition,
     sessionId: string | undefined,
     parentSignal?: AbortSignal,
+    budgetNotes: string[] = [],
   ): ToolResult {
     // 卡的 run id 从受理那一刻就要定下来：预出卡给了就复用，补给 runDelegation
     // （它从 queuedAgentIds 取同一枚并出账）。
@@ -624,7 +745,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         duration: 0,
       });
     });
-    return this.acceptedReceipt(toolCall, def, { agentId });
+    return this.acceptedReceipt(toolCall, def, { agentId, budgetNotes });
   }
 
   /** 受理收执：success:true 是配对契约的要求（每条 tool_call 必须有结果），
@@ -632,11 +753,12 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
   private acceptedReceipt(
     toolCall: ToolCall,
     def: SubagentDefinition,
-    opts: { agentId?: string; liveCallId?: string } = {},
+    opts: { agentId?: string; liveCallId?: string; budgetNotes?: string[] } = {},
   ): ToolResult {
-    const output = opts.liveCallId
+    const budgetNote = opts.budgetNotes?.length ? `\nbudget: ${opts.budgetNotes.join('；')}` : '';
+    const output = (opts.liveCallId
       ? `同一个任务已经在后台跑了（call_id=${opts.liveCallId}），没有重复派工——它的真实产出会作为一条内部消息出现，不必轮询，也不要换个参数再派一次。`
-      : `已受理，正在后台跑（agent ${opts.agentId}）。这一条只是受理收执，不是产出：它的真实结果会在后面的步骤里以一条内部消息送到你面前。不要用相同参数再派一次，也不要轮询——继续做你手上的事（或把当前能定的部分做定、给出能给的答复），引擎会在收尾前等它回来。趁这段空档，用你自己的话跟用户说一句你接下来做什么（别套固定句式；真没别的活就直说在等它）。`;
+      : `已受理，正在后台跑（agent ${opts.agentId}）。这一条只是受理收执，不是产出：它的真实结果会在后面的步骤里以一条内部消息送到你面前。不要用相同参数再派一次，也不要轮询——继续做你手上的事（或把当前能定的部分做定、给出能给的答复），引擎会在收尾前等它回来。趁这段空档，用你自己的话跟用户说一句你接下来做什么（别套固定句式；真没别的活就直说在等它）。`) + budgetNote;
     return {
       id: toolCall.id,
       toolName: def.name,
@@ -668,6 +790,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     if (toolCall.function.name === STOP_BRANCH_TOOL_NAME) {
       return this.executeStopBranchTool(toolCall);
     }
+    // 模型改向（B3.2）：同样按名短路——它不是一次新委派，不建账、不清零。
+    if (toolCall.function.name === STEER_BRANCH_TOOL_NAME) {
+      return this.executeSteerBranchTool(toolCall);
+    }
 
     if (!def) {
       return {
@@ -678,6 +804,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         duration: 0,
       };
     }
+    // 走到这里才算是真委派：stop_branch/未知工具不算（它们不是派支）。
+    this.delegatedOnce = true;
 
     // Recursion budget: refuse to nest deeper than maxDepth (default 1).
     const maxDepth = this.config.maxDepth ?? 1;
@@ -692,6 +820,21 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       };
     }
 
+    // B-P1 预算下放：在宿主硬上限内按请求钳制；非法请求在派工前拒掉。
+    const args = parseToolArguments(toolCall.function.arguments);
+    const budgetPlan = clampDelegationBudget(this.subagentBudget(), args.budget);
+    if (budgetPlan.invalid) {
+      return {
+        id: toolCall.id,
+        toolName: def.name,
+        error: `${budgetPlan.invalid} 这次委派没有派出——修正 budget 后重派。`,
+        success: false,
+        duration: 0,
+      };
+    }
+    const delegationBudget = budgetPlan.budget;
+    const budgetNote = budgetPlan.notes.join('；');
+
     // 生命周期账本 + abort 把手（第 2 期分支中断）：每个受理的委派一支账。
     // machine 是 status/lifecycle 的唯一写手（结算处统一 describe()），branch
     // controller 并进 combinedSignal——abortBranch 只点这一支的火。
@@ -699,7 +842,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     const branchController = new AbortController();
     // role（def.description）进注册表：branchView 供宿主点名匹配面用——
     // 「不要评审了」的「评审」未必在任务书开头，角色描述里往往就有。
-    this.branches.set(toolCall.id, { controller: branchController, machine, role: def.description });
+    this.branches.set(toolCall.id, { controller: branchController, machine, role: def.description, startedAt: Date.now(), tokensUsed: 0 });
 
     // Per-call tool trace: keyed by the subagent's internal toolCallId so
     // parallel tool calls inside one round cannot clobber each other. Derived
@@ -738,7 +881,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // return value (the ToolResult handed back to the parent agent) is never
     // touched by these callbacks, so message pass-through stays intact.
     const progress = this.config.progress;
-    const timeoutMs = def.defaultTimeoutMs;
+    // 模型显式调低的墙钟才是「父等多久」；没请求就保留角色的
+    // defaultTimeoutMs（分段切片的段数依赖它，不能被硬预算通知改掉）。
+    const timeoutMs = Math.min(def.defaultTimeoutMs, budgetPlan.wallMs ?? def.defaultTimeoutMs);
     let progressSequence = 0;
     const nextProgressMeta = (): Pick<SubagentActivity, 'sequence' | 'lastUpdatedAt'> => ({
       sequence: ++progressSequence,
@@ -771,9 +916,6 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       }
     };
 
-    // Parse args — slightly-broken LLM JSON is repaired first, so a single
-    // trailing comma or unquoted key no longer drops the whole prompt payload.
-    const args = parseToolArguments(toolCall.function.arguments);
     // 最小 trace：委派启动
     try { appendTrace({ type: 'delegate', subagentId: toolCall.id, reason: toolCall.function.name, snippet: this.inputSnippet(args).slice(0, 60) }); } catch {}
     // 注册表补点名匹配面（第 2 期）：branchView 的 snippet 供宿主按主题
@@ -856,7 +998,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // 仍归父宿主（needsCompaction / compactBeforeSend 不接），子代理只拿超时
     // 救援这一刀。窗口取子代理自己的预算（deriveSubagentBudget 已压到
     // ≤100k），不借父会话窗口——小任务不该按大窗口放行。
-    const subagentContextBudget = this.subagentBudget();
+    const subagentContextBudget = delegationBudget;
     const subagentCompactor = new ContextEngine({
       maxMessages: 20,
       maxTokens: subagentContextBudget.maxTotalTokens,
@@ -997,7 +1139,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       // The role's defaultTimeoutMs stays the TOTAL wall the parent waits —
       // this loop is what makes "ran out of time" mean "keep going" rather
       // than "failed, hope the parent model re-delegates".
-      const segmentBudget = this.subagentBudget();
+      const segmentBudget = delegationBudget;
       const segmentSliceMs = segmentBudget.hardMaxTime ?? segmentBudget.maxExecutionTime;
       const maxSegments = Math.max(1, Math.min(5, Math.ceil(timeoutMs / segmentSliceMs)));
       const SEGMENT_RESUME_HINT = '[system] Your previous work slice ended (its time budget ran out). Nothing is broken — continue EXACTLY where the transcript above leaves off: do not restart, do not redo completed steps; finish the remaining work and deliver the final result.';
@@ -1009,7 +1151,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       segmentLoop: while (true) {
         segment++;
         kickWatchdog();
-        const budget = segment === 1 ? segmentBudget : this.subagentBudget();
+        // 每段拿一份拷贝：引擎内部会记账，不能跨段共享同一个对象。
+        const budget: BudgetConfig = { ...segmentBudget };
         const ctx: EngineContext = { ...baseCtx, budget };
         if (segment > 1) {
           // Re-mark the roster card active so a slice boundary never reads as
@@ -1040,6 +1183,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         }
         if (event.type === 'TokenDelta') {
           tokensUsed++;
+          // B3.1：在飞账本的 token 字段与活动卡同源——模型看账本就能比较
+          // 各支的消耗量级，不必另问一支「你跑了多少」。
+          const registered = this.branches.get(toolCall.id);
+          if (registered) registered.tokensUsed = tokensUsed;
           kickWatchdog();
         } else if (event.type === 'StateChange') {
           kickWatchdog();
@@ -1137,6 +1284,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               tokensUsed,
               usage,
               memoryInjected,
+              // B-P1：钳制回告随正常完成的结果一起回给模型（未钳制则无此字段）。
+              ...(budgetNote ? { budget: budgetNote } : {}),
             },
             success: true,
             duration: done(0),
@@ -1327,6 +1476,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         output: finalOutput,
         duration: done(0),
         tokensUsed,
+        // 只在真发生过钳制时出现（未传 budget 的委派结果形状逐字节不变）。
+        ...(budgetNote ? { budget: budgetNote } : {}),
       };
 
       return {
@@ -1382,10 +1533,17 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     return true;
   }
 
+    /** 本会话是否已发生过委派（B3.5 的机制段在场判据；渲染层无需知道细节）。 */
+  hasDelegated(): boolean {
+    return this.delegatedOnce;
+  }
+
   /** 在飞分支的只读视图（宿主点名寻址可用的权威面；宿主 agentActivities 是
-   * 它的观测投影，不是反过来）。inputSnippet 是按主题点名的匹配面——名字
-   * 是代号，主题在任务书里；role 是角色描述，同一匹配面的另一半。 */
-  branchView(): Array<{ callId: string; agentName: string; state: BranchState; cause?: string; inputSnippet?: string; role?: string }> {
+   *  它的观测投影，不是反过来）。inputSnippet 是按主题点名的匹配面——名字
+   *  是代号，主题在任务书里；role 是角色描述，同一匹配面的另一半。
+   *  elapsedMs / tokensUsed 是账本的量级事实（B3.1）：时长在取快照时现算，
+   *  纯渲染层不读时钟。 */
+  branchView(): Array<{ callId: string; agentName: string; state: BranchState; cause?: string; inputSnippet?: string; role?: string; elapsedMs?: number; tokensUsed?: number }> {
     return Array.from(this.branches.entries()).map(([callId, entry]) => ({
       callId,
       agentName: entry.machine.agentName,
@@ -1393,6 +1551,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       cause: entry.machine.cause(),
       inputSnippet: entry.inputSnippet,
       role: entry.role,
+      elapsedMs: Math.max(0, Date.now() - entry.startedAt),
+      tokensUsed: entry.tokensUsed,
     }));
   }
 
@@ -1407,9 +1567,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     return this.branchView().filter((b) => b.state === 'delegating' || b.state === 'running' || b.state === 'pausing');
   }
 
-  /** 模型清单追加面：有在飞支时暴露 stop_branch，无支零噪音。 */
+  /** 模型清单追加面：有在飞支时暴露分支控制工具，无支零噪音。
+   *  steer_branch 只在宿主给了投递通路时在场（没有总线就发不出去）。 */
   branchControlToolDefs(): ToolDefinition[] {
-    return this.liveBranches().length > 0 ? [STOP_BRANCH_TOOL_DEF] : [];
+    if (this.liveBranches().length === 0) return [];
+    return this.config.enqueueSteer ? [STOP_BRANCH_TOOL_DEF, STEER_BRANCH_TOOL_DEF] : [STOP_BRANCH_TOOL_DEF];
   }
 
   /** stop_branch 执行器：call_id 精确核实（在飞账本命中），pause/abort 走
@@ -1446,6 +1608,53 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       duration: Date.now() - startTime,
     };
   }
+
+  /** steer_branch 执行器（B3.2）：call_id 精确核实 → 用户插话优先 → 定向投递
+   *  到宿主的转向队列。改向不重启分支、不动生命周期、不新开 tool 配对。 */
+  private executeSteerBranchTool(toolCall: ToolCall): ToolResult {
+    const startTime = Date.now();
+    const base = { id: toolCall.id, toolName: STEER_BRANCH_TOOL_NAME };
+    let parsed: { call_id?: string; callId?: string; instruction?: string; reason?: string } = {};
+    try {
+      parsed = JSON.parse(toolCall.function.arguments || '{}') as typeof parsed;
+    } catch {
+      // fall through to the missing-field errors below
+    }
+    const callId = (parsed.call_id ?? parsed.callId ?? '').trim();
+    const instruction = (parsed.instruction ?? '').trim();
+    const live = this.liveBranches();
+    const liveList = live.map((b) => `${b.callId}（${b.agentName}）`).join(', ') || '（当前没有在飞的委派支）';
+    const fail = (error: string): ToolResult => ({ ...base, error, success: false, duration: Date.now() - startTime });
+    if (!this.config.enqueueSteer) {
+      return fail('This host has no steering channel wired, so a running branch cannot be redirected from here. Do the work on the main line instead.');
+    }
+    if (!callId) return fail(`call_id is required — copy it EXACTLY from your own delegation tool call or the live_branches roster. Live branches right now: ${liveList}.`);
+    if (!instruction) return fail('instruction is required — say what the branch should do differently from now on.');
+    const branch = live.find((b) => b.callId === callId);
+    if (!branch) return fail(`No live branch with call_id=${callId} — it may have already finished or been stopped. Live branches right now: ${liveList}.`);
+    // 用户意志优先（B3.2 契约）：模型改向不得覆盖尚未消化的用户插话。
+    if (this.config.hasPendingUserSteer?.(callId, branch.agentName)) {
+      return fail(`Branch ${callId}（${branch.agentName}）already has a pending message from the user — the user's words win, so this steer was not delivered. Try again after that round is consumed, or put the new direction into the next delegation.`);
+    }
+    const reason = parsed.reason?.trim();
+    const message: Message = {
+      role: 'user',
+      internal: true,
+      content: `COURSE CHANGE (from the orchestrator, not the user): ${instruction}${reason ? `\nWhy: ${reason}` : ''}\nAdjust what you are doing from here; keep completed work, do not restart from scratch.`,
+    };
+    try {
+      this.config.enqueueSteer({ branchCallId: callId, branchName: branch.agentName }, message);
+    } catch (err) {
+      return fail(`改向指令投递失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+    try { appendTrace({ type: 'branch_steered', subagentId: callId, reason, snippet: instruction.slice(0, 60) }); } catch {}
+    return {
+      ...base,
+      success: true,
+      result: `已把改向指令送达「${branch.agentName}」（call_id=${callId}）：它会在下一轮推理前看到，分支不重启、已完成的活保留。`,
+      duration: Date.now() - startTime,
+    };
+  }
 }
 
 // ── Built-in subagent definitions ──
@@ -1453,6 +1662,21 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
 // 分支控制工具定义（stop_branch）：手脚说明——call_id 的两个真实出处（自己的
 // 委派调用 / 插话附注）+ pause/abort 语义。不写「何时该停」的流程规则（决策
 // 边界判据：何时归模型）。条件在场由 branchControlToolDefs 控制。
+export const STEER_BRANCH_TOOL_NAME = 'steer_branch';
+const STEER_BRANCH_TOOL_DEF: ToolDefinition = {
+  name: STEER_BRANCH_TOOL_NAME,
+  description: 'Redirect one delegated branch that is already running: give it a new instruction without restarting it. Copy call_id EXACTLY from your own delegation tool call or from the live_branches roster. The instruction reaches that branch\'s next reasoning round; work already completed is kept. If the user already queued a message for that branch, the user\'s words win and this returns so — do not try to override them.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      call_id: { type: 'string', description: 'Exact call_id of the live branch to redirect (as shown in your delegation tool call or the live_branches roster).' },
+      instruction: { type: 'string', description: 'What the branch should do differently from now on.' },
+      reason: { type: 'string', description: 'Optional short reason, carried as context in the delivered message.' },
+    },
+    required: ['call_id', 'instruction'],
+  },
+};
+
 export const STOP_BRANCH_TOOL_NAME = 'stop_branch';
 const STOP_BRANCH_TOOL_DEF: ToolDefinition = {
   name: STOP_BRANCH_TOOL_NAME,

@@ -956,6 +956,10 @@ export interface SessionStats {
   usage?: TokenUsage;
   /** Number of internal LLM interaction rounds in the latest agent run. */
   turns?: number;
+  /** Context compactions actually applied in this session (proactive, reactive,
+   *  idle pre-pass). 埋点（2026-12）：压缩是缓存前缀最大的破坏源，按会话计数
+   *  才能拿到「多久压一次 / 命中率与压缩次数的关系」，而不是凭体感排期。 */
+  compactions?: number;
   /** Latency breakdown of recent turns (oldest first, capped — the newest 20). */
   turnTimings?: TurnTiming[];
   /** web_search history (query + timestamp). */
@@ -1029,7 +1033,8 @@ export function groupFileWrites(
 
 function normalizeStats(stats: SessionStats): SessionStats {
   const turns = Number.isFinite(stats.turns) ? Math.max(0, Math.floor(stats.turns as number)) : 0;
-  return { ...stats, turns, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
+  const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
+  return { ...stats, turns, compactions, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
 }
 
 /** Update one file's activity without adding a duplicate sidebar row. */
@@ -1051,6 +1056,7 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     provider: data.provider,
     usage: data.usage,
     turns: data.turns,
+    compactions: data.compactions,
     searches: data.searches ?? [],
     fileWrites: data.fileWrites ?? [],
     fileReads: data.fileReads ?? [],
@@ -2116,7 +2122,7 @@ function cacheStats(id: string, stats: SessionStats): void {
 }
 
 function emptyStats(): SessionStats {
-  return { turns: 0, searches: [], fileWrites: [], fileReads: [], commands: [] };
+  return { turns: 0, compactions: 0, searches: [], fileWrites: [], fileReads: [], commands: [] };
 }
 
 export function loadSessionStats(sessionId: string): SessionStats {

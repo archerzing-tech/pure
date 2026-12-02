@@ -23,7 +23,7 @@ describe('repo map exploration bubble', () => {
     expect(after).toContain('collectVerificationEntry(codingAgent.toolRegistry');
     expect(after).toContain("if (repoMap) this.addStatusBubble(repoMapBubbleText(repoMap), false, false, 'info', repoMap);");
     // 装配点拿到的必须还是这一份 repoMap（不要另采一份）。
-    expect(src).toContain('takeBuildParallelNudge(), repoMap, verificationEntry)');
+    expect(src).toContain('takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger)');
   });
 
   it('可展开状态行的正文写在 details 里，摘要仍按纯文本入账', () => {

@@ -1,0 +1,263 @@
+// 缓存窗口观测与压缩排期（2026-12 A-P1，纯逻辑，无 IO）。
+//
+// 为什么是「观测驱动」而不是「TTL 表」：provider 的前缀缓存有效期只有
+// Anthropic 协议显式声明（5 分钟 ephemeral），openai 协议那批主力端点
+// （DeepSeek / GLM 等）靠自动前缀缓存，有效期不公开且量级是小时。按一张
+// 会过期的 provider 表排期，等于给多数端点做零收益的等待。这里只认宿主
+// 真实能拿到的两组事实：
+//   1. 每次请求的命中/未命中（TokenUsage 的 cache 字段）；
+//   2. 本轮距上次压缩发了几次请求（发送轮次是宿主确知的量）。
+// 判据：连续命中就推迟，首次未命中立即压，压后按发送轮次冷却；硬预算与
+// 过期正文写入（stale-write）不允许被推迟——物理不变量压倒缓存经济。
+//
+// 本模块只产出排期与一行事实披露；接线（suggestCompaction / defer 注入）
+// 是 A-P2 的事，默认行为必须与今天的 85%→70% 逐字节一致。
+
+import type { TokenUsage } from './types';
+
+export interface CacheWindowSample {
+  /** Date.now()，只用于展示与滑窗上限，不参与判定。 */
+  at: number;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  /** 命中缓存的 prompt token（provider 未给 cache 字段时记 0）。 */
+  hitTokens: number;
+  /** 未命中的 prompt token（provider 未给 cache 字段时按整段 prompt 记 miss）。 */
+  missTokens: number;
+  /** 压缩代次：每次压缩 +1；同代次的命中才说明前缀还在。 */
+  prefixGen: number;
+}
+
+export interface CacheWindowConfig {
+  /** 默认 2：写缓存后至少连续命中两次，才值得为它推迟一次压缩。 */
+  minWarmReads: number;
+  /** 默认 3：压完连续 3 次请求内不再改写（除硬预算 / stale-write）。 */
+  cooldownSends: number;
+  /** 默认 0.05：剩余头寸低于窗口的 5% 时不再推迟，再等会撞硬线。
+   *
+   * 为什么不是设计稿初版的 0.15：软线本身是 85%，超过软线时剩余头寸必然
+   * 已经 <15%——两道门互斥，推迟永远不会发生。改成 5% 后推迟带宽是
+   * 「已过 85%、剩余 >5%」，既真的存在，又给硬线留了兜底。 */
+  deferHeadroomRatio: number;
+  /** 硬预算余量：估计值逼近上限到这个余量内，缓存让位于物理不变量。 */
+  hardMarginTokens: number;
+  /** 默认 12，与 endpointCacheQuality 的滑窗同量级。 */
+  maxSamples: number;
+}
+
+export const DEFAULT_CACHE_WINDOW_CONFIG: CacheWindowConfig = {
+  minWarmReads: 2,
+  cooldownSends: 3,
+  deferHeadroomRatio: 0.05,
+  hardMarginTokens: 4_000,
+  maxSamples: 12,
+};
+
+export interface CacheWindowState {
+  /** 最近若干次请求的命中序列（最旧在前，长度受 maxSamples 约束）。 */
+  samples: CacheWindowSample[];
+  /** 压缩代次：每次真压缩 +1，用于区分「压前命中」与「压后命中」。 */
+  prefixGen: number;
+  /** 同一代次内连续命中（hit > 0）的请求次数；一次 miss 归零。 */
+  warmStreak: number;
+  /** 距上次压缩发了几次请求；压后归零，是冷却期的计时轴。 */
+  sendsSinceCompaction: number;
+  /** 仅展示与披露用，不参与判定（TTL 不可知，判定不看时间）。 */
+  lastCompactionAt: number | null;
+}
+
+export type CompactionAction = 'none' | 'defer' | 'compact-now';
+
+export type CompactionReason =
+  | 'hard-budget'
+  | 'manual'
+  | 'stale-write'
+  | 'cooldown'
+  | 'cache-cold'
+  | 'warm-window'
+  | 'headroom-low'
+  | 'below-soft';
+
+export interface CompactionBudget {
+  /** 当前窗口估计 token（含已入账的对话）。 */
+  estimatedTokens: number;
+  /** provider / 模型窗口上限。 */
+  maxTokens: number;
+  /** 待发送工具结果的 token（尚未入账，但这一发就会占）。 */
+  toolTokens: number;
+}
+
+export interface CompactionSchedule {
+  action: CompactionAction;
+  /** 交给 compact(...,{soft}) 的 trigger（比例）。 */
+  trigger: number;
+  /** 压到多少（比例）。 */
+  target: number;
+  reason: CompactionReason;
+  /** 一行事实披露：进 user turn 的 envFacts，不写成指令。 */
+  disclosure: string;
+}
+
+export function emptyCacheWindowState(): CacheWindowState {
+  return { samples: [], prefixGen: 0, warmStreak: 0, sendsSinceCompaction: 0, lastCompactionAt: null };
+}
+
+function finite(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export interface CacheSampleMeta {
+  provider?: string;
+  model?: string;
+}
+
+/**
+ * 记一次请求的 usage（纯：返回新状态，不改入参）。
+ *
+ * 调用方必须按「请求」聚合后再调用：Anthropic 把 cache read/write 拆在
+ * message_start 与 message_delta 两帧，逐 chunk 记会把一次请求数成两次。
+ * provider 没给 cache 字段时按「未知 = 整段 miss」处理——没有命中证据就
+ * 不推迟压缩，与今天的行为一致。
+ */
+export function observeRequestUsage(
+  state: CacheWindowState,
+  usage: TokenUsage,
+  now: number,
+  cfg: CacheWindowConfig = DEFAULT_CACHE_WINDOW_CONFIG,
+  meta: CacheSampleMeta = {},
+): CacheWindowState {
+  const promptTokens = finite(usage.promptTokens);
+  const hitTokens = finite(usage.cacheHitTokens);
+  const missTokens = usage.cacheMissTokens !== undefined
+    ? finite(usage.cacheMissTokens)
+    : (usage.cacheHitTokens === undefined ? promptTokens : 0);
+  const sample: CacheWindowSample = {
+    at: now,
+    provider: meta.provider ?? '',
+    model: meta.model ?? '',
+    promptTokens,
+    hitTokens,
+    missTokens,
+    prefixGen: state.prefixGen,
+  };
+  const max = Math.max(1, Math.floor(cfg.maxSamples));
+  const samples = [...state.samples, sample].slice(-max);
+  return {
+    samples,
+    prefixGen: state.prefixGen,
+    warmStreak: hitTokens > 0 ? state.warmStreak + 1 : 0,
+    sendsSinceCompaction: state.sendsSinceCompaction + 1,
+    lastCompactionAt: state.lastCompactionAt,
+  };
+}
+
+/** 记一次真压缩（纯）：换代次、清连续命中、重置冷却计时。 */
+export function noteCompaction(state: CacheWindowState, at: number): CacheWindowState {
+  return {
+    samples: state.samples,
+    prefixGen: state.prefixGen + 1,
+    warmStreak: 0,
+    sendsSinceCompaction: 0,
+    lastCompactionAt: at,
+  };
+}
+
+function hitRate(samples: readonly CacheWindowSample[]): number | null {
+  for (let i = samples.length - 1; i >= 0; i--) {
+    const sample = samples[i];
+    const total = sample.hitTokens + sample.missTokens;
+    if (total > 0) return sample.hitTokens / total;
+  }
+  return null;
+}
+
+function pct(value: number): string {
+  return `${Math.round(value * 100)}%`;
+}
+
+function disclosureFor(
+  state: CacheWindowState,
+  budget: CompactionBudget,
+  action: CompactionAction,
+  reason: CompactionReason,
+  trigger: number,
+): string {
+  const rate = hitRate(state.samples);
+  const consumed = budget.estimatedTokens + budget.toolTokens;
+  const headroom = budget.maxTokens > 0 ? Math.max(0, 1 - consumed / budget.maxTokens) : 0;
+  const outcome = action === 'defer'
+    ? `compaction deferred at ${pct(trigger)}`
+    : action === 'compact-now'
+      ? `compaction now (${reason})`
+      : `compaction not due (${pct(trigger)} soft line)`;
+  return [
+    'cache window:',
+    rate === null ? 'no hit data' : `${pct(rate)} hit`,
+    `${state.warmStreak}-hit streak`,
+    `${pct(headroom)} headroom left`,
+    outcome,
+  ].join(' · ');
+}
+
+/**
+ * 决定这一发之前要不要压缩（纯，短路判定）。
+ *
+ * 顺序即优先级：硬预算 / 人工 > stale-write > 未到软线 > 冷却 > 热窗推迟 >
+ * 头寸不足 > 冷缓存。前两条不允许被缓存经济推迟——它们省的是固定成本或
+ * 物理上限，与命中率无关。
+ */
+export function planCompaction(
+  state: CacheWindowState,
+  budget: CompactionBudget,
+  opts: { force?: boolean; staleWrite?: boolean } = {},
+  cfg: CacheWindowConfig = DEFAULT_CACHE_WINDOW_CONFIG,
+): CompactionSchedule {
+  const max = Math.max(0, budget.maxTokens);
+  const consumed = Math.max(0, budget.estimatedTokens) + Math.max(0, budget.toolTokens);
+  const hardLine = Math.max(0, max - Math.max(0, cfg.hardMarginTokens));
+  const softTrigger = 0.85;
+  const softTarget = 0.7;
+  const deferredTrigger = 0.95;
+  const nearHard = max > 0 && consumed >= hardLine;
+  const overSoft = max > 0 && consumed >= softTrigger * max;
+
+  const emit = (action: CompactionAction, trigger: number, target: number, reason: CompactionReason): CompactionSchedule => ({
+    action,
+    trigger,
+    target,
+    reason,
+    disclosure: disclosureFor(state, budget, action, reason, trigger),
+  });
+
+  // 1. 物理不变量：逼近硬线或人工要求，缓存没有让路的资格。
+  if (nearHard) return emit('compact-now', softTrigger, softTarget, 'hard-budget');
+  if (opts.force) return emit('compact-now', softTrigger, softTarget, 'manual');
+
+  // 2. 过期正文写入：每轮重发的固定成本，推迟它直接变慢变贵。
+  if (opts.staleWrite) return emit('compact-now', softTrigger, softTarget, 'stale-write');
+
+  // 3. 未到软线：不压，也不披露成本动作。
+  if (!overSoft) return emit('none', softTrigger, softTarget, 'below-soft');
+
+  // 4. 冷却期内：刚压过一代前缀，立刻再改是纯浪费；把触发线抬高，
+  //    只给「真到 95%」留一条出路（硬线已在 #1 处理）。
+  if (state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends)) {
+    return emit('defer', deferredTrigger, softTarget, 'cooldown');
+  }
+
+  // 5. 连续命中且头寸充足：缓存还热，等它自然断掉再一次性改。
+  const minWarm = Math.max(1, cfg.minWarmReads);
+  const headroom = max > 0 ? 1 - consumed / max : 0;
+  if (state.warmStreak >= minWarm && headroom > cfg.deferHeadroomRatio) {
+    return emit('defer', softTrigger, softTarget, 'warm-window');
+  }
+
+  // 6. 热窗但头寸不足：再等会撞硬线，那时被迫压更贵。
+  if (state.warmStreak >= minWarm) {
+    return emit('compact-now', softTrigger, softTarget, 'headroom-low');
+  }
+
+  // 7. 没有可保的缓存（无数据 / 首次 miss / 刚压完）：行为与今天一致。
+  return emit('compact-now', softTrigger, softTarget, 'cache-cold');
+}

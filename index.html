@@ -309,6 +309,10 @@
               <div class="stats-cache-sub"><span data-i18n="stats.cacheHit">缓存命中</span><b id="stat-cache-hit">0</b><span data-i18n="stats.cacheMiss">未命中</span><b id="stat-cache-miss">0</b></div>
             </div>
             <div class="stats-cache">
+              <div class="stats-cache-top"><span data-i18n="stats.compactions" title="本会话实际发生的上下文压缩次数（主动 / 被动 / 闲时）">上下文压缩</span><b id="stat-compactions">0</b></div>
+              <div class="stats-cache-sub"><span data-i18n="stats.compactions.sub">压缩会改写历史，与上面的命中率同看</span></div>
+            </div>
+            <div class="stats-cache">
               <div class="stats-cache-top"><span data-i18n="stats.ttft" data-i18n-title="stats.ttft.hint" title="本次会话平均首字延迟">首字延迟</span><b id="stat-ttft-avg">—</b></div>
               <div class="stats-cache-sub"><span data-i18n="stats.ttft.last">上次</span><b id="stat-ttft-last">—</b></div>
             </div>

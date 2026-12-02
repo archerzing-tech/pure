@@ -603,9 +603,16 @@ export class AgentLoopEngine {
       // stop reason still lands unchanged.
       const emitHandover = async function* (reason: string): AsyncGenerator<EngineEvent, void, void> {
         try {
+          // 在飞支账本（2026-12 B3.1）：HANDOVER 是「此刻状态」的总结，支还
+          // 没回来时把它当成已完成是最典型的假完成。账本由宿主给（与
+          // envFacts 同源），这里只摆事实，不提醒「该等还是该停」。
+          const branchFacts = ctx.liveBranchFacts?.().trim() ?? '';
+          const branchNote = branchFacts
+            ? `\n\n${branchFacts}\nBranches still in flight are pending work: do not report their output as completed.`
+            : '';
           const ask: Message = {
             role: 'user',
-            content: `HANDOVER (system directive): this turn is ending now. Reason: ${reason}. Do NOT call any tools — reply with text only: (1) what was completed (files written / verified), (2) what remains blocked and why, (3) the single recommended next step. 2-5 sentences of plain flowing text, no headings.`,
+            content: `HANDOVER (system directive): this turn is ending now. Reason: ${reason}. Do NOT call any tools — reply with text only: (1) what was completed (files written / verified), (2) what remains blocked and why, (3) the single recommended next step. 2-5 sentences of plain flowing text, no headings.${branchNote}`,
             internal: true,
           };
           let text = '';

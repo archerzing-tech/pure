@@ -177,6 +177,9 @@ export interface SubagentResult {
    *  随 ToolResult 落进 DelegationObservation，贡献统计将来才能回答「给子代理
    *  的记忆有没有用」。 */
   memoryInjected?: string[];
+  /** B-P1 — 模型请求的预算被宿主上限钳制时的逐项回告。只在真发生钳制
+   *  时出现（未传 budget 的结果形状逐字节不变）。 */
+  budget?: string;
 }
 
 export interface SubagentRegistry {

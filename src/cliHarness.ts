@@ -27,6 +27,7 @@ import { RoundClosePlane } from './coding-agent/roundClosePlane';
 import { InterjectOrchestrator } from './coding-agent/interjectOrchestrator';
 import { DynamicInsertionCoordinator } from './coding-agent/DynamicInsertionCoordinator';
 import { steerFrameText } from './shared/insertionMessaging';
+import { steerDeliversTo } from './shared/steerTargeting';
 import { compileExternalSubagents, isExternalSubagentManifest } from './harness/externalSubagents';
 import { compilePersonaOverlays } from './harness/personaOverlays';
 import { loadOverlayText, overlayGuardPaths, parseOverlayGuardMeta } from './harness/overlayGuard';
@@ -47,6 +48,7 @@ import { writeAutoSkillDir } from './cliSkillStore';
 import { promptBudgetForProvider, promptBudgetLiveLine } from './shared/providers';
 import { buildExtractPrompt, type SummarizeForExtract } from './shared/webExtract';
 import { promptAssembler, type PromptSkill } from './shared/PromptAssembler';
+import { renderBranchLedger } from './shared/branchLedger';
 import { loadAppSkills } from './cliRepl';
 import { promptObservability } from './shared/promptObservability';
 import { FilePromptObservationStore } from './shared/FilePromptObservationStore';
@@ -554,6 +556,8 @@ export interface CliHarness {
   roundClose: RoundClosePlane;
   /** S2 第六刀 — 插话分类编排暴露口（见构造处注释：休眠，插话输入路未接）。 */
   interjectOrchestrator: InterjectOrchestrator;
+  /** 子代理编排器只读面（B3.1/B3.5）：分支事实账本与「本会话是否派过支」。 */
+  subagentOrchestrator?: SubagentOrchestrator;
 }
 
 async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): Promise<CliHarness> {
@@ -784,6 +788,11 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
       // 后台委派（2026-11-18 档二）：CLI 与 GUI 同口径默认开；PURE_DETACHED_
       // DELEGATION=0 是终端侧的回滚面（GUI 走 config.detachDelegations）。
       detachDelegations: process.env.PURE_DETACHED_DELEGATION !== '0',
+      // B3.2：模型 steer_branch 与用户插话共用同一条队列；用户条目（有原话）
+      // 优先，模型不得覆盖。CLI 没有插话输入路时这两条只会是空转。
+      enqueueSteer: (target, message) => steerBus.enqueue({ message, target, displayText: '' }),
+      hasPendingUserSteer: (callId, branchName) => steerBus.entries().some((entry) =>
+        Boolean(entry.displayText) && steerDeliversTo(entry.target, { branchCallId: callId, branchName })),
     });
     subagentOrchestrator = orchestrator;
     for (const def of [...BUILT_IN_SUBAGENTS, ...CODING_AGENT_ROLES, ...externalRoles.defs]) {
@@ -878,7 +887,7 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     // 函数顶算好，与编排器同一份。
     evolutionEnabled,
     // S2 — 引擎在 THINK 边界拉转向队列（空队列 = 与省略时行为一致）。
-    takeSteerMessages: (recipient) => steerBus.drain(recipient),
+          takeSteerMessages: (recipient) => steerBus.drain(recipient),
     // S2 第五刀 — 委派批次出生时过起飞闸：取消/停支挂号按区分词拦下（CLI
     // 今天无插话输入路，挂号簿恒空 = 与省略时行为一致；通道宿主经暴露的
     // delegationControl 挂号即生效）。
@@ -886,12 +895,14 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     // 后台委派端口（2026-11-18 档二）：与 GUI 同一形状——配平点送结果、
     // 收尾前等收齐。
     detachedBranches: subagentOrchestrator,
+    // 在飞支账本（B3.1）：CLI 与 GUI 同源，引擎 HANDOVER 也看得到。
+    liveBranchFacts: () => renderBranchLedger(subagentOrchestrator?.branchView() ?? []),
     // 人格轨道 刀 5 — 长会话人格漂移探针（与 GUI 的 CodingAgent 同源打开）。
     // 触发时机 / 判定口径 / 成本上界见 src/character/drift.ts。
     characterDrift: true,
   });
 
-  return { harness, tools, toolsDefs, store, sessionId, projectPath, mcpClient: createdTools.mcpClient, steerBus, delegationControl, folds, roundClose, interjectOrchestrator };
+  return { harness, tools, toolsDefs, store, sessionId, projectPath, mcpClient: createdTools.mcpClient, steerBus, delegationControl, folds, roundClose, interjectOrchestrator, subagentOrchestrator };
 }
 
 // ── cli.ts 顶层兜底的 MCP 收口（审计批 6③）──

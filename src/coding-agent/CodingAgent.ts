@@ -27,6 +27,7 @@ import {
   type ToolQuarantineState,
 } from '../harness/toolQuarantine';
 import { PromptAssembler, type PromptBudgetConfig, type PromptSkill } from '../shared/PromptAssembler';
+import { renderBranchLedger } from '../shared/branchLedger';
 import { sanitizeToolDefs } from '../shared/schemaSanitize';
 import type { PromptObservability } from '../shared/promptObservability';
 import type { MCPServerConfig } from '../adapter/mcp/MCPTransport';
@@ -107,6 +108,11 @@ export interface CodingAgentConfig {
    * boundary so a mid-round user message steers the next round instead of
    * restarting the turn. The GUI supplies it; CLI / subagents omit it. */
   takeSteerMessages?: EngineContext['takeSteerMessages'];
+  /** B3.2 模型改向：宿主把定向 steer 投进与用户插话同一条队列（GUI 传
+   *  steerBus）；缺席 = steer_branch 不在模型清单。 */
+  enqueueSteer?: SubagentOrchestratorConfig['enqueueSteer'];
+  /** B3.2 用户插话优先：该支是否已有待消费的用户 steer。 */
+  hasPendingUserSteer?: SubagentOrchestratorConfig['hasPendingUserSteer'];
   /** 代执行回合（2026-09-22 插话重设计）：宿主在 THINK 边界给出的本轮
    *  toolCalls——引擎跳过模型调用，走原生 ACT 管线。只接父引擎；子代理
    *  引擎不传（折入的交付只属于父任务汇合轮，闸门在宿主闭包里）。 */
@@ -260,6 +266,9 @@ export class CodingAgent {
       // 插话通道进子 agent（北极星第二步）：同一 steer 队列交给子代理引擎。
       // 父任务被委派工具占住时，插话由干活中的子代理在其 THINK 边界取走。
       takeSteerMessages: config.takeSteerMessages,
+      // B3.2：改向与用户插话共用同一条总线；用户插话永远优先。
+      enqueueSteer: config.enqueueSteer,
+      hasPendingUserSteer: config.hasPendingUserSteer,
       // 13.3：宿主装载好的角色 overlay 透传给编排器（spawn 时合并进 system prompt）。
       personaOverlays: config.personaOverlays,
       // P0-3 两柱焊点：父会话同一份记忆库 + 项目域 + 进化总开关透传给编排器
@@ -407,6 +416,9 @@ export class CodingAgent {
       // 已结算的后台支结果，收尾前等收齐。子代理引擎自己不带这个端口，
       // 嵌套委派保持同步（maxDepth 1）。
       detachedBranches: this.subagentOrchestrator,
+      // 在飞支账本（B3.1）：与 user turn 的 envFacts 同一份 branchView 事实，
+      // 引擎在 HANDOVER 里引用它——收尾总结不能把还在飞的支写成完成。
+      liveBranchFacts: () => renderBranchLedger(this.subagentOrchestrator.branchView()),
       reflection: config.reflection,
       evolutionEnabled: config.evolutionEnabled,
       injectedSkills: config.injectedSkills,

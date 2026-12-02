@@ -582,29 +582,44 @@ describe('PromptAssembler', () => {
     expect(systemPrompt).toBe('Base');
   });
 
-  it('injects the multi_agent mechanics only when subagents AND a delegation-shaped request meet', () => {
-    const withBoth = assembler.assemble({
+  it('injects the multi_agent mechanics only after the session has actually delegated', () => {
+    // 2026-12 B3.5：请求文本不再参与判断——同一句「造一个多文件的网页应用」，
+    // 没派过支时只有成本事实，派过支之后机制细则才进场。
+    const beforeDelegating = assembler.assemble({
       surface: 'gui',
       capabilities: 'capabilities',
       hasSubagents: true,
     }, '造一个多文件的网页应用');
 
-    expect(withBoth.budget.includedFragmentIds).toContain('multi_agent_mechanics');
-    expect(withBoth.systemPrompt).toContain('<multi_agent_mechanics>');
+    expect(beforeDelegating.budget.includedFragmentIds).not.toContain('multi_agent_mechanics');
+    expect(beforeDelegating.systemPrompt).not.toContain('<multi_agent_mechanics>');
+    expect(beforeDelegating.systemPrompt).toContain('<parallel_scope>');
+
+    const afterDelegating = assembler.assemble({
+      surface: 'gui',
+      capabilities: 'capabilities',
+      hasSubagents: true,
+      hasDelegationActivity: true,
+    }, '继续');
+
+    expect(afterDelegating.budget.includedFragmentIds).toContain('multi_agent_mechanics');
+    expect(afterDelegating.systemPrompt).toContain('<multi_agent_mechanics>');
 
     // 委派工具不在场时机制段绝不注入（教学跟着工具走——没有工具可委派，
     // 教了也是空转）。
     const withoutSubagents = assembler.assemble({
       surface: 'gui',
       capabilities: 'capabilities',
+      hasDelegationActivity: true,
       // hasSubagents unset = plain chat / no workspace → no subagent tools.
-    }, '造一个多文件的网页应用');
+    }, '继续');
 
     expect(withoutSubagents.budget.includedFragmentIds).not.toContain('multi_agent_mechanics');
     expect(withoutSubagents.systemPrompt).not.toContain('<multi_agent_mechanics>');
+    expect(withoutSubagents.systemPrompt).not.toContain('<parallel_scope>');
   });
 
-  it('keeps single-file work in the main thread (2026-11-22)', () => {
+  it('keeps the cost fact resident and the fan-out stance out of the first turn (2026-11-22 / B3.5)', () => {
     const single = assembler.assemble({
       surface: 'gui',
       capabilities: 'capabilities',
@@ -612,7 +627,8 @@ describe('PromptAssembler', () => {
       mode: 'build',
     }, '修复 src/ui/chat.ts 里的滚动抖动并补测试');
 
-    // 只留成本事实，不摆 fan-out 机制段，也不推「默认拆」。
+    // 常驻只有成本事实；完整的 fan-out 立场已并入机制段（派过支后才在场），
+    // 不再有一个按请求措辞触发的 parallel_first 段。
     expect(single.budget.includedFragmentIds).toContain('parallel_scope');
     expect(single.budget.includedFragmentIds).not.toContain('parallel_first');
     expect(single.budget.includedFragmentIds).not.toContain('multi_agent_mechanics');

@@ -36,6 +36,30 @@ describe('session stats persistence', () => {
 });
 
 describe('session stats persistence', () => {
+  it('round-trips the per-session compaction counter (2026-12 埋点)', () => {
+    // 压缩次数与 usage 同住 stats.json：命中率掉时得能回答「压过几次」。
+    // 加载路径的白名单会重写对象，漏掉这个字段等于埋点白做。
+    const previousStorage = (globalThis as any).localStorage;
+    const values = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    try {
+      const sessionId = `stats-compactions-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      saveSessionStats(sessionId, { turns: 9, compactions: 3, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      const loaded = loadSessionStats(sessionId);
+      expect(loaded.compactions).toBe(3);
+      expect(loaded.turns).toBe(9);
+      // 旧档没有这个字段：归零而不是 undefined，面板不用分支。
+      saveSessionStats(`${sessionId}-legacy`, { turns: 1, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      expect(loadSessionStats(`${sessionId}-legacy`).compactions).toBe(0);
+    } finally {
+      (globalThis as any).localStorage = previousStorage;
+    }
+  });
+
   it('round-trips first-token latency records', () => {
     const previousStorage = (globalThis as any).localStorage;
     const values = new Map<string, string>();
