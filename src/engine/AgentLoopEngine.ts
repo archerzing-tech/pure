@@ -5,7 +5,7 @@
 
 import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
 import { mergeTokenUsage } from '../shared/usage';
-import type { CompactionSchedule } from '../shared/cacheWindow';
+import { takeCacheWindowDisclosure, type CompactionSchedule } from '../shared/cacheWindow';
 import { interruptedReasonFor } from '../shared/pauseSignal';
 import { classifyFailure, isPayloadIndependentHttp4xx, isProviderHttp4xx, parseProviderContextLimit } from '../shared/netGuard';
 import { stripAllPatterns } from '../shared/schemaSanitize';
@@ -697,13 +697,26 @@ export class AgentLoopEngine {
             cacheSchedule = undefined;
           }
           const deferCompaction = cacheSchedule?.action === 'defer';
-          if (cacheSchedule && deferCompaction && cacheSchedule.disclosure !== injectedCacheDisclosure) {
+          // 同一句事实既不能在一轮里反复念，也不能跨回合越积越多：
+          // `injectedCacheDisclosure` 只活在本次 run，而 push 进 messages 的
+          // internal 行会随 Completed 回到宿主转录。跨回合时先看历史里有没有
+          // 同文（命中率没变就是同一句），有就不再追加；变了才追加新事实。
+          const disclosureText = cacheSchedule ? `CACHE WINDOW (host fact): ${cacheSchedule.disclosure}` : '';
+          const alreadyDisclosed = disclosureText
+            ? messages.some((m) => m.role === 'user' && m.internal === true && m.content === disclosureText)
+            : false;
+          if (cacheSchedule && deferCompaction && cacheSchedule.disclosure !== injectedCacheDisclosure && !alreadyDisclosed) {
             injectedCacheDisclosure = cacheSchedule.disclosure;
             messages.push({
               role: 'user' as const,
-              content: `CACHE WINDOW (host fact): ${cacheSchedule.disclosure}`,
+              content: disclosureText,
               internal: true,
             });
+          }
+          if (deferCompaction) {
+            // 引擎已经把这条事实递进本轮上下文（push 或历史里已有），清掉
+            // 跨回合信箱，免得下一回合 envFacts 再念一遍同一句。
+            takeCacheWindowDisclosure();
           }
           if (!proactiveCompactionDisabled && !deferCompaction && compactor?.needsCompaction && compactBeforeSend && compactor.needsCompaction(messages)) {
             // attempt 0 distinguishes this from the reactive retries (1..N).

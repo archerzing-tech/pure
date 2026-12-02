@@ -1754,3 +1754,16 @@ describe('SubagentOrchestrator context-engine wiring (source contracts)', () => 
     expect(src).not.toContain('contextEngine: subagentCompactor,');
   });
 });
+
+// ── 断点键不随控制参数漂移（2026-12-02）──
+// budget / detach 改的是这一支怎么跑，不是它跑什么。它们进哈希后，同一任务
+// 换预算或换前后台就找不到原存档，续跑会静默从头跑；任务正文变了仍旧换代。
+describe('stableSessionId control args', () => {
+  it('does not let budget/detach fork the checkpoint key, but task text still does', () => {
+    const base = { prompt: 'long research' };
+    const id = SubagentOrchestrator.stableSessionId('parent', 'test_researcher', base);
+    expect(SubagentOrchestrator.stableSessionId('parent', 'test_researcher', { ...base, budget: { maxTurns: 2 } })).toBe(id);
+    expect(SubagentOrchestrator.stableSessionId('parent', 'test_researcher', { ...base, detach: false })).toBe(id);
+    expect(SubagentOrchestrator.stableSessionId('parent', 'test_researcher', { prompt: 'other research' })).not.toBe(id);
+  });
+});

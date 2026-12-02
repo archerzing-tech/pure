@@ -1,6 +1,6 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/A-P1、B-P0/B-P1 已落，2026-12-02 工作区；A-P2+ 与 B-P2+ 未开工**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。锚：`6561503`（v4.11.7 发布后），落地批次尚未提交。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3 与 B-P0/B-P1 已落并提交（`d211636`）；A-P4（L2/L3 摘要移位）与 B-P2 未开工**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。锚：`6561503`（v4.11.7 发布后）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
 
@@ -123,7 +123,7 @@ export function planCompaction(
 |---|---|---|---|
 | 1 | `force`（用户 `/compact`、provider 400、估计值 ≥ max−hardMargin） | `compact-now`，`aggressive`，reason=hard-budget/manual | 物理不变量压倒缓存经济 |
 | 2 | `staleWrite`（`hasStaleWriteBodies` 命中） | `compact-now`，reason=stale-write | 正文每轮重发的固定成本，与命中率无关；defer 它会直接变慢变贵 |
-| 3 | `sendsSinceCompaction < cooldownSends` 且非 #1/#2 | 未近硬线 → `defer`（trigger 抬到 0.95）；近硬线 → `compact-now`，reason=cooldown | 压完立刻再压是纯浪费；但硬线不允许让 |
+| 3 | `prefixGen > 0` 且 `sendsSinceCompaction < cooldownSends` 且非 #1/#2 | `defer`（trigger 抬到 0.95）；近硬线已在 #1 返回 `compact-now` | 压完立刻再压是纯浪费；但硬线不允许让 |
 | 4 | `warmStreak >= minWarmReads` 且 `estimated + toolTokens` 距上限 > `deferHeadroomRatio × max` | `defer`，trigger 保持 85、target 70，reason=warm-window | 缓存还热，等它自然断掉再一次性改 |
 | 5 | `warmStreak >= minWarmReads` 但头寸不足 | `compact-now`，reason=headroom-low | 再等会撞硬线，那时被迫压更贵 |
 | 6 | `warmStreak === 0`（没数据 / 首次 miss / 刚压完） | 按现有 85→70，`compact-now`，reason=cache-cold | 没有可保的缓存，行为与今天一致 |
@@ -190,7 +190,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 
 - **A-P0（已落，2026-12-01）**：只补观测——`compactions` 计数落 `SessionStats`、面板与命中率同屏。先取基线：每会话压缩次数、压缩前后命中率。**没有这组读数之前不写调度器**。
 - **A-P1（已落 2026-12-02）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，16 例）。
-- **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**已落（补，2026-12-02）**：披露行进宿主 envFacts——`suggestCompaction` 在 defer 时把披露写入读即清信箱，GUI/CLI 两面 envFacts 末位取走，跨回合的 idle 压缩也递话。
+- **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**已落（补，2026-12-02）**：披露行进宿主 envFacts——`suggestCompaction` 在 defer 时把披露写入读即清信箱，GUI/CLI 两面 envFacts 末位取走，跨回合的 idle 压缩也递话。**跨回合去重（补，2026-12-02）**：引擎注入前先查历史里是否已有同文，有就不再追加；defer 处理完清掉信箱，避免同一句在转录与 envFacts 各念一遍、越积越多。
 - **A-P3（已落 2026-12-02）**：autoContinue 容量间隙——`fireAutoContinue` 在发「继续」之前问一次 `suggestCompaction`，只压 `compact-now`；压缩期间被新 send/Stop 接管则不续。下一步：把 L2/L3 摘要挪到断点之后（会动产物顺序与大量断言，单列一刀）——这才是「压缩时改写多少」的大头，优先级高于继续调「何时压」。
 
 ---
@@ -280,7 +280,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 4. 记账：`SteerInjected` 观测（子引擎消费时发）+ `branch_steered` trace（投递时发）；`sessionLedger` 未接（见上方落地形状）。
 5. 权限：与 stop_branch 同口径**不设权限卡**（非破坏），但全程可审计。
 
-生命周期：`BranchLifecycle` 的 `steered` 状态已在（勘探 §1.4），只补转移合法性与 `describe()` 文案，终态规则不动。
+生命周期：`BranchLifecycle` 不新增 `steered` 状态（分支仍是 delegating/running/pausing/暂停/三终态）；转向回执走既有的 `SubagentActivity.lifecycle='steered'`（观测面），不改分支状态机与终态规则。
 
 ### B3.3 `depends_on` 依赖编排（P2）
 
@@ -300,6 +300,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 - 钳制后逐项回告：`budget maxTokens 500k → clamped 10k (host ceiling)`；随正常完成的结果字段 `budget` 回给模型，**只在真发生钳制时出现**（未传预算的结果形状逐字节不变）。
 - 模型可调低不可调高；为零/负数/非对象按非法参数在**受理之前**拒绝（不会先给收执再后台失败）。
 - 不新增跨会话预算账，避免碰快照。
+- `budget` / `detach` 不参与 `stableSessionId` 断点键（补，2026-12-02）：它们改的是这一支怎么跑，不是它跑什么；进哈希会让同一任务换预算或换前后台就找不到原存档。
 
 ### B3.5 拆分教学常驻化（P0，已落 2026-12-02）
 

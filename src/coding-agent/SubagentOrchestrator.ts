@@ -562,7 +562,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
    *  一律净化（FSStore 的路径穿越护栏拒收 `:` 等）。 */
   static stableSessionId(parentSessionId: string | undefined, toolName: string, args: Record<string, unknown>): string {
     const sanitized = (parentSessionId ?? 'cli').replace(/[^A-Za-z0-9._-]/g, '_');
-    return `sub_${sanitized}_${toolName}_${SubagentOrchestrator.stableHash([toolName, JSON.stringify(args)])}`;
+    // 控制参数不参与断点键（2026-12-02）：budget/detach 改的是这一支怎么跑，
+    // 不是它跑什么。让它们进哈希，同一任务换预算或换前后台就找不到原存档，
+    // 续跑会静默从头跑——比「断点键碰撞」更糟。任务正文变了仍旧换代。
+    const { budget: _budget, detach: _detach, ...taskArgs } = args;
+    return `sub_${sanitized}_${toolName}_${SubagentOrchestrator.stableHash([toolName, JSON.stringify(taskArgs)])}`;
   }
 
   /** 分支级继续（第 2 期第三刀）：续跑收执的诚实预检——同参重派**会不会**

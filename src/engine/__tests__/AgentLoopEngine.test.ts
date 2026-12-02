@@ -10,6 +10,7 @@ import { DefaultHookRouter } from '../HookRouter';
 import { DefaultFailurePolicy } from '../FailurePolicy';
 import { EventFanout } from '../../shared/asyncQueue';
 import { abortPaused } from '../../shared/pauseSignal';
+import { recordCacheWindowDisclosure, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
 import type {
   LLMAdapter,
   LLMChunk,
@@ -3636,6 +3637,48 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     const disclosures = messages.filter(m => m.role === 'user' && m.internal && m.content.startsWith('CACHE WINDOW'));
     expect(disclosures).toHaveLength(1);
     expect(disclosures[0].content).toContain('cache window: 90% hit');
+  });
+
+  it('does not append a duplicate CACHE WINDOW fact already in history, and clears the cross-turn mailbox', async () => {
+    const disclosure = 'cache window: 90% hit · 3-hit streak · 12% headroom left · compaction deferred at 85%';
+    const compactor = {
+      compact: async (msgs: Message[]) => ({ messages: msgs }),
+      needsCompaction: () => true,
+      compactBeforeSend: async (msgs: Message[]) => ({ messages: msgs }),
+      suggestCompaction: () => ({
+        action: 'defer' as const,
+        trigger: 0.85,
+        target: 0.7,
+        reason: 'warm-window' as const,
+        disclosure,
+      }),
+    };
+    const llm: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        yield { type: 'done', content: 'ok', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'ok' }),
+    };
+    // 上一回合的 defer 事实已经进了转录；信箱里也还留着同一句。
+    recordCacheWindowDisclosure(disclosure);
+
+    const events = await collect(new AgentLoopEngine().continue(
+      {
+        sessionId: 's-cache-dedupe',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'user', content: `CACHE WINDOW (host fact): ${disclosure}`, internal: true },
+        ],
+        newUserPrompt: '继续',
+        budget: STD_BUDGET,
+      },
+      baseCtx({ llm, contextEngine: compactor }),
+    ));
+
+    const messages = events.find(e => e.type === 'Completed')!.payload.messages!;
+    const disclosures = messages.filter(m => m.role === 'user' && m.internal && m.content.startsWith('CACHE WINDOW'));
+    expect(disclosures).toHaveLength(1);
+    expect(takeCacheWindowDisclosure()).toBeUndefined();
   });
 });
 
