@@ -165,21 +165,41 @@ function backgroundBranchText(settled: DetachedBranchSettlement): string {
 
 // 送达措辞：受理收执与真结果分开说，且把「已结算」这一物理事实报给模型——
 // 它否则会查岗（重派同参）或把这条误读成中间进度。
+// 排队时长只对真排过队的支出现：绝对时间戳对模型没有参照（它没有时钟），
+// 相对时长才是它能拿去解释「第一支结算后第二支等了多久」的事实。
+function formatWait(ms: number): string {
+  if (ms < 1_000) return `${Math.max(1, Math.round(ms))}ms`;
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1_000);
+  return seconds > 0 ? `${minutes}m${seconds}s` : `${minutes}m`;
+}
+
+function settledTiming(settled: DetachedBranchSettlement): string {
+  const queued = settled.queuedMs ?? 0;
+  if (queued < 1) return '';
+  if (settled.startedAt === undefined) {
+    return `（排队等待 ${formatWait(queued)} 后确认前置支没有成功，这一跳没有起飞）`;
+  }
+  return `（排队等待 ${formatWait(queued)} 后起飞，执行 ${formatWait(settled.duration)}）`;
+}
+
 function backgroundBranchNote(settled: DetachedBranchSettlement): string {
   const who = `${settled.toolName}（call_id=${settled.toolCallId}）`;
+  const timing = settledTiming(settled);
   const outcome = branchOutcomeOf({ result: settled.result });
   if (outcome === 'paused') {
-    return `[background branch settled] 你先前派出的 ${who} 被暂停了：产出未入账，断点已存档（同参重派会从断点续跑）。别把它算进汇总，也别主动重派。`;
+    return `[background branch settled] 你先前派出的 ${who} 被暂停了${timing}：产出未入账，断点已存档（同参重派会从断点续跑）。别把它算进汇总，也别主动重派。`;
   }
   if (outcome === 'stopped') {
-    return `[background branch settled] 你先前派出的 ${who} 被用户停止：产出未入账，断点已存档。别把它算进汇总，也别主动重派。`;
+    return `[background branch settled] 你先前派出的 ${who} 被用户停止${timing}：产出未入账，断点已存档。别把它算进汇总，也别主动重派。`;
   }
   if (!settled.result.success) {
     const body = capToolResult(backgroundBranchText(settled), settled.toolName);
-    return `[background branch settled] ${who} 失败了：${body || '（没有错误详情）'}。是否重派、换路还是自己接手，由你决定；不要装作它跑完了。`;
+    return `[background branch settled] ${who} 失败了${timing}：${body || '（没有错误详情）'}。是否重派、换路还是自己接手，由你决定；不要装作它跑完了。`;
   }
   const body = capToolResult(backgroundBranchText(settled), settled.toolName);
-  return `[background branch settled] 你先前派出的 ${who} 跑完了。这条消息出现时它已经结束——不要查岗、不要用相同参数重派。以下是它的真实产出：\n\n${body}`;
+  return `[background branch settled] 你先前派出的 ${who} 跑完了${timing}。这条消息出现时它已经结束——不要查岗、不要用相同参数重派。以下是它的真实产出：\n\n${body}`;
 }
 
 // 送达即结算：把转录里那条受理收执的 deferred 标记降回 false。这个标记

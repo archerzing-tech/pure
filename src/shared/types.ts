@@ -121,6 +121,14 @@ export interface DetachedBranchSettlement {
   aliasToolCallIds?: string[];
   toolName: string;
   duration: number;
+  /** 受理→真正起飞之间排队等了多久（0 = 直接起飞）。排队支靠它量化
+   *  「等前置支/等并发位」；duration 仍只算执行时间，排队不折进去。 */
+  queuedMs?: number;
+  /** 真正起飞（watchdog 起算）的 epoch ms；排队支若因依赖失败从未起飞，
+   *  这个字段缺席——缺省本身就是「没开工」的诚实事实。 */
+  startedAt?: number;
+  /** 结算入账的 epoch ms（结算顺序与跨支对齐的唯一时钟）。 */
+  settledAt?: number;
   /** 子代理的真实结算体（与同步委派的 ToolResult 同形）。 */
   result: ToolResult;
 }

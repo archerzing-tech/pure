@@ -61,17 +61,21 @@ class FakeBranches implements DetachedBranchPort {
     void toolName;
   }
 
-  settle(callId: string, output: string, opts: { success?: boolean; aliasToolCallIds?: string[] } = {}): void {
+  settle(callId: string, output: string, opts: { success?: boolean; aliasToolCallIds?: string[]; queuedMs?: number; startedAt?: number; settledAt?: number; duration?: number } = {}): void {
     this.pending.delete(callId);
     const success = opts.success ?? true;
+    const duration = opts.duration ?? 7;
     this.settled.push({
       toolCallId: callId,
       ...(opts.aliasToolCallIds?.length ? { aliasToolCallIds: opts.aliasToolCallIds } : {}),
       toolName: 'code_editor',
-      duration: 7,
+      ...(opts.queuedMs !== undefined ? { queuedMs: opts.queuedMs } : {}),
+      ...(opts.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
+      ...(opts.settledAt !== undefined ? { settledAt: opts.settledAt } : {}),
+      duration,
       result: success
-        ? { id: callId, toolName: 'code_editor', success: true, duration: 7, result: { output } }
-        : { id: callId, toolName: 'code_editor', success: false, duration: 7, error: output },
+        ? { id: callId, toolName: 'code_editor', success: true, duration, result: { output } }
+        : { id: callId, toolName: 'code_editor', success: false, duration, error: output },
     });
     for (const wake of [...this.waiters]) wake();
   }
@@ -233,6 +237,51 @@ describe('后台委派：配平点送达（2026-11-18 档二）', () => {
     expect((receiptEvent as Extract<EngineEvent, { type: 'ToolResult' }>).payload.result.deferred).toBe(true);
     const receiptMessage = messages.find((m) => m.role === 'tool' && m.toolCallId === 'call_1_0');
     expect(receiptMessage?.deferred).toBe(false);
+    expect(port.pendingCount()).toBe(0);
+  }, 10_000);
+
+  // 排队时长可观测（2026-12）：模型要能回答「第一支结算后第二支等了多久」。
+  // 只对真排过队的支加一句相对时长；直接起飞的支文案逐字节不变，不增噪音。
+  it('排过队的支在结算文案里带相对排队时长，直接起飞的支不加噪音', async () => {
+    const engine = new AgentLoopEngine();
+    const port = new FakeBranches();
+    const { llm } = scriptedLLM([
+      [
+        { name: 'code_editor', args: { instructions: 'queued module' } },
+        { name: 'code_editor', args: { instructions: 'direct module' } },
+      ],
+      [{ name: 'read_file', args: { path: 'src/a.ts' } }],
+      'final answer',
+    ]);
+    const adapter: ToolAdapter = {
+      getTools: () => [EDITOR_TOOL, READ_TOOL],
+      getMetadata: () => ({ isWrite: false }),
+      execute: async (tc: ToolCall): Promise<ToolResult> => {
+        if (tc.function.name === 'code_editor') {
+          port.add(tc.id);
+          const queued = tc.id === 'call_1_0';
+          setTimeout(() => port.settle(tc.id, queued ? 'QUEUED OUTPUT' : 'DIRECT OUTPUT', queued
+            ? { queuedMs: 5_000, startedAt: Date.now() - 6_000, settledAt: Date.now(), duration: 1_000 }
+            : {}), 10);
+          return receipt(tc);
+        }
+        await new Promise((r) => setTimeout(r, 60));
+        return { id: tc.id, toolName: tc.function.name, success: true, duration: 1, result: 'file body' };
+      },
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-detach-timing', systemPrompt: 'X', userPrompt: 'Y', budget: BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [EDITOR_TOOL, READ_TOOL], detachedBranches: port }),
+    ));
+    const completed = events.find((e) => e.type === 'Completed' && e.payload.isComplete);
+    const messages = (completed as Extract<EngineEvent, { type: 'Completed' }>).payload.messages ?? [];
+    const notes = internalNotes(messages);
+    const queuedNote = notes.find((n) => n.includes('QUEUED OUTPUT'));
+    const directNote = notes.find((n) => n.includes('DIRECT OUTPUT'));
+    expect(queuedNote).toContain('排队等待 5.0s 后起飞');
+    expect(queuedNote).toContain('执行 1.0s');
+    expect(directNote).toBeDefined();
+    expect(directNote).not.toContain('排队等待');
     expect(port.pendingCount()).toBe(0);
   }, 10_000);
 

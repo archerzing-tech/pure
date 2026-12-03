@@ -311,6 +311,14 @@ describe('跨批 queued（B-P2 第二步：等别的支结算再起飞）', () =
     expect(settled.map((s) => s.toolCallId)).toEqual([a.id, b.id]);
     expect(settled[1].result.success).toBe(true);
     expect((settled[1].result.result as { output?: string }).output).toContain('research findings');
+    // 排队时长可观测：第一支直接起飞（queuedMs 0），第二支在队列里等到
+    // 第一支结算才起飞——两个端点必须对得上，模型才能回答「等了多久」。
+    expect(settled[0].queuedMs).toBe(0);
+    expect(settled[0].startedAt).toBeDefined();
+    expect(settled[0].settledAt).toBeDefined();
+    expect(settled[1].queuedMs ?? 0).toBeGreaterThan(0);
+    expect(settled[1].startedAt ?? 0).toBeGreaterThanOrEqual(settled[0].settledAt ?? 0);
+    expect(settled[1].settledAt ?? 0).toBeGreaterThanOrEqual(settled[1].startedAt ?? 0);
     expect(orch.pendingCount()).toBe(0);
   }, 10_000);
 
@@ -341,6 +349,10 @@ describe('跨批 queued（B-P2 第二步：等别的支结算再起飞）', () =
     expect(settled.map((s) => s.toolCallId)).toEqual([a.id, b.id]);
     expect(settled[1].result.success).toBe(false);
     expect(settled[1].result.error ?? '').toContain('没有起飞');
+    // 没起飞的支也要留下排队时长；startedAt 缺席就是「没开工」的诚实事实。
+    expect(settled[1].queuedMs ?? 0).toBeGreaterThan(0);
+    expect(settled[1].startedAt).toBeUndefined();
+    expect(settled[1].settledAt).toBeDefined();
     // 不自动重派：只有失败那一支开过工，排队的支一次都没起飞。
     expect(started).toEqual(['test_researcher']);
     expect(orch.pendingCount()).toBe(0);

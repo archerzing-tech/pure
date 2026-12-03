@@ -439,6 +439,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     waitingOn: string[];
     parentSignal?: AbortSignal;
     budgetNotes: string[];
+    /** 入队时刻（受理即记）：与起飞时刻一起量化排队时长。 */
+    enqueuedAt: number;
   }>();
   /** 排队者分辨「依赖结了」与「依赖死了」的账：`callId → 是否成功`。
    *  队列空了就清，避免跨会话攒账；被停/被杀也算失败，排队的支不起飞、不好。 */
@@ -780,7 +782,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     parentSignal: AbortSignal | undefined,
     budgetNotes: string[],
   ): ToolResult {
-    this.queuedTakeoffs.set(toolCall.id, { toolCall, def, sessionId, waitingOn, parentSignal, budgetNotes });
+    this.queuedTakeoffs.set(toolCall.id, {
+      toolCall, def, sessionId, waitingOn, parentSignal, budgetNotes,
+      enqueuedAt: Date.now(),
+    });
     const who = waitingOn.map((id) => `call_id=${id}`).join('、');
     const output = `已排入队列：这一跳要等 ${who} 结算后才起飞（不是失败，也还没开工）。它的产出会像后台支一样以一条内部消息送到你面前，不必轮询、也不要用相同参数再派一次。如果那个支最终失败或被停，这里会如实告诉你它没有起飞。`;
     return {
@@ -818,9 +823,12 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       this.queuedTakeoffs.delete(callId);
       const deadDep = entry.waitingOn.find((dep) => this.takeoffOutcomes.get(dep) === false);
       if (deadDep !== undefined) {
+        const settledAt = Date.now();
         this.detachedSettled.push({
           toolCallId: callId,
           toolName: entry.def.name,
+          queuedMs: Math.max(0, settledAt - entry.enqueuedAt),
+          settledAt,
           duration: 0,
           result: {
             id: callId,
@@ -838,7 +846,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         continue;
       }
       // 起飞（watchdog 从这一刻起算）。收执不要：结算走同一个后台结果通道。
-      this.startDetached(entry.toolCall, entry.def, entry.sessionId, entry.parentSignal, entry.budgetNotes);
+      const queuedMs = Math.max(0, Date.now() - entry.enqueuedAt);
+      this.startDetached(entry.toolCall, entry.def, entry.sessionId, entry.parentSignal, entry.budgetNotes, queuedMs);
     }
     if (this.queuedTakeoffs.size === 0) this.takeoffOutcomes.clear();
     for (const wake of [...this.detachedWaiters]) wake();
@@ -866,7 +875,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     sessionId: string | undefined,
     parentSignal?: AbortSignal,
     budgetNotes: string[] = [],
+    queuedMs = 0,
   ): ToolResult {
+    const startedAt = Date.now();
     // 卡的 run id 从受理那一刻就要定下来：预出卡给了就复用，补给 runDelegation
     // （它从 queuedAgentIds 取同一枚并出账）。
     const agentId = this.queuedAgentIds.get(toolCall.id) ?? makeAgentId();
@@ -892,6 +903,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         toolCallId: toolCall.id,
         ...(aliases?.length ? { aliasToolCallIds: aliases } : {}),
         toolName: def.name,
+        queuedMs,
+        startedAt,
+        settledAt: Date.now(),
         duration: result.duration,
         result,
       });
