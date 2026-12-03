@@ -727,7 +727,9 @@ export async function buildRehydrationMessage(
     headerLines.push('Files listed as outline only were already read this session; their bodies left the window. Use the outline to pick a line range (startLine/endLine) instead of reading the whole file again.');
   }
   return {
-    message: { role: 'system', content: `${headerLines.join(' ')}\n\n${parts.join('\n\n')}` },
+    // 同 L2 摘要：回填块随压缩变化，标 internal 后适配器不会把缓存断点
+    // 放在它后面，基础 system + tools 的前缀缓存得以跨压缩保留。
+    message: { role: 'system', internal: true, content: `${headerLines.join(' ')}\n\n${parts.join('\n\n')}` },
     files,
     restoredPlan,
   };
@@ -1226,6 +1228,10 @@ export class ContextEngine {
         });
         summaryMessage = {
           role: 'system',
+          // 压缩产物不是稳定前缀（2026-12-02 A-P4）：标 internal，让适配器
+          // 把缓存断点留在基础 system 段末尾。之前它和基础 system 拼成一块，
+          // 每次压缩都改写整块 → system+tools 缓存全作废。
+          internal: true,
           content: `Earlier conversation summary: ${String(summary.content)}`,
         };
         summarized = true;

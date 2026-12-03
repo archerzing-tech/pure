@@ -15708,13 +15708,18 @@ async fn chat_stream(
     let fallback_spec = llm_fallback_proxy_url(&args);
     let primary_route = route_of(llm_proxy_url(&args));
     let mut body = if anthropic {
-        let mut system_parts = Vec::new();
+        // (text, cacheable)：基础 system 是稳定前缀；L2 摘要 / L3 回填带
+        // internal=true，排在稳定段之后但不吃缓存断点（与 TS 适配器同口径）。
+        let mut system_parts: Vec<(String, bool)> = Vec::new();
         let mut messages: Vec<serde_json::Value> = Vec::new();
         for message in &args.messages {
             let role = message.get("role").and_then(|v| v.as_str()).unwrap_or("user");
             if role == "system" {
                 if let Some(content) = message.get("content") {
-                    if let Some(text) = content.as_str() { system_parts.push(text.to_string()); }
+                    if let Some(text) = content.as_str() {
+                        let internal = message.get("internal").and_then(|v| v.as_bool()).unwrap_or(false);
+                        system_parts.push((text.to_string(), !internal));
+                    }
                 }
                 continue;
             }
@@ -15767,7 +15772,20 @@ async fn chat_stream(
             // Anthropic 要求开思考时不自定义 temperature（本分支本来就不发）。
             value["thinking"] = serde_json::json!({"type":"enabled","budget_tokens":budget});
         }
-        if !system_parts.is_empty() { value["system"] = serde_json::json!(system_parts.join("\n\n")); }
+        if !system_parts.is_empty() {
+            // 断点只落最后一个稳定块。没有稳定块（只有摘要/回填）时退回最后
+            // 一块，保持旧行为而不是丢掉断点。
+            let breakpoint = system_parts.iter().rposition(|(_, cacheable)| *cacheable)
+                .unwrap_or(system_parts.len() - 1);
+            let blocks: Vec<serde_json::Value> = system_parts.iter().enumerate().map(|(i, (text, _))| {
+                if i == breakpoint {
+                    serde_json::json!({ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } })
+                } else {
+                    serde_json::json!({ "type": "text", "text": text })
+                }
+            }).collect();
+            value["system"] = serde_json::json!(blocks);
+        }
         if !args.tools.is_empty() {
             value["tools"] = serde_json::Value::Array(args.tools.iter().map(|tool| serde_json::json!({
                 "name": tool["function"]["name"],
@@ -22663,6 +22681,26 @@ mod session_stats_tests {
         assert!(prefix["content"][0].get("cache_control").is_none());
         // The newest message stays unmarked — it changes every request.
         assert!(body["messages"][2]["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn anthropic_cache_breakpoints_leave_prebuilt_system_blocks_alone() {
+        // 多块 system（基础 system 带断点、压缩摘要排在后面）由请求构造
+        // 侧按 internal 标记拆好，镜像函数不能再把整块拼成一段字符串。
+        let mut body = serde_json::json!({
+            "system": [
+                { "type": "text", "text": "base", "cache_control": { "type": "ephemeral" } },
+                { "type": "text", "text": "summary" },
+            ],
+            "messages": [
+                { "role": "user", "content": "turn one" },
+                { "role": "assistant", "content": "done" },
+            ],
+        });
+        apply_anthropic_cache_breakpoints(&mut body);
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(body["system"][1].get("cache_control").is_none());
+        assert_eq!(body["system"][1]["text"], "summary");
     }
 
     #[test]

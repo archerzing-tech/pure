@@ -9,6 +9,7 @@ import {
   anthropicUsageToOpenAI,
   applyAnthropicCacheBreakpoints,
   cacheableAnthropicRequest,
+  cacheableAnthropicRequestFromBlocks,
   mapAnthropicMessages,
 } from '../DeepSeekAnthropicAdapter';
 import type { Message } from '../../../shared/types';
@@ -181,6 +182,24 @@ describe('8.2 — anthropic prompt-cache breakpoints', () => {
       { type: 'text', text: 'the system prompt', cache_control: { type: 'ephemeral' } },
     ]);
     expect(cacheableAnthropicRequest('', []).system).toBeUndefined();
+  });
+
+  it('keeps the cache breakpoint on the stable system block when a compaction summary follows (A-P4)', () => {
+    const messages: Message[] = [
+      { role: 'system', content: 'stable system prompt' },
+      { role: 'system', content: 'Earlier conversation summary: old work', internal: true },
+      { role: 'user', content: 'continue' },
+    ];
+    const { systemBlocks, conversationMessages } = mapAnthropicMessages(messages);
+    expect(systemBlocks).toEqual([
+      { text: 'stable system prompt', cacheable: true },
+      { text: 'Earlier conversation summary: old work', cacheable: false },
+    ]);
+    const request = cacheableAnthropicRequestFromBlocks(systemBlocks, conversationMessages);
+    expect(request.system).toEqual([
+      { type: 'text', text: 'stable system prompt', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'Earlier conversation summary: old work' },
+    ]);
   });
 
   it('translates Anthropic usage into the normalized cache split', () => {

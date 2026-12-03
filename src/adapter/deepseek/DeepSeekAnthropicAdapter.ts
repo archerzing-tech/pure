@@ -79,10 +79,10 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
     signal?: AbortSignal,
   ): AsyncGenerator<LLMChunk, void, void> {
     const thinkingBudget = this.effectiveThinkingBudget(messages);
-    const { system, conversationMessages } = this.splitSystemMessage(
+    const { systemBlocks, conversationMessages } = this.splitSystemMessage(
       thinkingBudget ? stripHistoricalThinking(messages) : stripAllThinking(messages),
     );
-    const cacheable = cacheableAnthropicRequest(system, conversationMessages);
+    const cacheable = cacheableAnthropicRequestFromBlocks(systemBlocks, conversationMessages);
 
     const stream = this.client.messages.stream({
       model: this.model,
@@ -214,10 +214,10 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
     signal?: AbortSignal,
   ): Promise<LLMResponse> {
     const thinkingBudget = this.effectiveThinkingBudget(messages);
-    const { system, conversationMessages } = this.splitSystemMessage(
+    const { systemBlocks, conversationMessages } = this.splitSystemMessage(
       thinkingBudget ? stripHistoricalThinking(messages) : stripAllThinking(messages),
     );
-    const cacheable = cacheableAnthropicRequest(system, conversationMessages);
+    const cacheable = cacheableAnthropicRequestFromBlocks(systemBlocks, conversationMessages);
 
     const response = await this.client.messages.create({
       model: this.model,
@@ -257,6 +257,7 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
 
   private splitSystemMessage(messages: Message[]): {
     system: string;
+    systemBlocks: AnthropicSystemBlock[];
     conversationMessages: Anthropic.MessageParam[];
   } {
     return mapAnthropicMessages(messages);
@@ -325,10 +326,35 @@ export function cacheableAnthropicRequest(
   system: string,
   conversationMessages: Anthropic.MessageParam[],
 ): { system: Anthropic.TextBlockParam[] | undefined; conversationMessages: Anthropic.MessageParam[] } {
+  return cacheableAnthropicRequestFromBlocks(
+    system ? [{ text: system, cacheable: true }] : [],
+    conversationMessages,
+  );
+}
+
+/**
+ * 多块 system 的请求形状（2026-12-02 A-P4）：缓存断点只落在最后一个**稳定**
+ * system 块上，压缩摘要/回填块排在它后面且不带断点。断点之前的 tools +
+ * 基础 system 因此在每次压缩后仍然命中；摘要只是新增的一小段未缓存输入。
+ */
+export function cacheableAnthropicRequestFromBlocks(
+  blocks: readonly AnthropicSystemBlock[],
+  conversationMessages: Anthropic.MessageParam[],
+): { system: Anthropic.TextBlockParam[] | undefined; conversationMessages: Anthropic.MessageParam[] } {
+  const usable = blocks.filter((b) => b.text);
+  if (usable.length === 0) {
+    return { system: undefined, conversationMessages: applyAnthropicCacheBreakpoints(conversationMessages) };
+  }
+  let breakpoint = -1;
+  for (let i = 0; i < usable.length; i++) if (usable[i].cacheable) breakpoint = i;
+  // 没有稳定块（只传了摘要/回填）时退回最后一块，保持旧行为而不是丢掉断点。
+  if (breakpoint < 0) breakpoint = usable.length - 1;
   return {
-    system: system
-      ? [{ type: 'text', text: system, cache_control: CACHE_CONTROL }]
-      : undefined,
+    system: usable.map((block, i) => ({
+      type: 'text' as const,
+      text: block.text,
+      ...(i === breakpoint ? { cache_control: CACHE_CONTROL } : {}),
+    })),
     conversationMessages: applyAnthropicCacheBreakpoints(conversationMessages),
   };
 }
@@ -365,13 +391,20 @@ function parseAnthropicImageSource(dataUrl: string, mimeType: string): { type: '
   return { type: 'base64', media_type: mediaType, data };
 }
 
+/** system 段的一块。`cacheable` = 稳定前缀（宿主 system prompt）；压缩摘要
+ *  与回填块标 internal，按顺序排在稳定段之后但不吃断点。 */
+export interface AnthropicSystemBlock {
+  text: string;
+  cacheable: boolean;
+}
+
 export function mapAnthropicMessages(
   messages: Message[],
-): { system: string; conversationMessages: Anthropic.MessageParam[] } {
+): { system: string; systemBlocks: AnthropicSystemBlock[]; conversationMessages: Anthropic.MessageParam[] } {
   // P1-2（2026-11-13 性能审计）：较早的截图降级为缩略图，避免每轮重传 MB 级
   // base64；当前轮的图与快照/磁盘均不变。
   messages = trimHistoricalImages(messages);
-  const systemParts: string[] = [];
+  const systemBlocks: AnthropicSystemBlock[] = [];
   const convMessages: Anthropic.MessageParam[] = [];
 
   const lastMessage = () => convMessages[convMessages.length - 1];
@@ -392,7 +425,7 @@ export function mapAnthropicMessages(
 
   for (const m of messages) {
     if (m.role === 'system') {
-      systemParts.push(m.content);
+      systemBlocks.push({ text: m.content, cacheable: !m.internal });
     } else if (m.role === 'user') {
       appendToUser(m.content);
       if (m.images?.length) {
@@ -473,6 +506,10 @@ export function mapAnthropicMessages(
     }
   }
 
-  return { system: systemParts.join('\n\n'), conversationMessages: convMessages };
+  return {
+    system: systemBlocks.map((b) => b.text).join('\n\n'),
+    systemBlocks,
+    conversationMessages: convMessages,
+  };
 }
 

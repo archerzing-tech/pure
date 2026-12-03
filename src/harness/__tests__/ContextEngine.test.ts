@@ -191,7 +191,8 @@ describe('ContextEngine', () => {
 
     const summary = result.find(m => m.content.startsWith('Earlier conversation summary:'));
     expect(summary).toBeDefined();
-    expect(summary).toMatchObject({ role: 'system' });
+    // internal：适配器据此把缓存断点留在基础 system 段末尾，压缩不改写它。
+    expect(summary).toMatchObject({ role: 'system', internal: true });
     expect(summary!.content).toContain('KEY DECISIONS: used TypeScript');
     // Summary is inserted before the kept recent window
     expect(result.at(-1)?.content).toBe('p4 result');
@@ -608,6 +609,7 @@ describe('ContextEngine', () => {
     expect(result.restoredPlan).toBe(true);
     const block = result.messages.find(m => m.content.startsWith('State restored after context compaction'));
     expect(block).toBeDefined();
+    expect(block!.internal).toBe(true);
     expect(block!.content).toContain('export const a = 1;');
     expect(block!.content).toContain('wire the parser');
   });

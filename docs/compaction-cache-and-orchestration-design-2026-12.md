@@ -1,6 +1,6 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/P1/P2/P3 与 B-P0/B-P1 已落并提交（`d211636`）；A-P4（L2/L3 摘要移位）与 B-P2 未开工**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。锚：`6561503`（v4.11.7 发布后）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2（`depends_on`）未开工**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。锚：`6561503`（v4.11.7 发布后）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
 
@@ -27,7 +27,7 @@
 - 阈值是常量：`ContextEngine.ts:148-149` `PROACTIVE_COMPACT_TRIGGER=0.85` / `TARGET=0.7`；`:169` `AGGRESSIVE_BUDGET_RATIO=0.7`。`compact(...,{soft})` 已支持注入 trigger/target（`:752-756`），但调用方全部硬编码。
 - 缓存只在**观测/计费/断点**三处存在：`TokenUsage.cacheHitTokens/cacheMissTokens`（`types.ts:192-200`）、`normalizeTokenUsage()`（`usage.ts:61-82`）、`CacheObservation`（`promptObservability.ts:90-96`）、`endpointCacheQuality.ts`（12 笔滑窗 + 30min 全 miss 断档重置，文件头明写「只聚合事实让模型/用户看得见，宿主不自动降权」）、Anthropic 协议三处 `cache_control`（`DeepSeekAnthropicAdapter.ts:270-334` 与 Rust `lib.rs:15267-15304` 两份镜像）。
 - **断链点**：`AgentLoopEngine.ts:785` 把完整 `chunk.usage` 只取 `promptTokens` 喂 `observePromptUsage()`，同一帧的 `cacheHitTokens/cacheMissTokens` 被丢弃；`ReactiveContextCompactor.observePromptUsage?()`（`types.ts:369`）签名也只有 promptTokens。
-- 任何压缩都改写历史：L1 工具结果占位 `:336-429`、L1b 写正文 `:484-522`、L2 摘要插入 `:1122-1157`、L3 回填 `:1159-1194`；`ContextEngine.ts:839-844` 注释已承认「invalidate provider cache breakpoints after that point」。L2/L3 插的 system 块在 `[baseSystem, summary, rehydration, ...retained]`（`:1189-1194`）里位于断点之后，改动必然让后续前缀重算。
+- 任何压缩都改写历史：L1 工具结果占位 `:336-429`、L1b 写正文 `:484-522`、L2 摘要插入 `:1122-1157`、L3 回填 `:1159-1194`；`ContextEngine.ts:839-844` 注释已承认「invalidate provider cache breakpoints after that point」。L2/L3 插的 system 块在 `[baseSystem, summary, rehydration, ...retained]`（`:1189-1194`）里原先被适配器拼进同一个带 `cache_control` 的 system 块，断点被顶到摘要之后——每次压缩都改写断点前的全部 system+tools。A-P4 拆块后，断点留在基础 system 末尾，摘要/回填作为后继块不带断点。
 - 空闲槽现成但未联动：容量停 → `autoContinue.ts:18,47-51` 的 1.2s 间隙（`chat.ts:9504-9543`），`roundClosePlane.ts:202` 的 `autoContinuePending()` 让路契约；idle 调度有 generation/sessionId/数组引用三重守卫（`chat.ts:10148-10221`），必须保留。
 
 **2026-12-01 复核的两处补正**（上一版设计稿未覆盖）：
@@ -191,7 +191,8 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - **A-P0（已落，2026-12-01）**：只补观测——`compactions` 计数落 `SessionStats`、面板与命中率同屏。先取基线：每会话压缩次数、压缩前后命中率。**没有这组读数之前不写调度器**。
 - **A-P1（已落 2026-12-02）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，16 例）。
 - **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**已落（补，2026-12-02）**：披露行进宿主 envFacts——`suggestCompaction` 在 defer 时把披露写入读即清信箱，GUI/CLI 两面 envFacts 末位取走，跨回合的 idle 压缩也递话。**跨回合去重（补，2026-12-02）**：引擎注入前先查历史里是否已有同文，有就不再追加；defer 处理完清掉信箱，避免同一句在转录与 envFacts 各念一遍、越积越多。
-- **A-P3（已落 2026-12-02）**：autoContinue 容量间隙——`fireAutoContinue` 在发「继续」之前问一次 `suggestCompaction`，只压 `compact-now`；压缩期间被新 send/Stop 接管则不续。下一步：把 L2/L3 摘要挪到断点之后（会动产物顺序与大量断言，单列一刀）——这才是「压缩时改写多少」的大头，优先级高于继续调「何时压」。
+- **A-P3（已落 2026-12-02）**：autoContinue 容量间隙——`fireAutoContinue` 在发「继续」之前问一次 `suggestCompaction`，只压 `compact-now`；压缩期间被新 send/Stop 接管则不续。
+- **A-P4（已落 2026-12-02）**：L2 摘要 / L3 回填标 `internal`，适配器按稳定/非稳定拆成多个 system 块，`cache_control` 只落最后一个稳定块——压缩后工具定义与基础 system 的前缀缓存不再作废。没有搬动消息顺序（那会改产物形状与宿主转录合并逻辑），代价是摘要/回填每轮作为未缓存增量重发，量级只有一段文本。
 
 ---
 
