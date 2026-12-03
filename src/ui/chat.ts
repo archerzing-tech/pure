@@ -6,6 +6,7 @@ import { loadConfig, hasConfiguredKey, providerSecretKeyFor, persistConfig, refr
 import { recordGuiDiagnostic } from './errorLedger';
 import { planProviderSelfHeal, recordProviderHealEvent, takeProviderHealFacts } from '../shared/providerSelfHeal';
 import { takeCacheWindowDisclosure } from '../shared/cacheWindow';
+import { takeFailureStatusFacts } from '../shared/failureStatus';
 import { takeBuildParallelNudge } from '../shared/parallelNudge';
 import { takeSchemaQuarantineFacts } from '../shared/schemaQuarantineHeal';
 import { abortPaused, upgradeToHardStop, abortReenter } from '../shared/pauseSignal';
@@ -1259,7 +1260,7 @@ function buildSystemPrompt(hasWorkspace: boolean, temporaryWorkspace = false, co
  * 缓存地基刀A（2026-11-06）吞并两件回合级事实：时间基准行（每回合现算现注入,
  * timeContext 设计意图在此真正落地——冻进 system 时首回合日期会被用到会话结束）
  * 与本会话网络熔断注（随熔断发生逐轮出现,不再让跨会话前缀互不一致）。 */
-function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string): string {
+function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string, failureStatusFacts?: string): string {
   const parts: string[] = [];
   // 时间基准行常驻：时间是每回合都要校准的参考点（timeContext.ts 顶部定调）。
   const time = formatTimeContextLine(currentTimeContext()).trim();
@@ -1315,6 +1316,10 @@ function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFa
   // 递话，否则模型看到的是「刚压完」却没有窗口状态。读即清，无推迟零注入。
   const cacheWindow = cacheWindowFacts?.trim();
   if (cacheWindow) parts.push(`CACHE WINDOW (host fact, from the previous request): ${cacheWindow}`);
+  // 失败现状（2026-12 B3.6）：上一回合的阶梯计数与死路摘要。它只在失败
+  // 之后出现一次（引擎记录、这里读即清），干净的工具体轮已由引擎作废。
+  const failureStatus = failureStatusFacts?.trim();
+  if (failureStatus) parts.push(failureStatus);
   return parts.join('\n\n');
 }
 
@@ -7687,7 +7692,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ...this.worldState.renderTurn({
           // P2 下沉：惯例 + 运行时 + 网络 + shell 走 user turn（envFacts），
           // `conventions` is in scope from the pre-analysis build above.
-          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId)),
+          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId)),
           buildProtocol: userBuildProtocol,
           plan: userPlan,
           contract: taskContract ? formatTaskContract(taskContract) : undefined,

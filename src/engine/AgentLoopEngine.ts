@@ -4,6 +4,7 @@
 //        VERIFY_FAILED → loop back to THINK with reflection note instead of completing.
 
 import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
+import { recordFailureStatus, resetFailureStatus } from '../shared/failureStatus';
 import { mergeTokenUsage } from '../shared/usage';
 import type { CompactionSchedule } from '../shared/cacheWindow';
 import { interruptedReasonFor } from '../shared/pauseSignal';
@@ -370,7 +371,7 @@ export class AgentLoopEngine {
     ];
     budget.addTokens(input.systemPrompt + input.userPrompt);
 
-    yield* this.runLoop(messages, ctx, budget, 1);
+    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId);
   }
 
   async *continue(
@@ -384,7 +385,7 @@ export class AgentLoopEngine {
     budget.addTokens(input.newUserPrompt);
     for (const m of input.messages) budget.addTokens(m.content);
 
-    yield* this.runLoop(messages, ctx, budget, 1);
+    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId);
   }
 
   private async *runLoop(
@@ -392,6 +393,7 @@ export class AgentLoopEngine {
     ctx: EngineContext,
     budget: BudgetManager,
     turnCount: number,
+    failureStatusKey: string,
   ): AsyncGenerator<EngineEvent, void, void> {
     const sid = () => `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const completedSteps: string[] = [];
@@ -1254,6 +1256,8 @@ export class AgentLoopEngine {
         failures.push({ type: 'llm_error', message: err?.message ?? String(err), turnNumber: turnCount });
         if (ctx.failurePolicy) {
           const action = ctx.failurePolicy.decide(failures);
+          // B3.6：把这一轮阶梯现状留给下一回合的 envFacts（读即清）。
+          recordFailureStatus(failureStatusKey, failures, action);
           // §12.3: surface the decision so the Harness can persist error_pattern
           // memories (stop → error_pattern now, retry → on eventual success).
           yield { type: 'FailurePolicyDecision', payload: { action, failure: failures[failures.length - 1], turnNumber: turnCount }, timestamp: Date.now() };
@@ -1763,6 +1767,8 @@ export class AgentLoopEngine {
               turnQuarantined.add(`${lastFailure.toolName}::${lastFailure.callArgs}`);
             }
           }
+          // B3.6：阶梯现状留给下一回合（包含隔离动作本身）。
+          recordFailureStatus(failureStatusKey, failures, action);
           yield { type: 'FailurePolicyDecision', payload: { action, failure: failures[failures.length - 1], turnNumber: turnCount }, timestamp: Date.now() };
           if (action.kind === 'stop') {
             yield* emitHandover(action.reason);
@@ -1826,6 +1832,9 @@ export class AgentLoopEngine {
           // 仍有缩小请求的机会。
           timeoutCompactionUsed = false;
           timeoutCompactionRetried = false;
+          // B3.6：干净轮证明链路已恢复，上一段失败现状随之作废——否则下一
+          // 回合的 envFacts 会递一段已经翻篇的阶梯。
+          resetFailureStatus(failureStatusKey);
         }
 
         yield { type: 'StateChange', payload: { from: 'ACT', to: 'OBSERVE', stateId: sid() }, timestamp: Date.now() };
@@ -2005,6 +2014,7 @@ export class AgentLoopEngine {
             failures.push({ type: 'verify_failure', message: result.feedback ?? 'Verification failed', turnNumber: turnCount });
             if (ctx.failurePolicy) {
               const action = ctx.failurePolicy.decide(failures);
+              recordFailureStatus(failureStatusKey, failures, action);
               yield { type: 'FailurePolicyDecision', payload: { action, failure: failures[failures.length - 1], turnNumber: turnCount }, timestamp: Date.now() };
               if (action.kind === 'stop') {
                 yield* emitHandover(action.reason);

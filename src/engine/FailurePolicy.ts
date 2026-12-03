@@ -13,6 +13,7 @@
 
 import type { FailureRecord, FailureAction, FailurePolicy, FailureHistory } from '../shared/types';
 import { classifyFailure, FAILURE_CLASS_HINTS } from '../shared/netGuard';
+import { FAILURE_LADDER, failureRepeatKey as repeatKey } from '../shared/failureStatus';
 
 // Trap-escape guidance appended to retry/reflect hints once the first attempt
 // has already failed: the failure may not be in the model's execution but in
@@ -66,13 +67,6 @@ function isEditMismatch(failure: FailureRecord): boolean {
  *   identical repeats stop deterministically, as before.
  * - same error repeated 8× with *different* args each time → stop backstop.
  */
-function repeatKey(f: FailureRecord): string {
-  // toolName separates "web_fetch failed on URL A" from "read_file failed";
-  // the message identifies the same dead-end (e.g. repeated "unsupported
-  // content type" from the same tool).
-  return `${f.toolName ?? ''}::${f.message}`;
-}
-
 export class DefaultFailurePolicy implements FailurePolicy {
   /** E1.2 — optional cross-session failure experience (a synchronous snapshot,
    *  preloaded once per session). Absent ⇒ the stock session-local ladder. */
@@ -144,7 +138,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // 可绕，走 classRepeats 阶梯 degrade（拆小/跳过），不该被「1 条任意旧
     // 失败 + 1 条工具 context」的凑数 stop 掉整回合。
     const contextLlmCount = failures.filter(f => f.type === 'llm_error' && classifyFailure(f.message) === 'context').length;
-    if (lastClass === 'context' && contextLlmCount >= 2) {
+    if (lastClass === 'context' && contextLlmCount >= FAILURE_LADDER.contextStopAt) {
       return {
         kind: 'stop',
         reason: `Context window exhausted: the conversation no longer fits the model's input window (${contextLlmCount} consecutive provider rejections). Last: "${last.message}". Retrying cannot shrink it — the user should start a fresh session or reduce the input; compaction must shed tool-call payloads too.`,
@@ -157,7 +151,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // 阶梯白烧轮次；终点呈现由 sanitizeInterruptedReason 对该形态出专属
     // 拟人归因（讲真话终点：被谁拦的、能做什么、不是程序坏了）。
     const gatewayLlmCount = failures.filter(f => f.type === 'llm_error' && classifyFailure(f.message) === 'gateway').length;
-    if (lastClass === 'gateway' && gatewayLlmCount >= 2) {
+    if (lastClass === 'gateway' && gatewayLlmCount >= FAILURE_LADDER.gatewayStopAt) {
       return {
         kind: 'stop',
         reason: `The request is being blocked by a network gateway (most likely your corporate proxy / secure web gateway enforcing upload-size or content policies) — the model provider was never reached, so this is not a provider outage. Last: "${last.message}". Retrying cannot change the gateway's policy. Stop here and tell the user plainly: split the task smaller, attach fewer/smaller files, switch to a network without this restriction, or ask the admin to allow the model service domain.`,
@@ -172,13 +166,13 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // keeps the turn and must route around the dead call. ≥8 with the same
     // message but *escaping* args (refusals don't count here) is the stop
     // backstop for a pathological loop.
-    if (repeats >= 8) {
+    if (repeats >= FAILURE_LADDER.identicalStopAt) {
       return {
         kind: 'stop',
         reason: `${repeats} consecutive failures of the identical call${toolLabel}: "${last.message}". Even after the engine started refusing the quarantined call, the same dead-end kept being hit with slightly different arguments. Stopping here rather than grinding on. Please review and provide guidance.`,
       };
     }
-    if (repeats >= 5) {
+    if (repeats >= FAILURE_LADDER.identicalQuarantineAt) {
       // LLM 请求没有「可跳过的调用」——payload 由引擎拼装，模型没有换法
       // 的自由度（2026-10-30 流超时判例同源）：5 连败即确定性止损，注入
       // 换法指令改变不了什么，只会白烧 3 轮。工具调用才有绕路空间，走
@@ -213,7 +207,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // advice, because the model never got the chance to act on it. Degrade
     // instead: the engine injects the directive and the loop continues, so
     // the model can skip the call and finish the remaining steps.
-    if (repeats >= 3) {
+    if (repeats >= FAILURE_LADDER.identicalDegradeAt) {
       return {
         kind: 'degrade',
         reason: `${repeats} consecutive failures of the identical call${toolLabel}: "${last.message}". This exact call keeps failing with the same error — SKIP it now. Do not retry it with the same or trivially-different arguments. Take a workable alternative that still serves the user's goal (a different source or tool, inline or substitute the content, or omit this step) and CONTINUE the task. One more identical failure and the engine quarantines this call — it will then be refused mechanically, not by advice.${webHint}`,
@@ -222,7 +216,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
 
     // Same call failed twice with the same error: escalate to reflect with an
     // explicit instruction not to repeat the exact call.
-    if (repeats === 2) {
+    if (repeats === FAILURE_LADDER.identicalReflectAt) {
       return {
         kind: 'reflect',
         hint: `The same call${toolLabel} has now failed twice with the identical error: "${last.message}". Do NOT make this exact call again — it will fail the same way. Change approach now (different tool, different URL, or ask the user).${webHint}${TRAP_ESCAPE_HINT}`,
@@ -238,20 +232,20 @@ export class DefaultFailurePolicy implements FailurePolicy {
     const classRepeats = lastClass === 'generic'
       ? 0
       : failures.filter(f => f.toolName === last.toolName && classifyFailure(f.message) === lastClass).length;
-    if (classRepeats >= 4) {
+    if (classRepeats >= FAILURE_LADDER.classDegradeAt) {
       return {
         kind: 'degrade',
         reason: `${classRepeats} failures of the same class (${lastClass}) from ${last.toolName ?? 'this tool'}, most recently: "${last.message}". Stop attacking this path from different angles. ${classHint} Then CONTINUE the task with what is achievable.`,
       };
     }
-    if (classRepeats === 3) {
+    if (classRepeats === FAILURE_LADDER.classReflectAt) {
       return {
         kind: 'reflect',
         hint: `3 failures of the same class (${lastClass}) from ${last.toolName ?? 'this tool'}, most recently: "${last.message}". ${classHint}`,
       };
     }
 
-    if (sameTypeCount <= 2) {
+    if (sameTypeCount <= FAILURE_LADDER.sameTypeRetryMax) {
       // 2nd failure = the first round of testing already failed → prime the
       // model to consider that the REQUEST may be the trap, not its execution.
       const trapNote = sameTypeCount === 2 ? TRAP_ESCAPE_HINT : '';
@@ -262,7 +256,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
       };
     }
 
-    if (sameTypeCount <= 4) {
+    if (sameTypeCount <= FAILURE_LADDER.sameTypeReflectMax) {
       const toolHints = failures
         .filter(f => f.toolName)
         .map(f => f.toolName)
@@ -278,13 +272,13 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // The model gets salvage turns at 5 AND 6-7 (the second one forbids every
     // failing path outright) — a hard stop fires only at 8, when even
     // "deliver with what you have" kept failing.
-    if (sameTypeCount >= 8) {
+    if (sameTypeCount >= FAILURE_LADDER.sameTypeStopAt) {
       return {
         kind: 'stop',
         reason: `${sameTypeCount} consecutive failures. Last: ${last.message}. Salvage mode could not complete a delivery — stopping here. Please review and provide guidance.`,
       };
     }
-    if (sameTypeCount >= 6) {
+    if (sameTypeCount >= FAILURE_LADDER.sameTypeSalvageAt) {
       return {
         kind: 'degrade',
         reason: `${sameTypeCount} consecutive failures (last: ${last.message}). SALVAGE, final pass: every path that failed this turn is now OFF-LIMITS — do not call any tool that has failed, and do not start new side quests. Wrap up NOW: finish the minimal verifiable deliverable from what already exists, then report what was completed, what stayed blocked, and the recommended next step.`,

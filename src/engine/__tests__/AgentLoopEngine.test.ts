@@ -11,6 +11,7 @@ import { DefaultFailurePolicy } from '../FailurePolicy';
 import { EventFanout } from '../../shared/asyncQueue';
 import { abortPaused } from '../../shared/pauseSignal';
 import { recordCacheWindowDisclosure, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
+import { resetFailureStatusForTests, takeFailureStatusFacts } from '../../shared/failureStatus';
 import type {
   LLMAdapter,
   LLMChunk,
@@ -131,6 +132,7 @@ function failToolAdapter(tools: ToolDefinition[], failOn: string): ToolAdapter {
     execute: async (tc: ToolCall): Promise<ToolResult> => ({
       id: tc.id,
       toolName: tc.function.name,
+      result: tc.function.name === failOn ? undefined : 'ok',
       error: tc.function.name === failOn ? 'tool execution failed' : undefined,
       success: tc.function.name !== failOn,
       duration: 3,
@@ -1080,6 +1082,52 @@ describe('AgentLoopEngine', () => {
     expect(toolResults[0].payload.result.success).toBe(false);
     expect(toolResults[0].payload.result.error).toBe('tool execution failed');
     expect(completed).toBeDefined();
+  });
+
+  // ═══ B3.6 — failure status facts for the next turn ═══
+
+  it('records the ladder state after a failed tool round so the next turn can see it', async () => {
+    resetFailureStatusForTests();
+    const engine = new AgentLoopEngine();
+    const ctx = baseCtx({
+      llm: toolThenTextLLM('read_file', '{"path":"missing.ts"}', 'File not readable.'),
+      tools: failToolAdapter([READ_FILE_TOOL], 'read_file'),
+      toolsDefs: [READ_FILE_TOOL],
+      failurePolicy: new DefaultFailurePolicy(),
+    });
+
+    await collect(engine.run(
+      { sessionId: 's10-fail-status', systemPrompt: 'X', userPrompt: 'Read missing.ts', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    const facts = takeFailureStatusFacts('s10-fail-status');
+    expect(facts).toContain('FAILURE LADDER');
+    expect(facts).toContain('read_file');
+    expect(facts).toContain('tool execution failed');
+    // One-shot: the host fact belongs to the turn that just ended.
+    expect(takeFailureStatusFacts('s10-fail-status')).toBe('');
+  });
+
+  it('drops the status once a later tool round is clean', async () => {
+    resetFailureStatusForTests();
+    const engine = new AgentLoopEngine();
+    const ctx = baseCtx({
+      llm: multiRoundLLM([
+        { toolName: 'read_file', toolArgs: '{"path":"missing.ts"}' },
+        { toolName: 'list_files', toolArgs: '{"path":"."}' },
+      ], 'Recovered.'),
+      tools: failToolAdapter([READ_FILE_TOOL, LIST_FILES_TOOL], 'read_file'),
+      toolsDefs: [READ_FILE_TOOL, LIST_FILES_TOOL],
+      failurePolicy: new DefaultFailurePolicy(),
+    });
+
+    await collect(engine.run(
+      { sessionId: 's10b-clean-status', systemPrompt: 'X', userPrompt: 'Read then list', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    expect(takeFailureStatusFacts('s10b-clean-status')).toBe('');
   });
 
   // ═══ v1.9.7 — every failed execution degrades subsequent thinking ═══
