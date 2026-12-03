@@ -746,7 +746,10 @@ async function consumeTurn(
     wireframe.flush();
     streamMgr.stop();
   }
-  return { output: finalOutput, messages, turnCount, ok };
+  // usage 必须跟着返回：它被收了一整路（`case 'Completed'`）却漏在 return
+  // 外面，于是 `PURE_USAGE_REPORT=1` 永远报「provider reported none」——真机
+  // 读数一直是错的，不是端点不报（2026-12-03 判例）。
+  return { output: finalOutput, messages, turnCount, ok, usage };
 }
 
 async function runCliDeliveryGate(

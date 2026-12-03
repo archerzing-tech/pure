@@ -133,6 +133,12 @@ export interface BuildChatParamsOptions {
   extraBody?: Record<string, unknown>;
   /** anthropic 传输：把 assistant 的 thinking 块带进 wire message。 */
   includeThinkingBlocks?: boolean;
+  /** 流式请求带 `stream_options.include_usage`（2026-12-03）。
+   *
+   * 为什么必须明说：OpenAI-spec 端点（GLM、火山引擎、部分代理）只在被问时
+   * 才在最后一帧回 usage；不问就整条流没有任何 token 计数，缓存命中率与成本
+   * 面板全为 0（Rust 代理一直这么发，TS 路径漏了——GUI 有数、CLI 没数）。 */
+  includeUsage?: boolean;
 }
 
 /** Build the OpenAI chat/completions request body (JSON-safe for IPC). */
@@ -144,6 +150,11 @@ export function buildChatParams(opts: BuildChatParamsOptions): Record<string, un
     temperature: opts.temperature ?? 0,
     stream: opts.stream,
   };
+  // 不要求 usage 的端点（DeepSeek 等）照旧自带；要求才给的端点靠这一句
+  // 才有计数——本地服务（Ollama / LM Studio / llama.cpp）无视未知字段。
+  if (opts.stream && opts.includeUsage !== false) {
+    base.stream_options = { include_usage: true };
+  }
   if (opts.tools.length > 0) {
     base.tools = mapTools(opts.tools);
   }

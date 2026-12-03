@@ -53,5 +53,8 @@ describe('非交互模式的前置告知与用量插桩', () => {
     expect(repl).toContain("process.env.PURE_USAGE_REPORT === '1'");
     expect(repl).toContain('usage: ${parts.join(');
     expect(repl).toContain('usage = event.payload.usage');
+    // 收了不 return 等于白收（2026-12-03 真机判例：读数一直报「provider
+    // reported none」，端点其实报了，只是没往外给）。
+    expect(repl).toContain('return { output: finalOutput, messages, turnCount, ok, usage };');
   });
 });

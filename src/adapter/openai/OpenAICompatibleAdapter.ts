@@ -26,6 +26,10 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
   private extraBody?: Record<string, unknown>;
   /** 参数拒绝自愈的记账格（baseURL+model，见 paramRejectionHeal）。 */
   private healScope: string;
+  /** `stream_options.include_usage` 是否还带（2026-12-03）：端点 400 不认识
+   *  该字段就撤掉重发一次，本适配器后续流式请求也不再带——为了拿 usage
+   *  把整个请求打挂不值得。 */
+  private streamUsage = true;
 
   constructor(config: OpenAICompatibleConfig) {
     // The openai SDK constructor THROWS 'Missing credentials' on an empty
@@ -63,11 +67,14 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
         const text = err instanceof Error ? err.message : String(err);
         // 候选键从注入源头（this.extraBody）读：buildChatParams 把旋钮摊平在
         // 请求顶层，构建产物上没有 extraBody 属性可查。
+        // 内置候选 stream_options：它是本适配器自己加的，不在 extraBody 里，
+        // 但端点一旦报错就也要能撤（否则报告 usage 的诉求反而把请求打挂）。
         const param = attempt === 0
-          ? planParamWithdrawal(text, Object.keys(this.extraBody ?? {}))
+          ? planParamWithdrawal(text, [...Object.keys(this.extraBody ?? {}), 'stream_options'])
           : null;
         if (!param) throw err;
-        recordParamWithdrawal(this.healScope, param);
+        if (param === 'stream_options') this.streamUsage = false;
+        else recordParamWithdrawal(this.healScope, param);
         params = rebuildParams();
       }
     }
@@ -201,6 +208,7 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
       stream,
       // 撤参闸读账本：被端点拒过的键不再出现在请求体里（paramRejectionHeal）。
       extraBody: withdrawExtraBody(this.extraBody, this.healScope),
+      includeUsage: this.streamUsage,
     });
   }
 }

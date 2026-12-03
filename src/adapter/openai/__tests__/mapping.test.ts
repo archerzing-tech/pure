@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mapMessages, stripHistoricalThinking } from '../mapping';
+import { buildChatParams, mapMessages, stripHistoricalThinking } from '../mapping';
 import type { Message } from '../../../shared/types';
 
 describe('Anthropic thinking blocks on the wire', () => {
@@ -102,5 +102,25 @@ describe('OpenAI message mapping with image attachments', () => {
     expect(urls[0]).toEqual(['data:image/png;base64,THUMB-one']);
     expect(urls[2]).toEqual(['data:image/png;base64,FULL-two']);
     expect(urls[3]).toEqual(['data:image/png;base64,FULL-three']);
+  });
+});
+
+describe('stream usage request（流式 usage 请求）', () => {
+  const base = { model: 'm', messages: [{ role: 'user' as const, content: 'hi' }], tools: [] };
+
+  it('asks for usage on a stream, never on a non-stream call', () => {
+    // GLM / 火山引擎 只在被问时才在最后一帧回 usage；不问就整条流没有计数。
+    expect(buildChatParams({ ...base, stream: true }).stream_options).toEqual({ include_usage: true });
+    expect(buildChatParams({ ...base, stream: false })).not.toHaveProperty('stream_options');
+  });
+
+  it('lets the adapter withdraw it after a 400 names the field', () => {
+    expect(buildChatParams({ ...base, stream: true, includeUsage: false })).not.toHaveProperty('stream_options');
+  });
+
+  it('keeps vendor extras layered on top', () => {
+    const params = buildChatParams({ ...base, stream: true, extraBody: { tool_stream: true } });
+    expect(params.stream_options).toEqual({ include_usage: true });
+    expect(params.tool_stream).toBe(true);
   });
 });
