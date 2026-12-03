@@ -2659,9 +2659,14 @@ function renderSessionStats() {
     if (el) el.textContent = v;
   };
 
+  // 端点不报 usage 时，面板原本把输入/输出写成 0——读起来像「这轮没花钱」，
+  // 实际是「不知道」。与 CLI 的「provider reported none」保持同一口径：未知
+  // 就画「—」，不拿 0 顶账（2026-12-03 双视图对照判例）。
+  const usageKnown = stats.usage !== undefined
+    && (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0) > 0;
   setText('stat-turns', String(stats.turns ?? 0));
-  setText('stat-input', formatTokens(stats.usage?.promptTokens));
-  setText('stat-output', formatTokens(stats.usage?.completionTokens));
+  setText('stat-input', usageKnown ? formatTokens(stats.usage?.promptTokens) : '—');
+  setText('stat-output', usageKnown ? formatTokens(stats.usage?.completionTokens) : '—');
   setText('stat-cost', formatCostUsd(cost));
 
   const hit = stats.usage?.cacheHitTokens ?? 0;
@@ -2669,8 +2674,8 @@ function renderSessionStats() {
   const total = hit + miss;
   const rate = total > 0 ? Math.round((hit / total) * 100) : null;
   setText('stat-cache-rate', rate === null ? '—' : `${rate}%`);
-  setText('stat-cache-hit', formatTokens(hit));
-  setText('stat-cache-miss', formatTokens(miss));
+  setText('stat-cache-hit', usageKnown ? formatTokens(hit) : '—');
+  setText('stat-cache-miss', usageKnown ? formatTokens(miss) : '—');
   // 压缩埋点（2026-12）：次数与命中率同屏——压缩是前缀失效的最大来源，
   // 两者放在一起才看得出来「命中率掉是因为压过」。
   setText('stat-compactions', String(stats.compactions ?? 0));

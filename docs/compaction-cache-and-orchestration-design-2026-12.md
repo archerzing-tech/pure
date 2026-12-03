@@ -222,6 +222,16 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - 重活会话更快（真机读文件那组 ~15k/轮）：到软线约第 50–70 轮，稳态每 100 轮约 11 次。
 - 口径：不是把 100 轮跑满（那要烧掉几十 M prompt token）；是把 20 轮实测的每轮增长代入真实窗口算的。20 轮合计 ~1.51M prompt token（92–96% 命中）、单轮 4–8s。压缩前后的 5 轮命中率仍取不到——20 轮内没跨过软线，真压缩没发生。
 
+**2026-12-03 GUI 与 CLI 双视图同源对照**：
+
+- 源头：两侧都读引擎 `Completed.payload.usage`（本回合聚合的 turnUsage）、都用 `hit/(hit+miss)` 算命中率（`miss` 缺省用 `prompt − hit` 回算）；窗口预算两侧都过 `resolvePromptBudget`（同一个 1M / 131,072 → 软线 737,718）。
+- 端到端读数（同一端点）：
+  - 适配器直连（38 token 载荷）：prompt 38 / hit 0——低于 provider 的缓存下限，两发都 miss 是载荷太小，不是通道不同源。
+  - GUI 形状的装配（`createDefaultHarnessConfig` + `Harness`，无工具，120 token）：两轮都 120 / 0，同上。
+  - 放大稳定前缀（2,520 token）：turn 1 = 2520 / 0；turn 2 = 2520 / **2432**（96.5%）；turn 3 命中仍 2432 → `warmStreak` 归 0（新判据：同代次里 cache read 要比上一发长）。
+  - CLI 那组 20 轮：prompt 21.5k–124.6k、命中率 92.6%–96.3%，与 GUI 侧 96.5% 同量级。
+- 对照发现的唯一分叉（已修，`0cf9e82`）：端点不报 usage 时，GUI 面板把输入/输出画成 0（读起来像「这轮没花钱」，实际是不知道），CLI 则写「provider reported none — estimated」。现在面板在 `usage` 缺失时画「—」，与 CLI 同一口径。
+
 两个让读数长期为假的缺陷（已修，`b4b2d32`）：TS 适配器的流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），要求才给的端点整条流没有计数；`consumeTurn` 收了一整路 usage 却漏在 `return` 外面。两处修好后才有上面这组数——之前所有「provider reported none」的结论是错的。
 
 ## A6. 分期
