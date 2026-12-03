@@ -79,7 +79,7 @@ export interface CacheWindowConfig {
 export interface CacheWindowState {
   samples: CacheWindowSample[];
   prefixGen: number;
-  warmStreak: number;         // 同代次内连续 hit>0 的请求次数；一次 miss 归零
+  warmStreak: number;         // 同代次内连续「cache read 比上一发长」的请求次数；miss 或回落归零
   sendsSinceCompaction: number;
   lastCompactionAt: number | null;  // 仅展示/披露用，不参与判定
 }
@@ -129,6 +129,8 @@ export function planCompaction(
 | 6 | `warmStreak === 0`（没数据 / 首次 miss / 刚压完） | 按现有 85→70，`compact-now`，reason=cache-cold | 没有可保的缓存，行为与今天一致 |
 | 7 | 未超软线 | `none`，reason=below-soft | 不变 |
 
+**暖窗判据（2026-12-03 修订，D 表第 5 行）**：`hit > 0` 不算命中——稳定的 system 块每回合都在缓存里，正文整段 miss 时它照样为真，于是 defer 把压缩一路推到 95% 硬线前，而那次被迫压缩是最贵的一种。provider 不给分段 usage（cache read 只有总量），能核对的等价事实是方向：正文断点每发前移，正文真在缓存里时这一发的 cache read 必然比上一发长；只命中固定 system 前缀时它停在系统段不动。同代次（`prefixGen` 相同）才比较，压缩后不念上一代读数。
+
 `disclosure` 只说事实，不说指令，例如：
 `cache window: 62% hit · 4-hit streak · 18% headroom left · compaction deferred at 85%`。
 这是决策边界 §二的「现状注入」，不是「满足条件就做」的硬触发。
@@ -165,7 +167,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 
 单测（新增 `src/shared/__tests__/cacheWindow.test.ts`）：
 - 无 cache 字段的 provider（usage 缺 hit/miss）→ 行为与今天逐字节一致（85% 即压）；
-- 连续 2 次命中 + 头寸充足 → defer，disclosure 含 `deferred`；
+- 连续 2 次把正文读回缓存（cache read 比上一发长）+ 头寸充足 → defer，disclosure 含 `deferred`；
 - 首次 miss → compact-now，reason=cache-cold；
 - 头寸低于 5% → compact-now，reason=headroom-low（原稿写 15%：软线本身是 85%，超过软线时剩余头寸必然 <15%，推迟永远不会发生；落码改为 5%）；
 - 冷却期内第 2 次超软线不压（除硬预算）；
@@ -173,6 +175,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - `staleWrite` 永远 compact-now（不得被 warm/cooldown 吃掉）——这条是防回归的硬断言；
 - 同一次请求的两帧 usage 只记一次（`observeRequestUsage` 由调用方聚合，单测锁聚合函数）；
 - `observeRequestUsage` 不改入参、滑窗上限、缺字段按 miss 未知；
+- 平盘命中（hit 停在系统段而 prompt 在长）→ warmStreak 0、reason=cache-cold；cache read 回落 / 换代后第一发（孤证）→ 不计暖；
 - `noteCompaction` 清 warmStreak、`sendsSinceCompaction=0`、+1 代；
 - 源码锁：`cacheWindow.ts` 不出现 `ttl`（调度不得回退到时间轴）。
 
@@ -362,5 +365,6 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 | `c59040d` | 披露信箱是 `cacheWindow.ts` 的模块级单槽，多窗口/多会话共进程会串话 | 信箱按会话键存；键由 `ContextEngine.cacheWindowKey` 持有，GUI 传 sessionId、CLI 传 createHarness 的 sessionId；引擎递完事实调 `clearCacheWindowDisclosure()` 清本会话信箱 |
 | `6e1c00d` | `steer_branch` 入队即返回「已送达」，而分支若在下一个 THINK 边界前收工，定向条目永远不会被 drain；`hasPendingUserSteer` 用 `displayText` 反推来源，模型条目也是 internal 且无原话 | 回执只承诺「已排入队列」；编排器记 `pendingModelSteers`，子引擎 `SteerInjected` 时清零，结算仍有余额就在结算体写 `[steer not delivered]`；队列条目带 `source`，用户优先按 source 判 |
 | `5c8e5cc` | L2 摘要 / L3 回填与基础 system 拼进同一个带 `cache_control` 的块，每次压缩都改写断点前全部 system+tools，前缀缓存作废（审计中的 A-P1「压哪里」缺口） | 两处产物标 `internal`；TS 适配器与 Rust 代理按稳定/非稳定拆多块，断点只落最后一个稳定 system 块；摘要作为后继块按轮重发，消息顺序与转录合并逻辑不动 |
+| `aa2523d` | `warmStreak` 聚合 `hit > 0`：稳定 system 块每回合都在缓存里，正文整段 miss 时它照样算「命中」，defer 于是把压缩推到 95% 硬线前，最后那次被迫压缩最贵；缺 provider 侧分段 usage，也不能凭空拆 system/正文 | 改成「同代次内 cache read 比上一发长」：正文断点每发前移，真在缓存里时读数必然增长，只命中固定 system 前缀时停在系统段；压缩换代后不拿旧读数当基线。平盘命中仍是 cache-cold（85% 即压） |
 
-本轮仍未动（按原优先级留作下一步）：`warmStreak` 仍是聚合 `hit > 0`（system 命中会掩盖 message 前缀未命中，缺 provider 侧分段 usage，不臆造判据）；发送前 `compactBeforeSend` 仍硬编码 85/70，`suggestCompaction` 的 `trigger/target` 只被 A-P3 容量间隙消费；defer 无独立 kill switch / 真机基线；`depends_on` + queued 终局闸 + 并发口径（B-P2）0%。全量 `bun test` 在本轮曾因并发负载出现 13 个 5000ms 超时失败，相关文件单跑全过；不把它记成回归通过。
+本轮仍未动（按原优先级留作下一步）：发送前 `compactBeforeSend` 仍硬编码 85/70，`suggestCompaction` 的 `trigger/target` 只被 A-P3 容量间隙消费（小窗口里硬线 4000 先于 85% 命中时，排期器的 compact-now 不会被执行器采纳）；defer 无独立 kill switch / 真机基线；`depends_on` + queued 终局闸 + 并发口径（B-P2）0%。全量 `bun test` 在本轮仍未跑（只跑了改动面：`shared/cacheWindow`、`harness/ContextEngine`、`engine/AgentLoopEngine`、`ui/chat`，均通过）；上一轮记录里那次 13 个 5000ms 超时失败仍待单独复现。
