@@ -21,6 +21,9 @@ export interface RelayDecl {
   as?: string;
   /** stage name → local argument name: that stage's output becomes args[argName]. */
   from?: Record<string, string>;
+  /** 依赖声明（B3.3 第一步）：本批的阶段名或调用 id。只加起飞顺序边，
+   *  不替换参数（数据用 `from` 传）。跨批依赖不在这里排队——见 planRelayLevels。 */
+  dependsOn?: string[];
 }
 
 /** A batched call together with its relay view. */
@@ -29,6 +32,8 @@ export interface RelayNode {
   decl: RelayDecl | undefined;
   /** Upstream stage names this call consumes (keys of decl.from). */
   deps: string[];
+  /** 起飞顺序依赖（`depends_on`）：本批阶段名或本批调用 id，不换参数。 */
+  depsOn: string[];
 }
 
 export interface RelayPlan {
@@ -68,13 +73,28 @@ export function parseRelayDecl(argsText: string): RelayDecl | undefined {
     }
     if (Object.keys(map).length > 0) decl.from = map;
   }
-  return decl.as || decl.from ? decl : undefined;
+  // depends_on 容错：字符串或字符串数组都收（模型两种写法都见过），空白与
+  // 重复值剔掉——重复会让拓扑计数多减一次，成环判定就假了。
+  const rawDeps = (relay as Record<string, unknown>).depends_on;
+  const dependsOn: string[] = [];
+  const pushDep = (value: unknown): void => {
+    if (typeof value === 'string' && value.trim()) dependsOn.push(value.trim());
+  };
+  if (Array.isArray(rawDeps)) rawDeps.forEach(pushDep);
+  else pushDep(rawDeps);
+  if (dependsOn.length > 0) decl.dependsOn = [...new Set(dependsOn)];
+  return decl.as || decl.from || decl.dependsOn ? decl : undefined;
 }
 
 /** Wrap a call into a RelayNode (parse + collect its dependency stage names). */
 export function relayNode(call: ToolCall): RelayNode {
   const decl = parseRelayDecl(call.function.arguments);
-  return { call, decl, deps: decl?.from ? Object.keys(decl.from) : [] };
+  return {
+    call,
+    decl,
+    deps: decl?.from ? Object.keys(decl.from) : [],
+    depsOn: decl?.dependsOn ?? [],
+  };
 }
 
 /** Validate the batch's relay graph and cut it into topological levels.
@@ -116,6 +136,24 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
     }
   }
 
+  // Pass 2b — depends_on（B3.3 第一步）：值可以是本批阶段名或本批调用 id，
+  // 两种都只加起飞顺序边。跨批依赖不在这里排队：宿主没有一句话能让这一批
+  // 等另一批结算，静默排队等于丢活——直接报错，由模型等结算后重发这一跳。
+  const byCallId = new Map<string, RelayNode>(nodes.map((node) => [node.call.id, node]));
+  for (const node of nodes) {
+    if (invalid.has(node)) continue;
+    for (const value of node.depsOn) {
+      if (stageOwner.has(value) || byCallId.has(value)) continue;
+      invalid.add(node);
+      errors.push({
+        callId: node.call.id,
+        toolName: node.call.function.name,
+        message: `depends_on 引用的 "${value}" 既不是本批的阶段名，也不是本批的调用 id——本批不会为一个未结算的支排队（宿主无法让一批等另一批），等它结算后再发这一跳。`,
+      });
+      break;
+    }
+  }
+
   // Pass 3 — transitive skip: an upstream that will not run takes its
   // consumers with it (fixpoint loop, because invalidation cascades forward).
   let changed = true;
@@ -135,6 +173,22 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
           toolName: node.call.function.name,
           message: `relay 上游阶段 "${dead}" 因声明问题不执行，本调用随之跳过。`,
         });
+        continue;
+      }
+      // depends_on 指向一个不会执行的同批调用：它等不到那个起飞信号，
+      // 跟着一起跳过（不自动重派，把事实交给模型）。
+      const deadDep = node.depsOn.find((value) => {
+        const owner = stageOwner.get(value) ?? byCallId.get(value);
+        return owner !== undefined && invalid.has(owner);
+      });
+      if (deadDep !== undefined) {
+        invalid.add(node);
+        changed = true;
+        errors.push({
+          callId: node.call.id,
+          toolName: node.call.function.name,
+          message: `depends_on 上游 "${deadDep}" 因声明问题不执行，本调用随之跳过。`,
+        });
       }
     }
   }
@@ -145,7 +199,7 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
   // it lands here too instead of silently running without its input.
   const alive = nodes.filter((node) => !invalid.has(node));
   const indegree = new Map<RelayNode, number>();
-  for (const node of alive) indegree.set(node, node.deps.length);
+  for (const node of alive) indegree.set(node, node.deps.length + node.depsOn.length);
   const levels: RelayNode[][] = [];
   let frontier = alive.filter((node) => (indegree.get(node) ?? 0) === 0);
   let peeled = frontier.length;
@@ -154,14 +208,22 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
     const next: RelayNode[] = [];
     for (const node of frontier) {
       const as = node.decl?.as;
-      if (!as) continue; // unregistered stages have no consumers by construction
+      const id = node.call.id;
       for (const other of alive) {
-        if (invalid.has(other) || other === node) continue;
-        if (other.deps.includes(as)) {
-          const d = (indegree.get(other) ?? 1) - 1;
-          indegree.set(other, d);
-          if (d === 0) next.push(other);
+        if (other === node) continue;
+        // from 的边按阶段名解，depends_on 的边两种名字都认——同一上游被两
+        // 处点名时两处各减一次，与 indegree 的计数一致。自依赖两处都不解，
+        // 于是永远留一条自边，落进成环分支。
+        let hits = 0;
+        if (as) {
+          hits += other.deps.filter((stage) => stage === as).length;
+          hits += other.depsOn.filter((value) => value === as).length;
         }
+        hits += other.depsOn.filter((value) => value === id).length;
+        if (hits === 0) continue;
+        const d = (indegree.get(other) ?? hits) - hits;
+        indegree.set(other, d);
+        if (d === 0) next.push(other);
       }
     }
     frontier = next;
@@ -236,6 +298,11 @@ export const RELAY_INPUT_SCHEMA: Record<string, unknown> = {
       type: 'object',
       additionalProperties: { type: 'string' },
       description: '上游阶段名 → 本调用的参数名：该阶段的完整产出会直接写入该参数',
+    },
+    depends_on: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '只排起飞顺序、不传数据：写同批的阶段名（relay.as）或同批调用 id。本批按拓扑序执行，成环 / 自依赖 / 名字不存在都会返回诚实错误。跨批依赖（等一个还在跑的后台支）不排队——会直接报错，等它结算后再发这一跳。',
     },
   },
 };

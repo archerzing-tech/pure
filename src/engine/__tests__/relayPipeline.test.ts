@@ -50,6 +50,14 @@ describe('parseRelayDecl', () => {
   it('tolerates unknown relay keys and empty from maps', () => {
     expect(parseRelayDecl(JSON.stringify({ relay: { as: 'a', form: { typo: 'x' }, from: {} } }))).toEqual({ as: 'a' });
   });
+
+  it('parses depends_on from a string or an array, dropping blanks and dupes', () => {
+    expect(parseRelayDecl(JSON.stringify({ relay: { depends_on: 'a' } }))).toEqual({ dependsOn: ['a'] });
+    expect(parseRelayDecl(JSON.stringify({ relay: { depends_on: [' a ', '', 'a', 42, 'b'] } })))
+      .toEqual({ dependsOn: ['a', 'b'] });
+    // 只有依赖、没有产出/参数声明的调用也是有效声明。
+    expect(parseRelayDecl(JSON.stringify({ relay: { depends_on: [] } }))).toBeUndefined();
+  });
 });
 
 describe('planRelayLevels', () => {
@@ -111,6 +119,60 @@ describe('planRelayLevels', () => {
     expect(plan.errors.map((e) => e.callId).sort()).toEqual(['c1', 'c2', 'c3']);
     expect(plan.levels).toHaveLength(0);
     expect(plan.errors[0].message).toContain('成环');
+  });
+});
+
+describe('planRelayLevels — depends_on（B3.3 第一步）', () => {
+  it('orders by a stage name without substituting any argument', () => {
+    const a = relayNode(call({ relay: { as: 'a' } }, 'c1'));
+    const b = relayNode(call({ relay: { depends_on: ['a'] } }, 'c2'));
+    const c = relayNode(call({ relay: { depends_on: ['a'] } }, 'c3'));
+    const plan = planRelayLevels([b, c, a]);
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.levels.map((level) => level.map((n) => n.call.id).sort()))
+      .toEqual([['c1'], ['c2', 'c3']]);
+  });
+
+  it('orders by a same-batch call id', () => {
+    const a = relayNode(call({ prompt: 'no relay' }, 'c1'));
+    const b = relayNode(call({ relay: { depends_on: ['c1'] } }, 'c2'));
+    const plan = planRelayLevels([b, a]);
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.levels.map((level) => level.map((n) => n.call.id))).toEqual([['c1'], ['c2']]);
+  });
+
+  it('combines a data edge and an ordering edge to the same upstream', () => {
+    const a = relayNode(call({ relay: { as: 'a' } }, 'c1'));
+    const b = relayNode(call({ relay: { from: { a: 'plan' }, depends_on: ['a'] } }, 'c2'));
+    const plan = planRelayLevels([a, b]);
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.levels.map((level) => level.map((n) => n.call.id))).toEqual([['c1'], ['c2']]);
+  });
+
+  it('refuses a dependency it cannot wait for instead of silently queueing', () => {
+    const node = relayNode(call({ relay: { depends_on: ['call_elsewhere'] } }, 'c1'));
+    const plan = planRelayLevels([node]);
+    expect(plan.errors).toHaveLength(1);
+    expect(plan.errors[0].message).toContain('call_elsewhere');
+    expect(plan.errors[0].message).toContain('不会为一个未结算的支排队');
+    expect(plan.levels).toHaveLength(0);
+  });
+
+  it('reports a self-dependency as a cycle', () => {
+    const self = relayNode(call({ relay: { as: 's', depends_on: ['s'] } }, 'c1'));
+    const plan = planRelayLevels([self]);
+    expect(plan.errors.map((e) => e.callId)).toEqual(['c1']);
+    expect(plan.errors[0].message).toContain('成环');
+    expect(plan.levels).toHaveLength(0);
+  });
+
+  it('skips a dependent whose dependency will not run', () => {
+    const broken = relayNode(call({ relay: { from: { ghost: 'x' } } }, 'c1'));
+    const dependent = relayNode(call({ relay: { depends_on: ['c1'] } }, 'c2'));
+    const plan = planRelayLevels([broken, dependent]);
+    expect(plan.errors.map((e) => e.callId).sort()).toEqual(['c1', 'c2']);
+    expect(plan.errors[1].message).toContain('depends_on 上游 "c1"');
+    expect(plan.levels).toHaveLength(0);
   });
 });
 
