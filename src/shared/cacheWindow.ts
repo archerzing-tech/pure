@@ -85,6 +85,7 @@ export type CompactionReason =
   | 'cache-cold'
   | 'warm-window'
   | 'headroom-low'
+  | 'defer-disabled'
   | 'below-soft';
 
 export interface CompactionBudget {
@@ -98,10 +99,19 @@ export interface CompactionBudget {
 
 export interface CompactionSchedule {
   action: CompactionAction;
-  /** 交给 compact(...,{soft}) 的 trigger（比例）。 */
+  /** 交给 compact(...,{soft}) 的 trigger（比例），也是给人看的数值。 */
   trigger: number;
   /** 压到多少（比例）。 */
   target: number;
+  /** 同一决定的**绝对水位**（provider 单位）。
+   *
+   * 硬线是 max − hardMarginTokens，不是某个固定分数：小窗口（≤ 约 2.7 万）
+   * 里硬线先于 85% 命中，执行器若自己折回比例，就会把「硬线已到」重算成
+   * 「还没到软线」，那一发照旧撞 provider 拒绝。max 未知时为 0（调用方退回
+   * 比例口径）。 */
+  triggerTokens: number;
+  /** 压到多少（绝对，provider 单位）；与 triggerTokens 同来源。 */
+  targetTokens: number;
   reason: CompactionReason;
   /** 一行事实披露：进 user turn 的 envFacts，不写成指令。 */
   disclosure: string;
@@ -125,6 +135,14 @@ export function takeCacheWindowDisclosure(key = ''): string | undefined {
   const value = pendingDisclosures.get(key);
   pendingDisclosures.delete(key);
   return value ?? undefined;
+}
+
+/** 回退开关：`PURE_CACHE_WINDOW_DEFER=0` 关掉 defer（与验收即停 / 无进展 /
+ *  写回馈同款，便于同码 A/B 与真机回退）。关掉后「缓存还热」不再推迟，
+ *  软线以上照旧按 85% 压——也就是引入 defer 之前的行为；硬预算、
+ *  stale-write、未到软线三条不受影响。 */
+export function cacheWindowDeferEnabled(): boolean {
+  return typeof process === 'undefined' || process.env?.PURE_CACHE_WINDOW_DEFER !== '0';
 }
 
 export function emptyCacheWindowState(): CacheWindowState {
@@ -248,7 +266,7 @@ function disclosureFor(
 export function planCompaction(
   state: CacheWindowState,
   budget: CompactionBudget,
-  opts: { force?: boolean; staleWrite?: boolean } = {},
+  opts: { force?: boolean; staleWrite?: boolean; allowDefer?: boolean } = {},
   cfg: CacheWindowConfig = DEFAULT_CACHE_WINDOW_CONFIG,
 ): CompactionSchedule {
   const max = Math.max(0, budget.maxTokens);
@@ -260,16 +278,29 @@ export function planCompaction(
   const nearHard = max > 0 && consumed >= hardLine;
   const overSoft = max > 0 && consumed >= softTrigger * max;
 
-  const emit = (action: CompactionAction, trigger: number, target: number, reason: CompactionReason): CompactionSchedule => ({
+  // 绝对水位（2026-12-03）：除了恒定 85% 的软线，只有硬预算是「另一条线」
+  // （max − hardMarginTokens）。它折成 85% 再折回来会丢掉精度，所以排期把
+  // 它一起交出去，执行器不必再自己算一遍。
+  const emit = (
+    action: CompactionAction,
+    trigger: number,
+    target: number,
+    reason: CompactionReason,
+    absoluteTrigger?: number,
+  ): CompactionSchedule => ({
     action,
     trigger,
     target,
+    triggerTokens: absoluteTrigger !== undefined && absoluteTrigger > 0
+      ? Math.round(absoluteTrigger)
+      : (max > 0 ? Math.round(trigger * max) : 0),
+    targetTokens: max > 0 ? Math.round(target * max) : 0,
     reason,
     disclosure: disclosureFor(state, budget, action, reason, trigger),
   });
 
   // 1. 物理不变量：逼近硬线或人工要求，缓存没有让路的资格。
-  if (nearHard) return emit('compact-now', softTrigger, softTarget, 'hard-budget');
+  if (nearHard) return emit('compact-now', softTrigger, softTarget, 'hard-budget', hardLine);
   if (opts.force) return emit('compact-now', softTrigger, softTarget, 'manual');
 
   // 2. 过期正文写入：每轮重发的固定成本，推迟它直接变慢变贵。
@@ -278,20 +309,27 @@ export function planCompaction(
   // 3. 未到软线：不压，也不披露成本动作。
   if (!overSoft) return emit('none', softTrigger, softTarget, 'below-soft');
 
+  // 回退开关（2026-12-03）：`PURE_CACHE_WINDOW_DEFER=0` 时「缓存还热」不再
+  // 推迟，软线以上照旧按 85% 压——引入 defer 之前的行为。只关这一条：
+  // 硬预算 / stale-write / 未到软线三条不受影响。
+  const deferAllowed = opts.allowDefer ?? cacheWindowDeferEnabled();
+
   // 4. 冷却期内：刚压过一代前缀，立刻再改是纯浪费；把触发线抬高，
   //    只给「真到 95%」留一条出路（硬线已在 #1 处理）。
   //    prefixGen 是前提：新会话的 sendsSinceCompaction === 0 表示「从未压
   //    过」，不是「刚压完」——不区分的话每个会话的第一次软线压缩都会被
   //    无缘无故推后三发，而那时根本没有可保的缓存。
   if (state.prefixGen > 0 && state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends)) {
-    return emit('defer', deferredTrigger, softTarget, 'cooldown');
+    if (deferAllowed) return emit('defer', deferredTrigger, softTarget, 'cooldown');
+    return emit('compact-now', softTrigger, softTarget, 'defer-disabled');
   }
 
   // 5. 连续命中且头寸充足：缓存还热，等它自然断掉再一次性改。
   const minWarm = Math.max(1, cfg.minWarmReads);
   const headroom = max > 0 ? 1 - consumed / max : 0;
   if (state.warmStreak >= minWarm && headroom > cfg.deferHeadroomRatio) {
-    return emit('defer', softTrigger, softTarget, 'warm-window');
+    if (deferAllowed) return emit('defer', softTrigger, softTarget, 'warm-window');
+    return emit('compact-now', softTrigger, softTarget, 'defer-disabled');
   }
 
   // 6. 热窗但头寸不足：再等会撞硬线，那时被迫压更贵。

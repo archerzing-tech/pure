@@ -719,11 +719,29 @@ export class AgentLoopEngine {
             // 键由 compactor 持有，引擎不碰会话 id。
             compactor?.clearCacheWindowDisclosure?.();
           }
-          if (!proactiveCompactionDisabled && !deferCompaction && compactor?.needsCompaction && compactBeforeSend && compactor.needsCompaction(messages)) {
+          // 排期器的决定就是执行器的决定（2026-12-03）：以前这里再问一次
+          // `needsCompaction`（硬编码 85%），于是排期器按绝对硬线
+          // （max − hardMarginTokens）在小窗口给出的 compact-now 被丢掉——
+          // 那一发照旧撞 provider 拒绝，等反应式压缩才动手（白付一次往返
+          // 加一次摘要）。有排期器就只认它；没有排期器的 compactor 仍走旧
+          // 判定。
+          const scheduleCompact = cacheSchedule?.action === 'compact-now';
+          const legacyCompact = cacheSchedule === undefined && (compactor?.needsCompaction?.(messages) ?? false);
+          /** 压完仍在水位之上？仍用排期器的口径判（刚压过一代会先进冷却，
+           *  那正是「已经够了」的信号），不退回 85%。 */
+          const stillPressured = (): boolean => {
+            if (cacheSchedule === undefined) return compactor?.needsCompaction?.(messages) ?? false;
+            try {
+              return compactor?.suggestCompaction?.(messages)?.action === 'compact-now';
+            } catch {
+              return compactor?.needsCompaction?.(messages) ?? false;
+            }
+          };
+          if (!proactiveCompactionDisabled && !deferCompaction && (scheduleCompact || legacyCompact) && compactBeforeSend) {
             // attempt 0 distinguishes this from the reactive retries (1..N).
             yield { type: 'ContextCompactRetry', payload: { stage: 'start', attempt: 0, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }, timestamp: Date.now() };
             try {
-              const inspected = await compactBeforeSend.call(compactor, messages);
+              const inspected = await compactBeforeSend.call(compactor, messages, cacheSchedule);
               const replaced = inspected.messages !== messages;
               if (replaced) {
                 messages.length = 0;
@@ -744,7 +762,7 @@ export class AgentLoopEngine {
               // itself is too large (an oversized newest group cannot be
               // evicted) — stop asking this run instead of paying a summary
               // call every round.
-              if (!replaced || compactor.needsCompaction?.(messages)) {
+              if (!replaced || stillPressured()) {
                 proactiveCompactionDisabled = true;
               }
               // 压过一代前缀，下一轮披露从头记：窗口变了，旧事实不再成立。

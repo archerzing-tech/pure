@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   DEFAULT_CACHE_WINDOW_CONFIG,
+  cacheWindowDeferEnabled,
   emptyCacheWindowState,
   noteCompaction,
   observeRequestUsage,
@@ -94,9 +95,48 @@ describe('planCompaction（A-P1 判定顺序）', () => {
     expect(schedule.reason).toBe('hard-budget');
   });
 
+  it('硬线作为绝对水位一并交出：不是 85% 折算', () => {
+    const hard = planCompaction(emptyCacheWindowState(), budget(96_500), {}, CFG);
+    expect(hard.reason).toBe('hard-budget');
+    expect(hard.triggerTokens).toBe(MAX - CFG.hardMarginTokens);
+    expect(hard.targetTokens).toBe(Math.round(0.7 * MAX));
+  });
+
   it('toolTokens 计入同一发的水位', () => {
     const schedule = planCompaction(warmState(2, 5), budget(70_000, 16_000), {}, CFG);
     expect(schedule.reason).toBe('warm-window');
+  });
+
+  it('defer 关闭后热窗按 85% 立即压：硬线 / stale-write / 未到软线不受影响', () => {
+    const state = warmState(2, 5);
+    const off = planCompaction(state, budget(86_000), { allowDefer: false }, CFG);
+    expect(off.action).toBe('compact-now');
+    expect(off.reason).toBe('defer-disabled');
+    // 同一状态下的硬线与未到软线照旧。
+    expect(planCompaction(state, budget(97_000), { allowDefer: false }, CFG).reason).toBe('hard-budget');
+    expect(planCompaction(state, budget(10_000), { allowDefer: false }, CFG).action).toBe('none');
+
+    // 冷却期不再推迟。
+    const justCompacted = { ...warmState(2, 1), prefixGen: 1 };
+    const cooling = planCompaction(justCompacted, budget(90_000), { allowDefer: false }, CFG);
+    expect(cooling.action).toBe('compact-now');
+    expect(cooling.reason).toBe('defer-disabled');
+  });
+
+  it('开关读 PURE_CACHE_WINDOW_DEFER，缺省为开（真机 A/B 与回退）', () => {
+    const previous = process.env.PURE_CACHE_WINDOW_DEFER;
+    try {
+      delete process.env.PURE_CACHE_WINDOW_DEFER;
+      expect(cacheWindowDeferEnabled()).toBe(true);
+      process.env.PURE_CACHE_WINDOW_DEFER = '0';
+      expect(cacheWindowDeferEnabled()).toBe(false);
+      expect(planCompaction(warmState(2, 5), budget(86_000), {}, CFG).action).toBe('compact-now');
+      process.env.PURE_CACHE_WINDOW_DEFER = '1';
+      expect(planCompaction(warmState(2, 5), budget(86_000), {}, CFG).action).toBe('defer');
+    } finally {
+      if (previous === undefined) delete process.env.PURE_CACHE_WINDOW_DEFER;
+      else process.env.PURE_CACHE_WINDOW_DEFER = previous;
+    }
   });
 
   it('stale-write 永远立即压，不被热窗/冷却吃掉（防回归硬断言）', () => {

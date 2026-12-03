@@ -351,7 +351,16 @@ export interface ReactiveCompactionOutcome {
 export interface ReactiveContextCompactor {
   compact(
     messages: Message[],
-    options?: { force?: boolean; aggressive?: boolean; skipSummary?: boolean; soft?: { trigger: number; target: number } },
+    options?: {
+      force?: boolean;
+      aggressive?: boolean;
+      skipSummary?: boolean;
+      soft?: { trigger: number; target: number };
+      /** 同一水位用绝对量（provider 单位）表达：排期器按硬线（max −
+       *  hardMarginTokens）而不是固定分数判，折回比例会丢掉那个决定。
+       *  给了它就优先于 `soft`。 */
+      softTokens?: { trigger: number; target: number };
+    },
   ): Promise<ReactiveCompactionOutcome>;
   /** Cheap pre-send pressure check (text estimation only, never an LLM call):
    *  true when the estimated wire payload is above the compactor's own soft
@@ -361,8 +370,12 @@ export interface ReactiveContextCompactor {
   /** Proactive soft compaction before a send (shed to the compactor's target
    *  line). Separate from `compact` so the engine does not need to know the
    *  trigger/target ratios, and so the host can swap policies without touching
-   *  the engine. Optional alongside `needsCompaction`. */
-  compactBeforeSend?(messages: Message[]): Promise<ReactiveCompactionOutcome>;
+   *  the engine. Optional alongside `needsCompaction`.
+   *
+   *  2026-12-03：排期器已经为这一发算过决定时一并传进来，执行器就不再
+   *  用硬编码的 85/70 重算一遍——小窗口里硬线（max − hardMarginTokens）会
+   *  先于 85% 命中，执行器自己折算会把那个决定丢掉。 */
+  compactBeforeSend?(messages: Message[], schedule?: CompactionSchedule): Promise<ReactiveCompactionOutcome>;
   /** Provider usage feedback: the response's own prompt-token count, so the
    *  compactor can calibrate its text estimate against the provider's
    *  tokenizer/template instead of trusting the heuristic forever. Optional —
@@ -381,8 +394,9 @@ export interface ReactiveContextCompactor {
   /** 发送前缓存窗口排期（A-P2）：这一发要不要压、压到哪里。
    *
    *  'defer' 表示缓存还热，先不改写前缀（披露行由调用方递给模型）；'none'
-   *  表示未到软线；'compact-now' 与旧的 85% 判定同义。可选——没有它的
-   *  compactor 仍走 needsCompaction/compactBeforeSend 的旧路径。 */
+   *  表示未到软线；'compact-now' 是**这一发就压**的唯一口径——它不一定等价
+   *  于 85%（小窗口里绝对硬线先到），所以调用方不再用 needsCompaction 重算
+   *  一遍。可选——没有它的 compactor 仍走 needsCompaction 的旧路径。 */
   suggestCompaction?(
     messages: Message[],
     opts?: { force?: boolean; staleWrite?: boolean },

@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'bun:test';
 import { ContextEngine, DEFAULT_IMAGE_TOKEN_ESTIMATE, collectModifiedFilePaths, collectTouchedFilePaths, buildRehydrationMessage, estimateImageTokens, estimateTokens, microcompactWriteBodies } from '../ContextEngine';
 import type { Message } from '../../shared/types';
-import { takeCacheWindowDisclosure } from '../../shared/cacheWindow';
+import { DEFAULT_CACHE_WINDOW_CONFIG, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
 
 function makeMsgs(count: number, prefix = 'msg'): Message[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -1117,6 +1117,37 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(engine.getCacheWindowState().warmStreak).toBe(0);
     expect(schedule.action).toBe('compact-now');
     expect(schedule.reason).toBe('cache-cold');
+  });
+
+  it('compactBeforeSend adopts the schedule’s absolute line instead of 85/70', async () => {
+    // 2.5 万窗口里硬线是 max−4000 的绝对量（比 85% 软线低）：排期器按硬线给
+    // compact-now，执行器若自己折回 85% 就什么也不做，那一发直接撞拒绝。
+    const msgs: Message[] = [
+      { role: 'user', content: 'do it' },
+      ...pair('a', 'x'.repeat(86_000)),
+    ];
+    const estimated = estimateTokens(msgs);
+    const maxTokens = Math.ceil(estimated / 0.85) + 1;
+    const hardLine = maxTokens - DEFAULT_CACHE_WINDOW_CONFIG.hardMarginTokens;
+    // 前提：估计值落在硬线与 85% 软线之间（否则测不到这个分歧）。
+    expect(hardLine).toBeLessThanOrEqual(estimated);
+    expect(estimated).toBeLessThan(0.85 * maxTokens);
+
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+    const legacy = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
+    expect(legacy.compacted).toBe(false);
+
+    const adopted = await engine.compactBeforeSend(msgs, {
+      action: 'compact-now',
+      trigger: 0.85,
+      target: 0.7,
+      triggerTokens: hardLine,
+      targetTokens: Math.floor(maxTokens * 0.7),
+      reason: 'hard-budget',
+      disclosure: 'cache window: compaction now (hard-budget)',
+    });
+    expect(adopted.compacted).toBe(true);
+    expect(adopted.estimatedTokens).toBeLessThanOrEqual(hardLine);
   });
 
   it('suggestCompaction keeps the 85% line when no cache data exists', () => {

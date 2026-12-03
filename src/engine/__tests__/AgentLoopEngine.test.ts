@@ -3616,6 +3616,8 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
         action: 'defer' as const,
         trigger: 0.85,
         target: 0.7,
+        triggerTokens: 85_000,
+        targetTokens: 70_000,
         reason: 'warm-window' as const,
         disclosure: 'cache window: 90% hit · 3-hit streak · 12% headroom left · compaction deferred at 85%',
       }),
@@ -3639,6 +3641,43 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     expect(disclosures[0].content).toContain('cache window: 90% hit');
   });
 
+  it('compacts when the schedule says so even though needsCompaction never fires (hard line on a small window)', async () => {
+    // 小窗口（1.6 万里的 1.4 万）硬线已到，而 85% 软线还没过：执行器以前
+    // 只认 needsCompaction，于是这一发什么也没做、直接撞 provider 拒绝。
+    const seen: Array<unknown> = [];
+    const compactor = {
+      compact: async (msgs: Message[]) => ({ messages: msgs }),
+      needsCompaction: () => false,
+      compactBeforeSend: async (msgs: Message[], schedule?: unknown) => {
+        seen.push(schedule);
+        return { messages: msgs };
+      },
+      suggestCompaction: () => ({
+        action: 'compact-now' as const,
+        trigger: 0.85,
+        target: 0.7,
+        triggerTokens: 14_000,
+        targetTokens: 11_200,
+        reason: 'hard-budget' as const,
+        disclosure: 'cache window: 40% hit · 0-hit streak · 12% headroom left · compaction now (hard-budget)',
+      }),
+    };
+    const llm: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        yield { type: 'done', content: 'ok', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'ok' }),
+    };
+
+    await collect(new AgentLoopEngine().run(
+      { sessionId: 's-cache-hard', systemPrompt: 'sys', userPrompt: 'hi', budget: STD_BUDGET },
+      baseCtx({ llm, contextEngine: compactor }),
+    ));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ action: 'compact-now', triggerTokens: 14_000, reason: 'hard-budget' });
+  });
+
   it('does not append a duplicate CACHE WINDOW fact already in history, and clears the cross-turn mailbox', async () => {
     const disclosure = 'cache window: 90% hit · 3-hit streak · 12% headroom left · compaction deferred at 85%';
     const compactor = {
@@ -3649,6 +3688,8 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
         action: 'defer' as const,
         trigger: 0.85,
         target: 0.7,
+        triggerTokens: 85_000,
+        targetTokens: 70_000,
         reason: 'warm-window' as const,
         disclosure,
       }),
