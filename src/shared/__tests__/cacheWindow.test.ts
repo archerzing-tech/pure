@@ -16,8 +16,15 @@ const MAX = 100_000;
 
 function warmState(reads = 2, sends = 5): CacheWindowState {
   let state = emptyCacheWindowState();
+  // 暖窗形状：每一发的 prompt 都在长，cache read 也跟着前移——这正是「新长
+  // 出来的正文进了缓存」的形状。第一发是孤证（没有可核对的上一发），不算暖。
+  let prompt = 1_000;
+  let hit = 800;
+  state = observeRequestUsage(state, { promptTokens: prompt, cacheHitTokens: hit, cacheMissTokens: 200 }, 0, CFG);
   for (let i = 0; i < reads; i++) {
-    state = observeRequestUsage(state, { promptTokens: 1_000, cacheHitTokens: 800, cacheMissTokens: 200 }, i, CFG);
+    prompt += 200;
+    hit += 200;
+    state = observeRequestUsage(state, { promptTokens: prompt, cacheHitTokens: hit, cacheMissTokens: 200 }, i + 1, CFG);
   }
   return { ...state, sendsSinceCompaction: sends };
 }
@@ -133,12 +140,40 @@ describe('observeRequestUsage', () => {
     expect(state.samples[state.samples.length - 1].at).toBe(CFG.maxSamples + 4);
   });
 
+  it('只有固定 system 前缀命中不算暖：平盘命中仍是 cache-cold', () => {
+    // system 块每回合都在缓存里，hit 停在系统段不动而 prompt 一直在长——
+    // 正文没进缓存，推迟压缩换不来任何东西。
+    let state = emptyCacheWindowState();
+    for (let i = 0; i < 3; i++) {
+      state = observeRequestUsage(state, { promptTokens: 20_000 + i * 2_000, cacheHitTokens: 6_000, cacheMissTokens: 14_000 }, i, CFG);
+    }
+    expect(state.warmStreak).toBe(0);
+    const schedule = planCompaction({ ...state, sendsSinceCompaction: 5 }, budget(90_000), {}, CFG);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+  });
+
+  it('换代后第一发不与旧代读数比较：孤证不算暖', () => {
+    // 压缩改写前缀：上一发还是旧代次的读数，拿它当基线会把「压后首次命中」
+    // 误读成正文已经进缓存。
+    const stale = { ...warmState(2, 5) };
+    const next = observeRequestUsage(stale, { promptTokens: 3_000, cacheHitTokens: 2_500, cacheMissTokens: 500 }, 9, CFG);
+    expect(next.warmStreak).toBe(3); // 同代继续增长
+    const fresh = observeRequestUsage({ ...next, prefixGen: next.prefixGen + 1 }, { promptTokens: 3_500, cacheHitTokens: 3_200, cacheMissTokens: 300 }, 10, CFG);
+    expect(fresh.warmStreak).toBe(0);
+  });
+
+  it('cache read 回落（前缀被改写）也算一次归零', () => {
+    const state = observeRequestUsage(warmState(2, 5), { promptTokens: 3_000, cacheHitTokens: 1_000, cacheMissTokens: 2_000 }, 9, CFG);
+    expect(state.warmStreak).toBe(0);
+  });
+
   it('发送轮次逐次累加；压缩后清零并换代', () => {
     let state = emptyCacheWindowState();
     state = observeRequestUsage(state, { promptTokens: 10, cacheHitTokens: 10 }, 1, CFG);
-    state = observeRequestUsage(state, { promptTokens: 10, cacheHitTokens: 10 }, 2, CFG);
+    state = observeRequestUsage(state, { promptTokens: 20, cacheHitTokens: 20 }, 2, CFG);
     expect(state.sendsSinceCompaction).toBe(2);
-    expect(state.warmStreak).toBe(2);
+    expect(state.warmStreak).toBe(1);
 
     const compacted = noteCompaction(state, 3);
     expect(compacted.sendsSinceCompaction).toBe(0);

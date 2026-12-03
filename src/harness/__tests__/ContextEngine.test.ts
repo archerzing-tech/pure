@@ -1077,13 +1077,23 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     return { msgs, maxTokens: Math.ceil(estimateTokens(msgs) / 0.87) };
   }
 
+  /** 暖窗形状：prompt 与 cache read 一起长，命中率恒 90%——每一发都把上一发
+   *  写进缓存的正文读回来。平盘的 90% 命中只说明 system 段在缓存里（见下方
+   *  「只命中 system 段」用例）。 */
+  function observeWarm(engine: ContextEngine, msgs: Message[], turns = 3): void {
+    // 第一发是孤证（没有可核对的上一发），不计入连续命中；之后每发都读回
+    // 上一整段，prompt 与 cache read 同步增长。
+    engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
+    for (let i = 0; i < turns; i++) {
+      engine.observeRequestUsage({ promptTokens: 1_000 * (i + 2), cacheHitTokens: 900 * (i + 2), cacheMissTokens: 100 * (i + 2) }, msgs);
+    }
+  }
+
   it('suggestCompaction defers inside a warm window instead of rewriting a hot prefix', () => {
     const { msgs, maxTokens } = overSoft();
     const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
-    // 三次请求都命中：过了冷却期（3 发）且连续命中达 minWarmReads。
-    for (let i = 0; i < 3; i++) {
-      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
-    }
+    // 三次请求都把正文读回缓存：过了冷却期（3 发）且连续命中达 minWarmReads。
+    observeWarm(engine, msgs);
 
     const schedule = engine.suggestCompaction(msgs);
 
@@ -1091,6 +1101,22 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(schedule.reason).toBe('warm-window');
     expect(schedule.disclosure).toContain('90% hit');
     expect(engine.getCacheWindowState().warmStreak).toBe(3);
+  });
+
+  it('system 段单独命中不推迟压缩：正文全 miss 时仍按 85% 立刻压', () => {
+    const { msgs, maxTokens } = overSoft();
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
+    // 稳定的 system 块每回合都在缓存里：命中率 90% 很好看，但 cache read 停在
+    // 系统段不动，正文那一整段每发都在重写。
+    for (let i = 0; i < 3; i++) {
+      engine.observeRequestUsage({ promptTokens: 20_000 + i * 2_000, cacheHitTokens: 6_000, cacheMissTokens: 14_000 + i * 2_000 }, msgs);
+    }
+
+    const schedule = engine.suggestCompaction(msgs);
+
+    expect(engine.getCacheWindowState().warmStreak).toBe(0);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
   });
 
   it('suggestCompaction keeps the 85% line when no cache data exists', () => {
@@ -1159,9 +1185,7 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     takeCacheWindowDisclosure();
     const { msgs, maxTokens } = overSoft();
     const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
-    for (let i = 0; i < 3; i++) {
-      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
-    }
+    observeWarm(engine, msgs);
 
     const schedule = engine.suggestCompaction(msgs);
     expect(schedule.action).toBe('defer');
@@ -1172,9 +1196,7 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
   it('决定压缩时清掉旧披露——它描述的前缀已经作废', () => {
     const { msgs, maxTokens } = overSoft();
     const engine = new ContextEngine({ maxMessages: 100_000, maxTokens });
-    for (let i = 0; i < 3; i++) {
-      engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
-    }
+    observeWarm(engine, msgs);
     engine.suggestCompaction(msgs); // defer → 记下一条
     expect(takeCacheWindowDisclosure()).toBeTruthy();
 

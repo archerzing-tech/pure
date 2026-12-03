@@ -64,7 +64,8 @@ export interface CacheWindowState {
   samples: CacheWindowSample[];
   /** 压缩代次：每次真压缩 +1，用于区分「压前命中」与「压后命中」。 */
   prefixGen: number;
-  /** 同一代次内连续命中（hit > 0）的请求次数；一次 miss 归零。 */
+  /** 同一代次内连续「读回的增长部分」的请求次数：cache read 比上一发长
+   *  才算暖（只命中固定 system 前缀不算）；一次 miss 或一次回落到零。 */
   warmStreak: number;
   /** 距上次压缩发了几次请求；压后归零，是冷却期的计时轴。
    *  只有 prefixGen > 0（真压过一代）时它才有冷却语义：新会话的 0 表示
@@ -170,10 +171,20 @@ export function observeRequestUsage(
   };
   const max = Math.max(1, Math.floor(cfg.maxSamples));
   const samples = [...state.samples, sample].slice(-max);
+  // 暖窗判据（2026-12-03 修订）：`hit > 0` 会被 system 前缀命中满足——稳定
+  // 的 system 块每回合都在缓存里，所以「一次命中」什么也没证明；正文全 miss
+  // 时它照样把压缩推到 95% 硬线前，而那一次被迫压缩正是最贵的一种。
+  // provider 不给分段 usage（cache read 只有总量），能核对的等价事实是增长
+  // 方向：正文断点每发前移，正文真在缓存里时这一发的 cache read 必然比上一发
+  // 长；只命中固定 system 前缀时它停在系统段不动。上下两发都必须是同一代次
+  // 才比较——压缩后再念上一代读数是过期事实。
+  const previous = state.samples.length > 0 ? state.samples[state.samples.length - 1] : undefined;
+  const warm = hitTokens > 0 && previous !== undefined &&
+    previous.prefixGen === state.prefixGen && hitTokens > previous.hitTokens;
   return {
     samples,
     prefixGen: state.prefixGen,
-    warmStreak: hitTokens > 0 ? state.warmStreak + 1 : 0,
+    warmStreak: warm ? state.warmStreak + 1 : 0,
     sendsSinceCompaction: state.sendsSinceCompaction + 1,
     lastCompactionAt: state.lastCompactionAt,
   };
