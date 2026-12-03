@@ -15307,6 +15307,27 @@ fn apply_anthropic_cache_breakpoints(body: &mut serde_json::Value) {
     }
 }
 
+/// 多块 system（2026-12 A-P4，镜像 TS `cacheableAnthropicRequestFromBlocks`）：
+/// 基础 system 是稳定前缀，压缩摘要 / L3 回填标 internal 排在它后面。断点只落
+/// 最后一个稳定块；没有稳定块（只有摘要/回填）时退回最后一块，保持旧行为而
+/// 不是丢掉断点。空 text 块直接不发：Anthropic 对空 text 返 400，而断点若落
+/// 在空块上整个 system 前缀都白写（TS 适配器的 `filter(b => b.text)` 同口径）。
+fn anthropic_system_blocks(parts: &[(String, bool)]) -> Vec<serde_json::Value> {
+    let usable: Vec<&(String, bool)> = parts.iter().filter(|(text, _)| !text.is_empty()).collect();
+    if usable.is_empty() {
+        return Vec::new();
+    }
+    let breakpoint = usable.iter().rposition(|(_, cacheable)| *cacheable)
+        .unwrap_or(usable.len() - 1);
+    usable.iter().enumerate().map(|(i, (text, _))| {
+        if i == breakpoint {
+            serde_json::json!({ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } })
+        } else {
+            serde_json::json!({ "type": "text", "text": text })
+        }
+    }).collect()
+}
+
 /// 用户消息里的图片以 OpenAI wire 形状传来（TS 面的 mapMessages 把
 /// Message.images 折成 {type:"image_url",image_url:{url:…}}，见
 /// Anthropic 扩展思考：assistant 历史里的 thinking 块必须排在 text/tool_use
@@ -15773,18 +15794,11 @@ async fn chat_stream(
             value["thinking"] = serde_json::json!({"type":"enabled","budget_tokens":budget});
         }
         if !system_parts.is_empty() {
-            // 断点只落最后一个稳定块。没有稳定块（只有摘要/回填）时退回最后
-            // 一块，保持旧行为而不是丢掉断点。
-            let breakpoint = system_parts.iter().rposition(|(_, cacheable)| *cacheable)
-                .unwrap_or(system_parts.len() - 1);
-            let blocks: Vec<serde_json::Value> = system_parts.iter().enumerate().map(|(i, (text, _))| {
-                if i == breakpoint {
-                    serde_json::json!({ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } })
-                } else {
-                    serde_json::json!({ "type": "text", "text": text })
-                }
-            }).collect();
-            value["system"] = serde_json::json!(blocks);
+            let blocks = anthropic_system_blocks(&system_parts);
+            // 全是空文本时不发 system：分段与断点选择都在纯函数里（与 TS 同口径）。
+            if !blocks.is_empty() {
+                value["system"] = serde_json::json!(blocks);
+            }
         }
         if !args.tools.is_empty() {
             value["tools"] = serde_json::Value::Array(args.tools.iter().map(|tool| serde_json::json!({
@@ -22681,6 +22695,29 @@ mod session_stats_tests {
         assert!(prefix["content"][0].get("cache_control").is_none());
         // The newest message stays unmarked — it changes every request.
         assert!(body["messages"][2]["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn anthropic_system_blocks_skip_empty_parts_and_keep_one_breakpoint() {
+        let parts = vec![
+            (String::new(), true),
+            ("base".to_string(), true),
+            ("summary".to_string(), false),
+            (String::new(), false),
+        ];
+        let blocks = anthropic_system_blocks(&parts);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], "base");
+        assert_eq!(blocks[0]["cache_control"]["type"], "ephemeral");
+        assert!(blocks[1].get("cache_control").is_none());
+        assert_eq!(blocks[1]["text"], "summary");
+
+        // 没有稳定块（只有摘要/回填）：断点退回最后一块，别丢掉断点。
+        let fallback = anthropic_system_blocks(&[("summary".to_string(), false)]);
+        assert_eq!(fallback[0]["cache_control"]["type"], "ephemeral");
+
+        // 全是空文本：不发 system（空 text 块会被直接 400）。
+        assert!(anthropic_system_blocks(&[(String::new(), true)]).is_empty());
     }
 
     #[test]
