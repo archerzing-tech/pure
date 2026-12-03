@@ -1,6 +1,6 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）已落，含排队/起止时刻披露；B3.6 失败现状注入为可选项、尚未落；B-P3 未开工（不推荐立即做）**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`c2763d5`（v4.11.8）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3 未开工（不推荐立即做）**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
 
@@ -369,9 +369,16 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 
 测试同步：`promptLayers.test.ts` 改为锁「源码里不再出现这三个符号」+ 常驻体积红线；`PromptAssembler.test.ts` 锁「同一句请求，派过支前后机制段在场差异」。
 
-### B3.6 失败现状注入（P2，可选）
+### B3.6 失败现状注入（P2，已落 2026-12-03）
 
-把 `FailurePolicy` 的同类计数、距 degrade/stop 的剩余额度、`FailureLedger` 的 dead-end 摘要作为事实行进 envFacts（处方化，参考 A7 研究收束令的措辞判例：「预算线是宿主抬的，证据够不够是你的事」）。stop 仍由宿主确定性执行，模型只拿到「还剩多少空间」的事实。
+把 `FailurePolicy` 的同类计数、距 degrade/stop 的剩余额度、死路摘要作为事实行进 envFacts（处方化，参考 A7 研究收束令的措辞判例：「预算线是宿主抬的，证据够不够是你的事」）。stop 仍由宿主确定性执行，模型只拿到「还剩多少空间」的事实。
+
+落地（`982393a`）：
+- 新增 `shared/failureStatus.ts`：`FAILURE_LADDER` 是阶梯阈值的唯一来源，`FailurePolicy.decide()` 的分支与事实行引用同一组常量——不会出现「事实说还剩 2 次、下一轮实际就停」的漂移。
+- 引擎在每次 `FailurePolicyDecision` 后按 `sessionId` 记一条现状（同类计数 / 同调用重复 / 同类别次数 / 最近失败 / 死路摘要 ≥2 次）；干净工具体轮与 `failures` 清零同点作废，避免把已翻篇的阶梯递给下一回合。
+- GUI `buildEnvFacts` 与 CLI `buildCliEnvFacts` 读即清地注入；无失败零注入。事实行只报计数、阈值、最近失败与死路，不写「必须放弃」；停手仍归宿主。
+- 与初稿的差异：死路摘要取自引擎喂给策略的同一份失败账（也是 `FailureLedger` 观察的来源），没有反向读取 Harness 的私有账本——GUI 路径并不持有那个账本，共用输入才是跨面一致的口径。
+- 测试：`shared/__tests__/failureStatus.test.ts` 锁计数/阈值/读即清/会话隔离；`AgentLoopEngine.test.ts` 锁「失败后记录、干净轮作废」。
 
 ## B4. 分期、验收、回滚
 
@@ -379,7 +386,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 |---|---|---|
 | B-P0（已落 2026-12-02） | B3.1 账本 + B3.5 教学常驻 | `live_branches` 事实与 `branchView()` 一致；无支时零注入；常驻体积红线过；插话/委派相关 prompt 测试零回归 |
 | B-P1（已落 2026-12-02） | B3.2 `steer_branch` + B3.4 `budget` | 定向投递只到被点名支；用户插话优先级；不命中自纠；无 tool 配对破坏；钳制回告。落地测试：`__tests__/branchControl.test.ts`（16 例，含递送确认），未改写既有 steer/预算用例 |
-| B-P2（第一步已落 2026-12-03；第二步已落 2026-12-03） | B3.3 `depends_on`（B3.6 失败现状为可选项，未落） | **已落**：`relay.depends_on` 收本批阶段名 / 本批 callId，成环·自依赖·名字不存在均报诚实错误并跳过下游（DAG 起飞顺序 + 成环拒绝）。**第二步已落**：跨批 queued——依赖指向还在飞 / 已排队的支时受理收执照旧 deferred、文本只说「已排入队列」，结算通道就是既有 deferred 结果通道；依赖失败/被停不自动重派，把事实报回；`detach:false` 退回同步等待（不拒绝、不丢活）；watchdog 与硬预算从起飞那一刻起算；终局闸 `pendingCount()` 纳入 queued。队列满不顶掉在飞支，继续排队等下一次结算。（改动：`SubagentOrchestrator.ts` + `SubagentOrchestrator.detach.test.ts` 新增 3 例；`shouldDetach` 只把带 `as`/`from` 的 relay 链成员强制同步，只有 `depends_on` 的跨批声明不被误当成链成员。）**结算通道补全**：跨回合到达的结算改在回合起点（`before_think` 改写后、第一次请求前）先取，不等下一次工具批；被暂停/停掉的依赖不算「成功」，排队的支不起飞（暂停体在结算里仍是 success:true，但拿不出产出）。**排队/起止时刻**（`c2763d5`）：`DetachedBranchSettlement` 带 `queuedMs`/`startedAt`/`settledAt`，排队支的送达文案追加相对等待与执行时长。 |
+| B-P2（第一步已落 2026-12-03；第二步已落 2026-12-03；B3.6 已落 2026-12-03） | B3.3 `depends_on` + B3.6 失败现状 | **已落**：`relay.depends_on` 收本批阶段名 / 本批 callId，成环·自依赖·名字不存在均报诚实错误并跳过下游（DAG 起飞顺序 + 成环拒绝）。**第二步已落**：跨批 queued——依赖指向还在飞 / 已排队的支时受理收执照旧 deferred、文本只说「已排入队列」，结算通道就是既有 deferred 结果通道；依赖失败/被停不自动重派，把事实报回；`detach:false` 退回同步等待（不拒绝、不丢活）；watchdog 与硬预算从起飞那一刻起算；终局闸 `pendingCount()` 纳入 queued。队列满不顶掉在飞支，继续排队等下一次结算。（改动：`SubagentOrchestrator.ts` + `SubagentOrchestrator.detach.test.ts` 新增 3 例；`shouldDetach` 只把带 `as`/`from` 的 relay 链成员强制同步，只有 `depends_on` 的跨批声明不被误当成链成员。）**结算通道补全**：跨回合到达的结算改在回合起点（`before_think` 改写后、第一次请求前）先取，不等下一次工具批；被暂停/停掉的依赖不算「成功」，排队的支不起飞（暂停体在结算里仍是 success:true，但拿不出产出）。**排队/起止时刻**（`c2763d5`）：`DetachedBranchSettlement` 带 `queuedMs`/`startedAt`/`settledAt`，排队支的送达文案追加相对等待与执行时长。 |
 | B-P3（未开工，不推荐立即做） | relay 运行中追加阶段 / 支级 worktree | 需先建立支级隔离与合并契约（`worktreeBinding` + `FileWriteOwnership` 现状不够），另立文档 |
 
 B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（全量 5993 pass / 2 skip / 0 fail，406 文件）、`bun run lint:conventions` 均通过。
@@ -425,5 +432,6 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 | `ebc05cf` | B-P2 第二步的结算通道没接完：跨回合到达的结算要等下一次工具批才进转录（模型开场规划里少一条已回来的活，会把同一件事再派一次）；被暂停/停掉的依赖在结算体里仍是 success:true，排队的支带着空上下文起飞 | 引擎在回合起点先取结算（`before_think` 之后、第一次请求前，与 steering 同一缝）；queued 的依赖判据改读 `branchOutcomeOf`（paused/stopped 不算成功）；`AgentLoopEngine.test.ts` +1 例、`SubagentOrchestrator.detach.test.ts` +1 例 |
 | `b4b2d32` | 真机读数长期为假：TS 适配器流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），`consumeTurn` 收了 usage 又漏在 `return` 外——于是每次都报「provider reported none」，误判成端点不报 | 流式请求一律带 `include_usage`（端点 400 就撤掉重发一次，本进程不再带）；`consumeTurn` 把 usage 交出去；取到首组真机基线（A5） |
 | `c2763d5` | 结算消息只有执行时长，排队支在队列里等了多久没有任何一方记录——模型复盘跨批依赖时无法量化等待 | `DetachedBranchSettlement` 补 `queuedMs`/`startedAt`/`settledAt`；编排器在入队、起飞、结算三处落账；引擎只在 `queuedMs >= 1` 时追加「排队等待 X 后起飞，执行 Y」，直接起飞的支文案逐字节不变；不暴露绝对时间戳；两条路径各补测试 |
+| `982393a` | 失败阶梯的计数只活在引擎的 `failures` 数组，回合结束就散；下一回合的模型看不到还剩多少额度，同一个死路常被原样再走 | 新增 `shared/failureStatus.ts`（阈值常量与 `decide()` 同源、会话分槽、读即清、干净轮作废）；引擎在每次 `FailurePolicyDecision` 后记录，GUI/CLI 的 envFacts 注入计数/阈值/最近失败/死路摘要；stop 仍由宿主执行 |
 
-本轮已落：B-P2 两步（本批 DAG、跨批 queued 起飞、queued 从起飞起算、终局闸纳入 queued、依赖失败不自动重派、排队/起止时刻披露）。A5 真机已取到逐轮命中率与「每 100 轮压缩次数」（`675a48a`：20 轮实测增长外推，不是跨软线直测）；仍缺「压缩前后 5 轮命中率」（20 轮内没跨过软线，真压缩没发生）与 p95 TTFT（只有三个单点读数）。B3.6 失败现状注入为可选项、未落；B-P3 未开工（不推荐立即做）。上一轮「端点不报 usage」的结论是错的：根因是本仓两个缺陷（`b4b2d32`：漏发 `stream_options.include_usage`、`consumeTurn` 漏 return usage），修正后端点一直有数（`prompt_tokens_details.cached_tokens`，且不额外回独立 usage chunk）。free 池不作验收面。全量 `bun test`（2026-12-03，409 文件并发）：仍有 9 条 Harness 记忆 / 课程反射用例在并发负载下 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。
+本轮已落：B-P2 两步（本批 DAG、跨批 queued 起飞、queued 从起飞起算、终局闸纳入 queued、依赖失败不自动重派、排队/起止时刻披露）与 B3.6 失败现状注入（计数/阈值/死路摘要进 envFacts，干净轮作废）。A5 真机已取到逐轮命中率与「每 100 轮压缩次数」（`675a48a`：20 轮实测增长外推，不是跨软线直测）；仍缺「压缩前后 5 轮命中率」（20 轮内没跨过软线，真压缩没发生）与 p95 TTFT（只有三个单点读数）。B3.6 失败现状注入已落（`982393a`）；B-P3 未开工（不推荐立即做）。上一轮「端点不报 usage」的结论是错的：根因是本仓两个缺陷（`b4b2d32`：漏发 `stream_options.include_usage`、`consumeTurn` 漏 return usage），修正后端点一直有数（`prompt_tokens_details.cached_tokens`，且不额外回独立 usage chunk）。free 池不作验收面。全量 `bun test`（2026-12-03，409 文件并发）：仍有 9 条 Harness 记忆 / 课程反射用例在并发负载下 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。
