@@ -201,6 +201,20 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - 判据：命中率不下降、压缩次数不增加、无硬预算越界；达标才把 `minWarmReads`/`cooldownSends` 调参。
 - 回滚：不落盘新状态字段；策略默认关闭（无 cache 数据即旧行为），零存档迁移。
 
+**2026-12-03 首次真机基线（已取到）**：端点火山引擎 `deepseek-v4-1-flash-261017`，同一个 session 连续 `-p --resume` 五轮（每轮一个小请求，上下文自然增长）：
+
+| 轮 | promptTokens | cacheHitTokens | 命中率 | 引擎轮数 | TTFT |
+|---|---|---|---|---|---|
+| 1 | 43,060 | 37,760 | 87.7% | 2 | 4.7s |
+| 2 | 26,770 | 21,504 | 80.3% | 1 | 4.1s |
+| 3 | 31,977 | 26,752 | 83.7% | 1 | 4.3s |
+| 4 | 74,436 | 68,992 | 92.7% | 2 | 6.8s |
+| 5 | 84,988 | 79,616 | 93.7% | 2 | 6.3s |
+
+读数说明：第 1→2 轮 prompt 从 43k 掉到 26.8k（窗口被削了一段，命中率跟着掉），随后逐轮回升到 94%；五轮里没有压缩提示行，所以「每 100 轮压缩次数」这一格还取不到，需要更长的脚本会话。
+
+两个让读数长期为假的缺陷（已修，`b4b2d32`）：TS 适配器的流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），要求才给的端点整条流没有计数；`consumeTurn` 收了一整路 usage 却漏在 `return` 外面。两处修好后才有上面这组数——之前所有「provider reported none」的结论是错的。
+
 ## A6. 分期
 
 - **A-P0（已落，2026-12-01）**：只补观测——`compactions` 计数落 `SessionStats`、面板与命中率同屏。先取基线：每会话压缩次数、压缩前后命中率。**没有这组读数之前不写调度器**。
@@ -390,5 +404,6 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 
 | `a584394` | idle 三条槽（GUI 闲时、autoContinue 容量间隙、CLI 轮间）只把排期当开关用（defer 就跳过），真压时仍写死 85/70：小窗口里硬线先到而 85% 未过，这三条槽会白等 | 三处都用排期的 `softTokens`；只有 compactor 不排期（`triggerTokens = 0`）才退回旧值；`cliPreCompact` 形状锁同步 |
 | `e1f3794` | B-P2 第一步：委派没有可声明的起飞依赖（`relay` 只能传数据，跨批顺序只能靠模型逐轮串），静默排队又会丢活 | `relay.depends_on` 收本批阶段名 / 本批 callId，只加顺序边；成环·自依赖·名字不存在均报诚实错误并跳过下游；跨批依赖如实拒绝（不再静默排队） |
+| `b4b2d32` | 真机读数长期为假：TS 适配器流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），`consumeTurn` 收了 usage 又漏在 `return` 外——于是每次都报「provider reported none」，误判成端点不报 | 流式请求一律带 `include_usage`（端点 400 就撤掉重发一次，本进程不再带）；`consumeTurn` 把 usage 交出去；取到首组真机基线（A5） |
 
-本轮仍未动（按原优先级留作下一步）：B-P2 第二步（跨批 queued 起飞、queued 超时起算、终局闸纳入 queued）；**defer 的真机基线取不到**：2026-12-03 在已配置端点（火山引擎 deepseek-v4-1-flash）跑了三轮 `-p --resume` 真金请求，流里不报 usage（三次都是 `provider reported none`），命中率与压缩次数无从测得——本仓已主动发 `stream_options.include_usage`，该端点无视它；要取基线需换到报 usage 的端点（DeepSeek 官方 / GLM / Anthropic），不拿估算值顶账。free 池不作验收面。全量 `bun test`（2026-12-03）：6009 pass / 4 skip / **9 fail** ——9 条全是 Harness 记忆 / 课程反射用例在并发负载下的 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。改动面四个文件（`shared/cacheWindow`、`harness/ContextEngine`、`engine/AgentLoopEngine`、`ui/chat`）与 Rust 镜像单测全过。
+本轮仍未动（按原优先级留作下一步）：B-P2 第二步（跨批 queued 起飞、queued 超时起算、终局闸纳入 queued）；**defer 的真机基线已取到首组数**（A5：命中率 80–94%，prompt 27k–85k）；「每 100 轮压缩次数」还缺，需更长会话。上一轮「端点不报 usage」的结论是错的：根因是本仓两个缺陷（`b4b2d32`：漏发 `stream_options.include_usage`、`consumeTurn` 漏 return usage），修正后端点一直有数（`prompt_tokens_details.cached_tokens`，且不额外回独立 usage chunk）。free 池不作验收面。全量 `bun test`（2026-12-03）：6009 pass / 4 skip / **9 fail** ——9 条全是 Harness 记忆 / 课程反射用例在并发负载下的 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。改动面四个文件（`shared/cacheWindow`、`harness/ContextEngine`、`engine/AgentLoopEngine`、`ui/chat`）与 Rust 镜像单测全过。
