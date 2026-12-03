@@ -24,7 +24,7 @@ import type {
 } from '../shared/types';
 import { DefaultFailurePolicy } from '../engine/FailurePolicy';
 import type { TokenUsage } from '../shared/types';
-import { withRelaySchema } from '../engine/relayPipeline';
+import { parseRelayDecl, withRelaySchema } from '../engine/relayPipeline';
 import { trimUnresolvedToolCalls } from '../harness/Harness';
 import { ContextEngine } from '../harness/ContextEngine';
 import { applyPersonaOverlay } from '../harness/personaOverlays';
@@ -426,6 +426,22 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
   private readonly detachedAliases = new Map<string, string[]>();
   /** 已结算、还没被引擎取走的后台结果（配平点取即清）。 */
   private detachedSettled: DetachedBranchSettlement[] = [];
+  /** 跨批排队起飞（B-P2 第二步）：`depends_on` 指向另一批还在飞的支时，
+   *  受理收执照旧 deferred，但不是开工——真起飞由那一支结算时调度。为什么
+   *  不在受理里开工：依赖的产出还没到位，开工就是拿旧上下文干活；为什么不用
+   *  「直接报错」了事：多一个回合就能干的事，排队比拒绝便宜。watchdog 与
+   *  硬预算从起飞那一瞬起算，不从受理起算（排队不该吃掉执行时间）。 */
+  private readonly queuedTakeoffs = new Map<string, {
+    toolCall: ToolCall;
+    def: SubagentDefinition;
+    sessionId?: string;
+    waitingOn: string[];
+    parentSignal?: AbortSignal;
+    budgetNotes: string[];
+  }>();
+  /** 排队者分辨「依赖结了」与「依赖死了」的账：`callId → 是否成功`。
+   *  队列空了就清，避免跨会话攒账；被停/被杀也算失败，排队的支不起飞、不好。 */
+  private readonly takeoffOutcomes = new Map<string, boolean>();
   /** B3.2 递送确认：模型 steer_branch 已入队、尚未被该支 THINK 边界取走
    *  的条数（callId → count）。子代理引擎 drain 后发 SteerInjected，说明
    *  那一次 drain 把它能投的定向条目全取走了，计数即清。结算时若仍 >0，
@@ -635,7 +651,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
   // “谁还在跑 / 谁跑完了”，不参与任何调度决策。
 
   pendingCount(): number {
-    return this.detachedInFlight.size;
+    // 终局闸把排队的支也算进来（B-P2）：只等在飞的会让引擎在排队支
+    // 起飞前就收工，那条委派就静默消失了。
+    return this.detachedInFlight.size + this.queuedTakeoffs.size;
   }
 
   takeSettled(): DetachedBranchSettlement[] {
@@ -643,7 +661,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
   }
 
   waitForSettlement(timeoutMs: number, signal?: AbortSignal): Promise<void> {
-    if (this.detachedSettled.length > 0 || this.detachedInFlight.size === 0) return Promise.resolve();
+    if (
+      this.detachedSettled.length > 0
+      || (this.detachedInFlight.size === 0 && this.queuedTakeoffs.size === 0)
+    ) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let done = false;
@@ -703,10 +724,117 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       this.detachedAliases.set(liveCallId, aliases);
       return this.acceptedReceipt(toolCall, def, { liveCallId });
     }
+    // B-P2 第二步：跨批依赖先排队/同步等，不能开工。排在本批阶段的依赖
+    // 由发动机的配平点（ToolExecutionCoordinator）处理，这里只认支 callId。
+    const pendingDeps = this.pendingTakeoffDeps(toolCall);
+    if (pendingDeps.length > 0) {
+      if (this.shouldDetach(args)) {
+        return this.queueTakeoff(toolCall, def, sessionId, pendingDeps, parentSignal, budgetPlan.notes);
+      }
+      // detach:false / relay 链 / 满员：退回同步等待（不拒绝、不丢活）。
+      // 永远不 reject：依赖被杀或被停也只意味着「不必再等」，之后照常跑，
+      // 它自己会拿不到依赖产出并如实报错。
+      await this.waitForTakeoffDeps(pendingDeps, parentSignal);
+    }
     if (!this.shouldDetach(args)) {
       return this.noteUndeliveredSteer(toolCall, def, await this.runDelegation(toolCall, parentSignal));
     }
     return this.startDetached(toolCall, def, sessionId, parentSignal, budgetPlan.notes);
+  }
+
+  /** 依赖里还有哪些支没结算（B-P2 第二步）。`relay.depends_on` 的值可能
+   *  是还在飞的 callId、已排队的 callId，或它们的同参重派别名；本批阶段名
+   *  不在这里解析——跨批依赖只能指向一个真的支。 */
+  private pendingTakeoffDeps(toolCall: ToolCall): string[] {
+    const decl = parseRelayDecl(toolCall.function.arguments);
+    const values = decl?.dependsOn ?? [];
+    if (values.length === 0) return [];
+    return [...new Set(values.filter((value) => this.isTakeoffPending(value)))];
+  }
+
+  /** 这一支还在飞 / 还在排队？同参重派的别名要解析到真支：模型可能拿收
+   *  执里的 callId 当依赖名（同一次任务的两个 call id 并不是两支活）。 */
+  private isTakeoffPending(callId: string): boolean {
+    if (this.detachedInFlight.has(callId) || this.queuedTakeoffs.has(callId)) return true;
+    for (const [liveId, aliases] of this.detachedAliases) {
+      if (!aliases.includes(callId)) continue;
+      return this.detachedInFlight.has(liveId) || this.queuedTakeoffs.has(liveId);
+    }
+    return false;
+  }
+
+  /** 受理收执照旧 deferred，但文本必须说清这是「排队」、不是开工，也不能
+   *  让模型以为它失败了——否则模型会改成自己串行干一遍。 */
+  private queueTakeoff(
+    toolCall: ToolCall,
+    def: SubagentDefinition,
+    sessionId: string | undefined,
+    waitingOn: string[],
+    parentSignal: AbortSignal | undefined,
+    budgetNotes: string[],
+  ): ToolResult {
+    this.queuedTakeoffs.set(toolCall.id, { toolCall, def, sessionId, waitingOn, parentSignal, budgetNotes });
+    const who = waitingOn.map((id) => `call_id=${id}`).join('、');
+    const output = `已排入队列：这一跳要等 ${who} 结算后才起飞（不是失败，也还没开工）。它的产出会像后台支一样以一条内部消息送到你面前，不必轮询、也不要用相同参数再派一次。如果那个支最终失败或被停，这里会如实告诉你它没有起飞。`;
+    return {
+      id: toolCall.id,
+      toolName: def.name,
+      deferred: true,
+      result: {
+        id: toolCall.id,
+        agentName: def.name,
+        success: true,
+        deferred: true,
+        output,
+      },
+      success: true,
+      duration: 0,
+    };
+  }
+
+  /** detach:false 且有未满足的跨批依赖：同步等它结算，再照常跑。等也有上
+   *  限——父支停了就不必再等。 */
+  private async waitForTakeoffDeps(waitingOn: string[], parentSignal?: AbortSignal): Promise<void> {
+    const deadline = Date.now() + 120_000;
+    while (waitingOn.some((id) => this.isTakeoffPending(id)) && Date.now() < deadline) {
+      if (parentSignal?.aborted) return;
+      await this.waitForSettlement(250, parentSignal);
+    }
+  }
+
+  /** 有一支结算就调度排队的支起飞（B-P2 第二步）。依赖失败/被停时**不自动
+   *  重派**：把事实作为结算送达父模型，由它决定改派还是放弃。 */
+  private drainQueuedTakeoffs(): void {
+    if (this.queuedTakeoffs.size === 0) return;
+    for (const [callId, entry] of [...this.queuedTakeoffs]) {
+      if (entry.waitingOn.some((dep) => this.isTakeoffPending(dep))) continue;
+      this.queuedTakeoffs.delete(callId);
+      const deadDep = entry.waitingOn.find((dep) => this.takeoffOutcomes.get(dep) === false);
+      if (deadDep !== undefined) {
+        this.detachedSettled.push({
+          toolCallId: callId,
+          toolName: entry.def.name,
+          duration: 0,
+          result: {
+            id: callId,
+            toolName: entry.def.name,
+            success: false,
+            error: `依赖支 call_id=${deadDep} 没有成功结算（失败或被停），这一跳没有起飞；要接着做就把方向写进新任务书重新发起。`,
+            duration: 0,
+          },
+        });
+        continue;
+      }
+      if (this.detachedInFlight.size >= SubagentOrchestrator.MAX_DETACHED_BRANCHES) {
+        // 满员：不拒绝、不丢活——继续排队，等下一次结算再试。
+        this.queuedTakeoffs.set(callId, entry);
+        continue;
+      }
+      // 起飞（watchdog 从这一刻起算）。收执不要：结算走同一个后台结果通道。
+      this.startDetached(entry.toolCall, entry.def, entry.sessionId, entry.parentSignal, entry.budgetNotes);
+    }
+    if (this.queuedTakeoffs.size === 0) this.takeoffOutcomes.clear();
+    for (const wake of [...this.detachedWaiters]) wake();
   }
 
   private shouldDetach(args: Record<string, unknown>): boolean {
@@ -717,7 +845,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // 三面宿主注释一致。模型侧仍可 per-call `detach:false` 强制同步。
     if (this.config.detachDelegations !== true) return false;
     if (args.detach === false) return false;
-    if (args.relay !== undefined) return false;
+    // 本批 relay 链成员必须同步：下游要直接吃上游产出。但只有 `depends_on`
+    // 的跨批声明不是链成员（它不读任何本批阶段），不该被强制同步。
+    const relayDecl = parseRelayDecl(JSON.stringify(args));
+    if (relayDecl?.as !== undefined || relayDecl?.from !== undefined) return false;
     if (this.detachedInFlight.size >= SubagentOrchestrator.MAX_DETACHED_BRANCHES) return false;
     return true;
   }
@@ -743,6 +874,10 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       }
       const aliases = this.detachedAliases.get(toolCall.id);
       this.detachedAliases.delete(toolCall.id);
+      // 排队的支靠这里分辨依赖「结了」还是「死了」（B-P2 第二步）。
+      const settledOk = result.success !== false;
+      this.takeoffOutcomes.set(toolCall.id, settledOk);
+      for (const alias of aliases ?? []) this.takeoffOutcomes.set(alias, settledOk);
       this.detachedSettled.push({
         toolCallId: toolCall.id,
         ...(aliases?.length ? { aliasToolCallIds: aliases } : {}),
@@ -750,6 +885,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         duration: result.duration,
         result,
       });
+      // 先调度排队的支（它们依赖这一支的结算），再唤醒终局闸的等待者。
+      this.drainQueuedTakeoffs();
       for (const wake of [...this.detachedWaiters]) wake();
     };
     // 后台开跑：runDelegation 自带 catch/结算，异常也只会落到这里一次。

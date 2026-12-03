@@ -281,3 +281,81 @@ describe('后台支的上限与止损', () => {
     expect(JSON.stringify(settled[0].result.result)).not.toContain('never arrives');
   }, 10_000);
 });
+
+describe('跨批 queued（B-P2 第二步：等别的支结算再起飞）', () => {
+  it('依赖支还在飞 → 先排队收执；它结算后接力起飞并如实结算', async () => {
+    const orch = makeOrchestrator({ detach: true, llm: delayedLLM('research findings', 60) });
+    orch.register(def('test_writer'));
+
+    const a = call('test_researcher', { prompt: 'research X' });
+    await orch.execute(a);
+    const b = call('test_writer', { prompt: 'write Y', relay: { depends_on: [a.id] } });
+    const receipt = await orch.execute(b);
+
+    // 受理收执照旧 deferred，但文本必须说清「排队、没开工」——否则模型会
+    // 以为这一跳失败了，改自己串行干一遍。
+    expect(receipt.success).toBe(true);
+    expect(receipt.deferred).toBe(true);
+    const output = (receipt.result as { output?: string }).output ?? '';
+    expect(output).toContain('已排入队列');
+    expect(output).toContain(`call_id=${a.id}`);
+    // 终局闸把排队的支也算进来：只等在飞的会让引擎提前收工。
+    expect(orch.pendingCount()).toBe(2);
+
+    const settled = await waitForSettlement(orch);
+    expect(settled.map((s) => s.toolCallId)).toEqual([a.id, b.id]);
+    expect(settled[1].result.success).toBe(true);
+    expect((settled[1].result.result as { output?: string }).output).toContain('research findings');
+    expect(orch.pendingCount()).toBe(0);
+  }, 10_000);
+
+  it('依赖支失败 → 这一跳不起飞，把事实报回来，不自动重派', async () => {
+    const started: string[] = [];
+    const failing: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        throw new Error('dependency blew up');
+      },
+      complete: async () => {
+        throw new Error('dependency blew up');
+      },
+    };
+    const orch = makeOrchestrator({
+      detach: true,
+      llm: failing,
+      progress: { onStart: (a) => started.push(a.agentName) },
+    });
+    orch.register(def('test_writer'));
+
+    const a = call('test_researcher', { prompt: 'research X' });
+    await orch.execute(a);
+    const b = call('test_writer', { prompt: 'write Y', relay: { depends_on: [a.id] } });
+    const receipt = await orch.execute(b);
+    expect(receipt.deferred).toBe(true);
+
+    const settled = await waitForSettlement(orch);
+    expect(settled.map((s) => s.toolCallId)).toEqual([a.id, b.id]);
+    expect(settled[1].result.success).toBe(false);
+    expect(settled[1].result.error ?? '').toContain('没有起飞');
+    // 不自动重派：只有失败那一支开过工，排队的支一次都没起飞。
+    expect(started).toEqual(['test_researcher']);
+    expect(orch.pendingCount()).toBe(0);
+  }, 10_000);
+
+  it('调用显式 detach:false → 同步等依赖结算，再照常跑完', async () => {
+    const orch = makeOrchestrator({ detach: true, llm: delayedLLM('research findings', 60) });
+    orch.register(def('test_writer'));
+
+    const a = call('test_researcher', { prompt: 'research X' });
+    await orch.execute(a);
+    const b = call('test_writer', {
+      prompt: 'write Y',
+      relay: { depends_on: [a.id] },
+      detach: false,
+    });
+    const result = await orch.execute(b);
+    // 退回同步等待（不拒绝、不丢活）：拿到的是真产出，不是收执。
+    expect(result.deferred).toBeUndefined();
+    expect((result.result as { output?: string }).output).toContain('research findings');
+    expect(orch.pendingCount()).toBe(0);
+  }, 10_000);
+});
