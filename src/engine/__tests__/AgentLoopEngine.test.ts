@@ -24,6 +24,7 @@ import type {
   BudgetConfig,
   SubagentActivityEvent,
   TokenUsage,
+  DetachedBranchSettlement,
 } from '../../shared/types';
 
 const STD_BUDGET: BudgetConfig = {
@@ -267,6 +268,60 @@ describe('AgentLoopEngine', () => {
     expect(completed!.payload.isComplete).toBe(true);
     expect(completed!.payload.verification).toMatchObject({ status: 'not_run', evidence: [] });
     expect(tokens.length).toBeGreaterThan(0);
+  });
+
+  // ═══ 跨回合结算通道（B-P2 第二步）═══
+
+  it('跨回合的结算在回合起点就送达：第一次请求的转录里已经有它', async () => {
+    const engine = new AgentLoopEngine();
+    const requests: Message[][] = [];
+    const llm: LLMAdapter = {
+      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+        requests.push([...messages]);
+        yield { type: 'content', content: 'Done.' };
+        yield { type: 'done', content: 'Done.', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'Done.', toolCalls: [] }),
+    };
+    let taken = false;
+    const late: DetachedBranchSettlement = {
+      toolCallId: 'call_late',
+      toolName: 'test_writer',
+      duration: 21,
+      result: {
+        id: 'call_late',
+        toolName: 'test_writer',
+        success: true,
+        duration: 21,
+        result: { output: 'late branch findings' },
+      },
+    };
+    const ctx = baseCtx({
+      llm,
+      detachedBranches: {
+        pendingCount: () => 0,
+        takeSettled: () => {
+          if (taken) return [];
+          taken = true;
+          return [late];
+        },
+        waitForSettlement: async () => {},
+      },
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 'late-settle', systemPrompt: 'You are helpful.', userPrompt: '继续', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    // 第一次请求就要带上它：晚一轮送达会让模型把已经回来的活再派一次。
+    const first = requests[0] ?? [];
+    expect(first.some((m) => m.internal === true
+      && typeof m.content === 'string'
+      && m.content.includes('late branch findings'))).toBe(true);
+    const settle = events.find((e) => e.type === 'ToolResult'
+      && (e.payload as { backgroundSettle?: boolean }).backgroundSettle === true);
+    expect(settle).toBeDefined();
   });
 
   it('surfaces reasoning deltas as ReasoningDelta and keeps them out of the answer', async () => {

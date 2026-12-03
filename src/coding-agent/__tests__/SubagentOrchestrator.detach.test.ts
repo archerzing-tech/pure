@@ -359,3 +359,35 @@ describe('跨批 queued（B-P2 第二步：等别的支结算再起飞）', () =
     expect(orch.pendingCount()).toBe(0);
   }, 10_000);
 });
+
+describe('queued 的依赖判据（B-P2 第二步）', () => {
+  it('依赖支被暂停 → 暂停不是成功，排队的支不起飞', async () => {
+    const orch = makeOrchestrator({
+      detach: true,
+      stateStore: new MemoryStateStore(),
+      llm: delayedLLM('never arrives', 400),
+    });
+    orch.register(def('test_writer'));
+
+    const a = call('test_researcher', { prompt: 'long job' });
+    await orch.execute(a);
+    const b = call('test_writer', { prompt: 'write Y', relay: { depends_on: [a.id] } });
+    await orch.execute(b);
+    expect(orch.pendingCount()).toBe(2);
+
+    const stopped = await orch.execute({
+      id: 'call_stop',
+      index: 0,
+      function: { name: 'stop_branch', arguments: JSON.stringify({ call_id: a.id, mode: 'pause' }) },
+    });
+    expect(stopped.outcome).toBe('paused');
+
+    const settled = await waitForSettlement(orch);
+    expect(settled.map((s) => s.toolCallId)).toEqual([a.id, b.id]);
+    // 暂停体在结算里仍是 success:true（它没失败），但它拿不出产出——排队
+    // 的支不能让「被暂停」当成功，否则会带着空上下文起飞。
+    expect(settled[0].result.success).toBe(true);
+    expect(settled[1].result.success).toBe(false);
+    expect(settled[1].result.error ?? '').toContain('没有起飞');
+  }, 10_000);
+});

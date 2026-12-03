@@ -6,6 +6,7 @@
 import { AgentLoopEngine } from '../engine/AgentLoopEngine';
 import { parseToolArguments } from '../shared/parseRepair';
 import { BRANCH_ABORT_REASON, isBranchAbort, isPauseAbort, PAUSE_ABORT_REASON } from '../shared/pauseSignal';
+import { branchOutcomeOf } from '../shared/branchOutcome';
 import { BranchLifecycle, type BranchState } from './branchLifecycle';
 import type {
   BudgetConfig,
@@ -874,8 +875,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       }
       const aliases = this.detachedAliases.get(toolCall.id);
       this.detachedAliases.delete(toolCall.id);
-      // 排队的支靠这里分辨依赖「结了」还是「死了」（B-P2 第二步）。
-      const settledOk = result.success !== false;
+      // 排队的支靠这里分辨依赖「结了」还是「死了」（B-P2 第二步）。用户
+      // 点名暂停/停掉的支在结算体里仍是 success:true，但它拿不出产出——把
+      // 它当成「依赖成功」会让排队的支带着空上下文起飞。
+      const settledOk = result.success !== false
+        && branchOutcomeOf({ result: { result: result.result } }) === undefined;
       this.takeoffOutcomes.set(toolCall.id, settledOk);
       for (const alias of aliases ?? []) this.takeoffOutcomes.set(alias, settledOk);
       this.detachedSettled.push({

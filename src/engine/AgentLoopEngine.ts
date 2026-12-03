@@ -551,6 +551,31 @@ export class AgentLoopEngine {
         }
       }
 
+      // 跨回合结算通道（B-P2 第二步）：queued 委派可能在上一回合结束后
+      // 才起飞，结算要进这一回合的**第一次请求**——不先送达，模型的开场
+      // 规划里就少一条已经回来的活，它会再把同一件事派一次（或把结果当
+      // 没发生）。放在 before_think 改写之后：hook 的整段重写不能把结算
+      // 再抹掉，与下面 steering 同一处缝。
+      for (const settled of ctx.detachedBranches?.takeSettled() ?? []) {
+        markDelegationSettled(messages, settled.toolCallId);
+        for (const alias of settled.aliasToolCallIds ?? []) markDelegationSettled(messages, alias);
+        const note = backgroundBranchNote(settled);
+        messages.push({ role: 'user' as const, content: note, internal: true });
+        budget.addTokens(note);
+        yield {
+          type: 'ToolResult',
+          payload: {
+            toolName: settled.toolName,
+            result: settled.result,
+            duration: settled.duration,
+            toolCallId: settled.toolCallId,
+            ...(settled.aliasToolCallIds?.length ? { aliasToolCallIds: settled.aliasToolCallIds } : {}),
+            backgroundSettle: true,
+          },
+          timestamp: Date.now(),
+        };
+      }
+
       // Mid-run steering: user messages queued while tools were running join
       // here, after the before_think hooks (so a wholesale hook rewrite can't
       // clobber them) and before the model call. The protocol is clean at this
