@@ -8907,11 +8907,22 @@ select:focus-visible,
 .stats-heading {
   position: relative;
   gap: 6px;
+  /* 标题与本会话说明各自不断字：右侧三个钮组变宽时，宁可整行换行，也不把
+     「会话统计」拆成两行（真机 1400 宽就会拆）。 */
+  flex-wrap: wrap;
+}
+
+.stats-heading > span,
+.stats-heading > b {
+  white-space: nowrap;
 }
 
 .stats-export-wrap {
   margin-left: auto;
   position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .stats-export-btn {
