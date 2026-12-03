@@ -349,3 +349,18 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 2. A-P1（纯模块）已落；接 usage 与 `suggestCompaction`（A-P2）→ 真机付费端点取 cache 命中率基线，确认无回归后再打开 defer。
 3. B-P1（steer + budget）已落 → 观察模型实际使用率与冲突率，再决定 B-P2 是否值得。
 4. 两块都不要把「模型自主」当成口号：每次下放都要能回答「这是决策还是机械手」，答不出就留在宿主。
+
+---
+
+## D. 审计复核修复记录（2026-12-02 → 12-03）
+
+审计口径：逐项对照「设计稿承诺」与代码落地，区分已解决 / 部分 / 未动 / 设计事实错误。下表只记本轮真正改码的项，未动的仍留在 A5/B4 的缺口里。
+
+| 提交 | 问题（为什么改） | 改到哪一步 |
+|---|---|---|
+| `4890f9f` | `CACHE WINDOW` 事实以 internal user 消息回到转录，下一回合按 run 局部去重失效又 push 一条，envFacts 再念一遍；`stableSessionId` 把 `budget/detach` 算进断点键，同一任务换预算找不到原存档 | 注入前查历史同文；defer 处理完清信箱；断点键只哈希任务正文，控制参数退出哈希 |
+| `c59040d` | 披露信箱是 `cacheWindow.ts` 的模块级单槽，多窗口/多会话共进程会串话 | 信箱按会话键存；键由 `ContextEngine.cacheWindowKey` 持有，GUI 传 sessionId、CLI 传 createHarness 的 sessionId；引擎递完事实调 `clearCacheWindowDisclosure()` 清本会话信箱 |
+| `6e1c00d` | `steer_branch` 入队即返回「已送达」，而分支若在下一个 THINK 边界前收工，定向条目永远不会被 drain；`hasPendingUserSteer` 用 `displayText` 反推来源，模型条目也是 internal 且无原话 | 回执只承诺「已排入队列」；编排器记 `pendingModelSteers`，子引擎 `SteerInjected` 时清零，结算仍有余额就在结算体写 `[steer not delivered]`；队列条目带 `source`，用户优先按 source 判 |
+| `5c8e5cc` | L2 摘要 / L3 回填与基础 system 拼进同一个带 `cache_control` 的块，每次压缩都改写断点前全部 system+tools，前缀缓存作废（审计中的 A-P1「压哪里」缺口） | 两处产物标 `internal`；TS 适配器与 Rust 代理按稳定/非稳定拆多块，断点只落最后一个稳定 system 块；摘要作为后继块按轮重发，消息顺序与转录合并逻辑不动 |
+
+本轮仍未动（按原优先级留作下一步）：`warmStreak` 仍是聚合 `hit > 0`（system 命中会掩盖 message 前缀未命中，缺 provider 侧分段 usage，不臆造判据）；发送前 `compactBeforeSend` 仍硬编码 85/70，`suggestCompaction` 的 `trigger/target` 只被 A-P3 容量间隙消费；defer 无独立 kill switch / 真机基线；`depends_on` + queued 终局闸 + 并发口径（B-P2）0%。全量 `bun test` 在本轮曾因并发负载出现 13 个 5000ms 超时失败，相关文件单跑全过；不把它记成回归通过。
