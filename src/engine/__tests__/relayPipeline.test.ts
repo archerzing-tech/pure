@@ -149,6 +149,16 @@ describe('planRelayLevels — depends_on（B3.3 第一步）', () => {
     expect(plan.levels.map((level) => level.map((n) => n.call.id))).toEqual([['c1'], ['c2']]);
   });
 
+  it('放行指向外部在飞支的依赖：不报错、不加边，交给编排器排队（B-P2 第二步）', () => {
+    const node = relayNode(call({ relay: { depends_on: ['call_live_in_flight'] } }, 'c1'));
+    const plan = planRelayLevels([node], {
+      isExternalDep: (value) => value === 'call_live_in_flight',
+    });
+    expect(plan.errors).toHaveLength(0);
+    // 本批不替它排序：这一跳要等另一批结算，边在本批里没有意义。
+    expect(plan.levels.map((level) => level.map((n) => n.call.id))).toEqual([['c1']]);
+  });
+
   it('refuses a dependency it cannot wait for instead of silently queueing', () => {
     const node = relayNode(call({ relay: { depends_on: ['call_elsewhere'] } }, 'c1'));
     const plan = planRelayLevels([node]);

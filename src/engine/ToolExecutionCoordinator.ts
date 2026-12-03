@@ -149,7 +149,10 @@ export class ToolExecutionCoordinator {
     // (stale-input) result. That is the dedupe contract applied uniformly;
     // not worth a cross-layer channel to fix.
     const nodes = toolCalls.map(relayNode);
-    const plan = planRelayLevels(nodes);
+    // 依赖指向另一批还在飞的支：本批不排序、不报错，那一跳由编排器排队。
+    const plan = planRelayLevels(nodes, {
+      isExternalDep: (value) => ctx.detachedBranches?.isPending?.(value) === true,
+    });
     const nodeByCallId = new Map<string, RelayNode>(nodes.map((node) => [node.call.id, node]));
 
     // Budget parity with the pre-relay behavior: every call in the batch

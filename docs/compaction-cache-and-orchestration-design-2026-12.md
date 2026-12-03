@@ -424,6 +424,7 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 
 | `a584394` | idle 三条槽（GUI 闲时、autoContinue 容量间隙、CLI 轮间）只把排期当开关用（defer 就跳过），真压时仍写死 85/70：小窗口里硬线先到而 85% 未过，这三条槽会白等 | 三处都用排期的 `softTokens`；只有 compactor 不排期（`triggerTokens = 0`）才退回旧值；`cliPreCompact` 形状锁同步 |
 | `e1f3794` | B-P2 第一步：委派没有可声明的起飞依赖（`relay` 只能传数据，跨批顺序只能靠模型逐轮串），静默排队又会丢活 | `relay.depends_on` 收本批阶段名 / 本批 callId，只加顺序边；成环·自依赖·名字不存在均报诚实错误并跳过下游；跨批依赖如实拒绝（不再静默排队） |
+| `82b6d7d` / 待提交 | 真机 GUI 两轮都没走到 queued 路径，根因两层：受理收执没有 `call_id`（模型无从指名在飞支，改用同批 `relay.from` 或带产出重派）；就算写出 callId，批次协调器先把跨批依赖当「未知名字」拒绝，排队逻辑根本没机会跑 | 收执交出 `call_id` 并明说 `relay.depends_on` 用法；`planRelayLevels(nodes, {isExternalDep})` 放行指向外部在飞支的依赖（不报错、不加边、不算入度），`DetachedBranchPort.isPending?()` 由编排器实现；relayPipeline 用例 +1 |
 | `13f0c1e` | B-P2 第二步的结算通道没接完：跨回合到达的结算要等下一次工具批才进转录（模型开场规划里少一条已回来的活，会把同一件事再派一次）；被暂停/停掉的依赖在结算体里仍是 success:true，排队的支带着空上下文起飞 | 引擎在回合起点先取结算（`before_think` 之后、第一次请求前，与 steering 同一缝）；queued 的依赖判据改读 `branchOutcomeOf`（paused/stopped 不算成功）；`AgentLoopEngine.test.ts` +1 例、`SubagentOrchestrator.detach.test.ts` +1 例 |
 | `b4b2d32` | 真机读数长期为假：TS 适配器流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），`consumeTurn` 收了 usage 又漏在 `return` 外——于是每次都报「provider reported none」，误判成端点不报 | 流式请求一律带 `include_usage`（端点 400 就撤掉重发一次，本进程不再带）；`consumeTurn` 把 usage 交出去；取到首组真机基线（A5） |
 

@@ -139,6 +139,9 @@ export interface DetachedBranchPort {
   takeSettled(): DetachedBranchSettlement[];
   /** 等到至少一支结算、或超时/被取消（永不 reject：引擎按 aborted 自判）。 */
   waitForSettlement(timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  /** 这一支还在飞 / 还在排队？（跨批 `depends_on` 用）：本批遇到一个指向
+   *  外部在飞支的依赖时不报错、也不自己排，交给编排器排队。 */
+  isPending?(callId: string): boolean;
 }
 
 export interface ToolDefinition {

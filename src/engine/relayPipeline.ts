@@ -99,8 +99,15 @@ export function relayNode(call: ToolCall): RelayNode {
 
 /** Validate the batch's relay graph and cut it into topological levels.
  * Fail-fast: a call whose declaration cannot be honored never runs; its
- * consumers are skipped transitively with a reason naming the upstream. */
-export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
+ * consumers are skipped transitively with a reason naming the upstream.
+ *
+ * `isExternalDep`（2026-12-03）：`depends_on` 指向另一批里**还在飞**的支时，
+ * 本批不归它排序——那一跳由编排器排队、支结算后起飞。这里既不报错也不加
+ * 边，否则上一批的 callId 永远算「未知名字」，跨批排队在本批就被拦死。 */
+export function planRelayLevels(
+  nodes: RelayNode[],
+  opts: { isExternalDep?: (value: string) => boolean } = {},
+): RelayPlan {
   const errors: RelayPlan['errors'] = [];
   const invalid = new Set<RelayNode>();
   const stageOwner = new Map<string, RelayNode>();
@@ -144,6 +151,7 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
     if (invalid.has(node)) continue;
     for (const value of node.depsOn) {
       if (stageOwner.has(value) || byCallId.has(value)) continue;
+      if (opts.isExternalDep?.(value) === true) continue;
       invalid.add(node);
       errors.push({
         callId: node.call.id,
@@ -199,7 +207,11 @@ export function planRelayLevels(nodes: RelayNode[]): RelayPlan {
   // it lands here too instead of silently running without its input.
   const alive = nodes.filter((node) => !invalid.has(node));
   const indegree = new Map<RelayNode, number>();
-  for (const node of alive) indegree.set(node, node.deps.length + node.depsOn.length);
+  // 外部依赖（另一批还在飞的支）不参与本批拓扑：它没有本批的边可排，算进
+  // 入度就永远剥不掉，会误报成环（真机 2026-12-03：跨批排队在本批被判成 cycle）。
+  const localDeps = (node: RelayNode): number =>
+    node.deps.length + node.depsOn.filter((value) => opts.isExternalDep?.(value) !== true).length;
+  for (const node of alive) indegree.set(node, localDeps(node));
   const levels: RelayNode[][] = [];
   let frontier = alive.filter((node) => (indegree.get(node) ?? 0) === 0);
   let peeled = frontier.length;

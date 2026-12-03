@@ -657,6 +657,12 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     return this.detachedInFlight.size + this.queuedTakeoffs.size;
   }
 
+  /** 跨批依赖的闸门（B-P2 第二步）：批次协调器靠它区分「本批未知名字」
+   *  与「另一批还在飞的那一支」——后者不报错、不排序，交给这里排队。 */
+  isPending(callId: string): boolean {
+    return this.isTakeoffPending(callId);
+  }
+
   takeSettled(): DetachedBranchSettlement[] {
     return this.detachedSettled.splice(0);
   }
