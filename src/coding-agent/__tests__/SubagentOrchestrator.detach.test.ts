@@ -133,6 +133,11 @@ describe('委派后台执行（detach）', () => {
     expect((receipt.result as { output?: string }).output).toContain('不要用相同参数再派一次');
     // 2026-11-18 用户要求：受理当下就提醒模型向用户说一句「趁空档我做什么」。
     expect((receipt.result as { output?: string }).output).toContain('趁这段空档');
+    // 收执必须带 call_id：跨批 queued 的入口就在这里——没有它，模型无从
+    // 指名「还在飞的那一支」，只能改用同批 relay.from（强制同步）或等结算
+    // 后带产出重派。真机 2026-12-03 就是卡在这里才没跑到队。
+    expect((receipt.result as { output?: string }).output).toContain(`call_id=${toolCall.id}`);
+    expect((receipt.result as { output?: string }).output).toContain('relay.depends_on');
     expect((receipt.result as { output?: string }).output).toContain('别套固定句式');
     expect(orch.pendingCount()).toBe(1);
     // 在飞账本还在：stop_branch 对后台支仍可见（能停）。
