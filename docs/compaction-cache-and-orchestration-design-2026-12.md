@@ -230,7 +230,8 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
   - GUI 形状的装配（`createDefaultHarnessConfig` + `Harness`，无工具，120 token）：两轮都 120 / 0，同上。
   - 放大稳定前缀（2,520 token）：turn 1 = 2520 / 0；turn 2 = 2520 / **2432**（96.5%）；turn 3 命中仍 2432 → `warmStreak` 归 0（新判据：同代次里 cache read 要比上一发长）。
   - CLI 那组 20 轮：prompt 21.5k–124.6k、命中率 92.6%–96.3%，与 GUI 侧 96.5% 同量级。
-- 对照发现的唯一分叉（已修，`0cf9e82`）：端点不报 usage 时，GUI 面板把输入/输出画成 0（读起来像「这轮没花钱」，实际是不知道），CLI 则写「provider reported none — estimated」。现在面板在 `usage` 缺失时画「—」，与 CLI 同一口径。
+- 逐回合命中率（2026-12-03）：面板与导出都按回合拆开（`src/shared/turnCache.ts`），命中率掉 ≥15 个百分点的那一回合带 ⚠——正好标出「哪一回合把前缀打掉」（压缩/换系统提示/大改工具清单都只在一回合内发生）。CLI 也补了 `ttft` 读数（与 GUI 的 `turnTimings.ttftMs` 同一触发：首个 TokenDelta / ReasoningDelta），真机三发读数：ttft 2.6s / 3.2s / 3.1s（起始 prompt 20.5k / 25.7k / 30.8k，命中 10.2k / 20.5k / 25.6k）。两侧定义相同，起点不同：GUI 从 send() 入口起（含探针/装配），CLI 从引擎消费者起（已装配完），所以 GUI 的 ttft 严格不小于 CLI。
+- 对照发现的唯一分叉（已修，`1247d26`）：端点不报 usage 时，GUI 面板把输入/输出画成 0（读起来像「这轮没花钱」，实际是不知道），CLI 则写「provider reported none — estimated」。现在面板在 `usage` 缺失时画「—」，与 CLI 同一口径。
 
 两个让读数长期为假的缺陷（已修，`b4b2d32`）：TS 适配器的流式请求从不带 `stream_options.include_usage`（Rust 代理一直带），要求才给的端点整条流没有计数；`consumeTurn` 收了一整路 usage 却漏在 `return` 外面。两处修好后才有上面这组数——之前所有「provider reported none」的结论是错的。
 

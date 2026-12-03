@@ -313,6 +313,10 @@
               <div class="stats-cache-sub"><span data-i18n="stats.compactions.sub">压缩会改写历史，与上面的命中率同看</span></div>
             </div>
             <div class="stats-cache">
+              <div class="stats-cache-top"><span data-i18n="stats.cacheTurns" title="逐回合命中率：累计值看不出哪一回合把缓存前缀打掉">逐回合命中率</span><b id="stat-cache-turns-summary">—</b></div>
+              <div class="stats-cache-sub stats-cache-turns-body" id="stat-cache-turns">尚无逐回合 usage</div>
+            </div>
+            <div class="stats-cache">
               <div class="stats-cache-top"><span data-i18n="stats.ttft" data-i18n-title="stats.ttft.hint" title="本次会话平均首字延迟">首字延迟</span><b id="stat-ttft-avg">—</b></div>
               <div class="stats-cache-sub"><span data-i18n="stats.ttft.last">上次</span><b id="stat-ttft-last">—</b></div>
             </div>

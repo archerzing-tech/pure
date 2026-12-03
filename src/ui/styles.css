@@ -9111,6 +9111,13 @@ select:focus-visible,
   font-weight: 600;
 }
 
+/* 逐回合命中率是多行文本（每轮一行）：保留换行，别被折叠成一行。 */
+.stats-cache-turns-body {
+  display: block;
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
 /* ── Context-panel charts (上下文窗口仪表盘 + Token 分布环形图) ── */
 
 .stats-chart-block {

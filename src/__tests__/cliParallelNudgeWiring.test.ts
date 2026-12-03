@@ -55,6 +55,12 @@ describe('非交互模式的前置告知与用量插桩', () => {
     expect(repl).toContain('usage = event.payload.usage');
     // 收了不 return 等于白收（2026-12-03 真机判例：读数一直报「provider
     // reported none」，端点其实报了，只是没往外给）。
-    expect(repl).toContain('return { output: finalOutput, messages, turnCount, ok, usage };');
+    expect(repl).toContain('return {');
+    expect(repl).toContain('    usage,');
+    // 首字时间与 GUI 的 turnTimings.ttftMs 同一触发（TokenDelta /
+    // ReasoningDelta 的第一次出现），否则 TTFT 两面无法对照。
+    expect(repl).toContain('const markFirstToken = (): void => {');
+    expect(repl).toContain('ttftMs: firstTokenAt === undefined ? null : firstTokenAt - turnStartedAt,');
+    expect(repl).toContain('ttft ${result.ttftMs}ms');
   });
 });

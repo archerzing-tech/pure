@@ -20,4 +20,17 @@ describe('统计面板的用量读数', () => {
     expect(main).toContain('const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);');
     expect(main).toContain('const rate = total > 0 ? Math.round((hit / total) * 100) : null;');
   });
+
+  it('逐回合命中率进面板：骤降行带 ⚠，与导出共用同一份纯函数', () => {
+    expect(main).toContain("import { summarizeTurnCache } from '../shared/turnCache';");
+    expect(main).toContain("setText('stat-cache-turns-summary'");
+    expect(main).toContain("setText('stat-cache-turns'");
+    expect(main).toContain("`${s.dropped ? '⚠ ' : '  '}#${s.turn}");
+  });
+
+  it('导出报告的 usage 字段在未知时也画「—」，不拿 0 顶账', () => {
+    expect(main).toContain('const usageKnown = stats.usage !== undefined');
+    expect(main).toContain("const tokens = (n: number | undefined): string => (usageKnown ? formatTokens(n) : '—');");
+    expect(main).toContain("'## 逐回合缓存'");
+  });
 });

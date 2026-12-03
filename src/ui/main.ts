@@ -22,6 +22,7 @@ import { projectCanonicalSession } from './sessionEvents';
 import { findInterruptedDelegations } from '../shared/detachedResume';
 import type { TranscriptReplayBlock } from './transcriptProjection';
 import { estimateCostUsd, formatCostUsd, formatTokens } from '../shared/usage';
+import { summarizeTurnCache } from '../shared/turnCache';
 import { escapeHtml } from '../shared/html';
 import { buildExportSavedToast } from './statsExportToast';
 import { stripUserTurnContext } from '../shared/promptLayers';
@@ -2674,6 +2675,19 @@ function renderSessionStats() {
   const total = hit + miss;
   const rate = total > 0 ? Math.round((hit / total) * 100) : null;
   setText('stat-cache-rate', rate === null ? '—' : `${rate}%`);
+  // 逐回合命中率（2026-12-03）：累计值看不出哪一回合把前缀打掉——压缩、换
+  // 系统提示、大改工具清单都只在一回合内发生。面板列最近 8 轮，骤降行带 ⚠。
+  const cacheSamples = summarizeTurnCache(stats.turnTimings ?? []);
+  const cacheDrops = cacheSamples.filter((s) => s.dropped).length;
+  setText('stat-cache-turns-summary', cacheSamples.length === 0
+    ? '—'
+    : `${cacheSamples.length} 轮${cacheDrops > 0 ? ` · ${cacheDrops} 次骤降` : ''}`);
+  setText('stat-cache-turns', cacheSamples.length === 0
+    ? '尚无逐回合 usage（provider 未报）'
+    : cacheSamples.slice(-8).reverse().map((s) => {
+        const rowRate = s.hitRate === null ? '—' : `${Math.round(s.hitRate * 100)}%`;
+        return `${s.dropped ? '⚠ ' : '  '}#${s.turn} ${formatTokens(s.promptTokens)} · 命中 ${formatTokens(s.hitTokens)} · ${rowRate}`;
+      }).join('\n'));
   setText('stat-cache-hit', usageKnown ? formatTokens(hit) : '—');
   setText('stat-cache-miss', usageKnown ? formatTokens(miss) : '—');
   // 压缩埋点（2026-12）：次数与命中率同屏——压缩是前缀失效的最大来源，
@@ -2884,6 +2898,12 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
   const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);
   const total = hit + miss;
   const rate = total > 0 ? `${Math.round((hit / total) * 100)}%` : '—';
+  // 报告里的用量字段也不能拿 0 顶「不知道」（与面板同一口径）：端点没报
+  // usage 时写「—」，否则 0 会让报告读者以为这一场没花 token。
+  const usageKnown = stats.usage !== undefined
+    && (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0) > 0;
+  const tokens = (n: number | undefined): string => (usageKnown ? formatTokens(n) : '—');
+  const cacheSamples = summarizeTurnCache(stats.turnTimings ?? []);
   const { avgTtftMs, last } = summarizeTurnTimings(stats.turnTimings ?? []);
   const branchRows = (stats.turnTimings ?? []).flatMap((tt) => tt.branches ?? []).sort((a, b) => a.at - b.at);
 
@@ -2897,12 +2917,12 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     ...(meta?.title || meta?.createdAt ? [''] : []),
     `- **Provider**: \`${provider}\``,
     `- **模型交互轮次**: ${stats.turns ?? 0}`,
-    `- **输入 tokens**: ${formatTokens(stats.usage?.promptTokens)}`,
-    `- **输出 tokens**: ${formatTokens(stats.usage?.completionTokens)}`,
-    `- **缓存命中**: ${formatTokens(hit)}（${rate}）`,
-    `- **缓存未命中**: ${formatTokens(miss)}`,
-    `- **总 tokens**: ${formatTokens((stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0))}`,
-    `- **估算花费**: ${formatCostUsd(cost)}`,
+    `- **输入 tokens**: ${tokens(stats.usage?.promptTokens)}`,
+    `- **输出 tokens**: ${tokens(stats.usage?.completionTokens)}`,
+    `- **缓存命中**: ${usageKnown ? `${formatTokens(hit)}（${rate}）` : '—'}（provider 未报用量）`,
+    `- **缓存未命中**: ${usageKnown ? formatTokens(miss) : '—'}`,
+    `- **总 tokens**: ${usageKnown ? formatTokens((stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0)) : '—'}`,
+    `- **估算花费**: ${usageKnown ? formatCostUsd(cost) : '—'}`,
     `- **首字延迟均值**: ${avgTtftMs === null ? '—' : formatLatencyMs(avgTtftMs)}`,
     ...(last
       ? [
@@ -2911,6 +2931,17 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
             `、线上首字 ${last.engineMs != null && last.ttftMs != null ? formatLatencyMs(last.ttftMs - last.engineMs) : '—'}）`,
         ]
       : []),
+    '',
+    // 逐回合命中率（2026-12-03）：累计值看不出哪一回合把前缀打掉，报告
+    // 里把骤降行标出来（⚠），与面板同一份读数。
+    '## 逐回合缓存',
+    ...(cacheSamples.length
+      ? cacheSamples.map((s) => {
+          const rowRate = s.hitRate === null ? '—' : `${Math.round(s.hitRate * 100)}%`;
+          return `- ${s.dropped ? '⚠ ' : ''}#${s.turn} — 输入 ${formatTokens(s.promptTokens)}`
+            + `、命中 ${formatTokens(s.hitTokens)}（${rowRate}）`;
+        })
+      : ['暂无逐回合 usage']),
     '',
     '## 搜索历史',
     ...(stats.searches.length

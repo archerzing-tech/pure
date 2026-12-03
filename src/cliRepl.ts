@@ -566,7 +566,15 @@ async function consumeTurn(
   events: AsyncGenerator<EngineEvent, void, void>,
   streamMgr: StreamManager,
   heal?: { provider: string; model: string; models: string[] },
-): Promise<{ output: string; messages: Message[]; turnCount: number; ok: boolean; usage?: TokenUsage }> {
+): Promise<{ output: string; messages: Message[]; turnCount: number; ok: boolean; usage?: TokenUsage; ttftMs: number | null }> {
+  // 首字时间与 GUI 同一触发（chat.ts 的 markFirstToken）：TokenDelta 或
+  // ReasoningDelta 的第一次出现。两侧都是「发出去 → 第一个流字节」，差在
+  // 起点：GUI 从 send() 入口起（含探针/装配），CLI 从这个消费者起（已装配完）。
+  const turnStartedAt = Date.now();
+  let firstTokenAt: number | undefined;
+  const markFirstToken = (): void => {
+    if (firstTokenAt === undefined) firstTokenAt = Date.now();
+  };
   let finalOutput = '';
   let messages: Message[] = [];
   let turnCount = 1;
@@ -635,6 +643,7 @@ async function consumeTurn(
     for await (const event of events) {
       switch (event.type) {
         case 'TokenDelta':
+          markFirstToken();
           // First visible answer token (or a tool call) marks the end of the
           // thinking phase — commit the indicator line, then stream normally.
           // Only a real content token (not a tool call) counts as "the answer
@@ -647,6 +656,7 @@ async function consumeTurn(
           else streamMgr.feed(event);
           break;
         case 'ReasoningDelta':
+          markFirstToken();
           if (event.payload.content) {
             // Reasoning can resume after tool results (each LLM iteration), so
             // a fresh indicator line opens whenever a new reasoning phase begins.
@@ -749,7 +759,14 @@ async function consumeTurn(
   // usage 必须跟着返回：它被收了一整路（`case 'Completed'`）却漏在 return
   // 外面，于是 `PURE_USAGE_REPORT=1` 永远报「provider reported none」——真机
   // 读数一直是错的，不是端点不报（2026-12-03 判例）。
-  return { output: finalOutput, messages, turnCount, ok, usage };
+  return {
+    output: finalOutput,
+    messages,
+    turnCount,
+    ok,
+    usage,
+    ttftMs: firstTokenAt === undefined ? null : firstTokenAt - turnStartedAt,
+  };
 }
 
 async function runCliDeliveryGate(
@@ -957,7 +974,10 @@ async function runOneShot(args: CliArgs) {
     const u = result.usage;
     if (u) {
       const parts = [`prompt ${u.promptTokens ?? '?'}`, `completion ${u.completionTokens ?? '?'}`,
-        ...(u.cacheHitTokens !== undefined ? [`cache hit ${u.cacheHitTokens}`] : [])];
+        ...(u.cacheHitTokens !== undefined ? [`cache hit ${u.cacheHitTokens}`] : []),
+        // 首字时间与 GUI 的 turnTimings.ttftMs 同一字段（同一触发、起点略
+        // 不同），两面同屏才能对得上「慢在首字还是慢在整轮」。
+        ...(result.ttftMs !== null ? [`ttft ${result.ttftMs}ms`] : [])];
       console.log(dim(`usage: ${parts.join(' / ')}`));
     } else {
       // 端点不报 usage 时（火山引擎的流式响应就没有）用同一套估算器量转写体量：
