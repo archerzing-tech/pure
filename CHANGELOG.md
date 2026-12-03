@@ -3,6 +3,25 @@
 All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
+
+## v4.11.8
+
+**压缩改看命中而不是死守水位；委派能声明依赖并排队起飞**
+
+这一版把压缩调度从固定 85%/70% 改成观测驱动：连续命中就推迟，首次 miss、硬预算或 stale-write 才压，压后按发送轮次冷却。稳定 system 的缓存断点只落在最后一个稳定块，压缩摘要/回填作为独立块重发，不再因为一次压缩把工具定义与基础提示词的前缀缓存整段作废。真机 20 轮基线命中率 92.6%–96.3%；1M 窗口冷启到第 ~131 轮才有第一次压缩，稳态每 100 轮约 4 次。
+
+- 统计面板按回合拆开缓存命中率：命中率掉 ≥15 个百分点的回合带 ⚠，能直接看出哪一回合把前缀打掉；命中率明细与本轮用量各有一个复制钮。端点不报 usage 时显示「—」，不再画成 0；CLI 同步补上 ttft 读数。
+- 发送前执行器与 GUI/CLI 三个 idle 槽都采纳排期的绝对水位（触发线 = 窗口上限 − 硬预留），小窗口里不会出现「85% 没到、硬线先到」的白等；`PURE_CACHE_WINDOW_DEFER=0` 可单独关掉推迟，回到旧行为。
+- 委派账本 `live_branches` 把在飞支的 call_id / 角色 / 状态 / 已跑时长 / token / 任务片段交给模型，模型点名停支或改向不必再靠用户转述。
+- `steer_branch` 支持运行中改向；回执只承诺「已排入队列」，结算时未被读到会明确写 `[steer not delivered]`。
+- 委派可传 `budget`（maxTurns / maxTokens / maxWallMs），宿主只向下钳制并逐项回告，模型能分配但不能越过硬上限。
+- `relay.depends_on` 支持本批 DAG 与跨批排队：依赖还在飞/已排队的支时，受理收执照旧 deferred 并交出 call_id；依赖结算后宿主调度起飞，失败或被停不自动重派；watchdog 与硬预算从真正起飞起算。排队支的结算消息会带上「排队等待 X 后起飞，执行 Y」，模型能量化等待。
+- 修复对话期间模型下拉框弹层跳到窗口中间；统一文生图开关文案；会话复制标签改用显示名与真实回合数。
+- Rust 代理不再把空 system 段发成空 text 块（Anthropic 会直接 400），断点选择收敛到纯函数并有单测。
+- Windows CI 的思考卡计时测试不再用固定 sleep 卡阈值；Release body 的 eval 读数改由 publish 从 eval-smoke 的 outputs 取，发布流水线不再因为拿不到输出而写错读数。
+
+验收：`bun run typecheck`、`bun run lint:conventions` 通过；`bun test src/coding-agent src/engine` 744 pass、`bun test src/harness` 307 pass。全量并发跑仍有 9 条 Harness 记忆/课程反射用例在 5000ms 超时（单跑 65 pass），不记作回归通过。
+
 ## v4.11.7
 
 **截图不再永久占着上下文，容量掐断的回合自己接着跑**
