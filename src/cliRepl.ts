@@ -1303,8 +1303,16 @@ async function runRepl(args: CliArgs) {
               if (messages !== source) return;
               // A-P2：与 GUI 同口径——缓存窗口排期说 defer 就不压，免得把
               // 一段还热的前缀打掉再重写。
-              if (ctx.suggestCompaction?.(source)?.action === 'defer') return;
-              const compaction = await ctx.compact(source, { soft: { trigger: 0.85, target: 0.7 } });
+              const schedule = ctx.suggestCompaction?.(source);
+              if (schedule?.action === 'defer') return;
+              // 绝对水位优先（2026-12-03）：排期器按 provider 单位判（硬线是
+              // max − hardMarginTokens），idle 槽自己折回 85/70 会在小窗口里
+              // 白等那一槽；max 未知（triggerTokens=0）才退回旧值。
+              const compaction = schedule && schedule.triggerTokens > 0 && schedule.targetTokens > 0
+                ? await ctx.compact(source, {
+                    softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens },
+                  })
+                : await ctx.compact(source, { soft: { trigger: 0.85, target: 0.7 } });
               if (messages !== source) return;
               if (compaction.compacted) {
                 compactedHistory = compaction.messages;

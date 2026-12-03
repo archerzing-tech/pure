@@ -9902,7 +9902,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     const schedule = ctx.suggestCompaction(compactionInput);
     if (schedule.action !== 'compact-now') return true;
     try {
-      const compaction = await ctx.compact(compactionInput, { soft: { trigger: schedule.trigger, target: schedule.target } });
+      // 绝对水位优先（2026-12-03）：排期按 provider 单位判（硬线是
+      // max − hardMarginTokens），折回比例会在小窗口把那个决定丢掉。
+      const compaction = schedule.triggerTokens > 0 && schedule.targetTokens > 0
+        ? await ctx.compact(compactionInput, {
+            softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens },
+          })
+        : await ctx.compact(compactionInput, { soft: { trigger: schedule.trigger, target: schedule.target } });
       if (this.messages !== transcriptMessages) return false;
       this.preCompactedMessages = compaction.messages;
       this.preCompactSourceMessages = transcriptMessages;
@@ -10262,8 +10268,18 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // A-P2：闲时槽也过缓存窗口排期。连续命中时压一次会把整段前缀打掉，
             // 推迟到缓存自然断掉再压更便宜；defer 时这一槽直接跳过（下一槽会
             // 重新问，冷却/命中序列由 ContextEngine 自己记）。
-            if (ctx.suggestCompaction?.(compactionInput)?.action === 'defer') return;
-            const compaction = await ctx.compact(compactionInput, { soft: { trigger: IDLE_PRECOMPACT_SOFT_TRIGGER, target: IDLE_PRECOMPACT_SOFT_TARGET } });
+            const schedule = ctx.suggestCompaction?.(compactionInput);
+            if (schedule?.action === 'defer') return;
+            // 绝对水位优先（2026-12-03）：同发送前执行器与 CLI idle 槽，
+            // 排期按 provider 单位判（硬线是 max − hardMarginTokens），
+            // 这里自己折回 85/70 会在小窗口里白等那一槽；max 未知
+            // （triggerTokens=0）才退回旧值。
+            const compaction = await ctx.compact(
+              compactionInput,
+              schedule && schedule.triggerTokens > 0 && schedule.targetTokens > 0
+                ? { softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens } }
+                : { soft: { trigger: IDLE_PRECOMPACT_SOFT_TRIGGER, target: IDLE_PRECOMPACT_SOFT_TARGET } },
+            );
             const trimmed = compaction.messages;
             if (gen === this.generation && this.messages === transcriptMessages) {
               if (compaction.overBudget && notifyOverBudget) {

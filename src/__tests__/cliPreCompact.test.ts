@@ -12,7 +12,14 @@ describe('cliRepl idle pre-compaction wiring（CLI 闲时预压缩）', () => {
   const src = readFileSync(join(import.meta.dir, '..', 'cliRepl.ts'), 'utf8');
 
   it('schedules a soft compaction matching the GUI idle values (85% -> 70%)', () => {
+    // 85/70 只剩「排期器不知道 max」时的退路口径（2026-12-03）。
     expect(src).toContain('soft: { trigger: 0.85, target: 0.7 }');
+  });
+
+  it('adopts the schedule’s absolute waterline instead of folding back to 85/70', () => {
+    // 硬线是 max − hardMarginTokens：idle 槽自己折回比例会在小窗口白等。
+    expect(src).toContain('softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens }');
+    expect(src).toContain("if (schedule?.action === 'defer') return;");
   });
 
   it('guards the cache write on an unchanged transcript reference', () => {
