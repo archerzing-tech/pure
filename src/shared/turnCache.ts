@@ -42,6 +42,45 @@ export function turnCacheSample(
   };
 }
 
+/** 复制用的纯文本摘要（面板按钮与报告同一口径）：一行合计 + 最近 N 轮。
+ *  为什么在 shared：面板、导出、远程宿主都要说同一句话，各写一份就会漂。 */
+export function formatCacheDigest(
+  timings: readonly { usage?: TokenUsage }[],
+  opts: { label?: string; maxRows?: number } = {},
+): string {
+  const samples = summarizeTurnCache(timings);
+  const hit = samples.reduce((n, s) => n + s.hitTokens, 0);
+  const miss = samples.reduce((n, s) => n + s.missTokens, 0);
+  const total = hit + miss;
+  const aggregate = samples.length === 0 || total === 0
+    ? '暂无可读的逐回合 usage（provider 未报）'
+    : `逐回合合计：命中 ${hit} / 未命中 ${miss}（${Math.round((hit / total) * 100)}%）`;
+  const rows = samples
+    .slice(-(opts.maxRows ?? 12))
+    .reverse()
+    .map((s) => {
+      const rate = s.hitRate === null ? '—' : `${Math.round(s.hitRate * 100)}%`;
+      return `${s.dropped ? '⚠ ' : '  '}#${s.turn} prompt ${s.promptTokens} · 命中 ${s.hitTokens} · ${rate}`;
+    });
+  return [opts.label ?? '', aggregate, ...rows].filter((line, i) => i > 0 || line !== '').join('\n');
+}
+
+/** 单轮用量一行（「复制本轮」按钮）：provider 没报就明说不知道，不写 0。 */
+export function formatTurnUsageLine(
+  usage: TokenUsage | undefined,
+  ttftMs?: number | null,
+): string {
+  if (!usage || (usage.promptTokens ?? 0) <= 0) {
+    return '本轮 provider 未报 usage（读数未知，不是 0）';
+  }
+  const prompt = usage.promptTokens ?? 0;
+  const hit = Math.min(prompt, usage.cacheHitTokens ?? 0);
+  const miss = usage.cacheMissTokens ?? Math.max(0, prompt - hit);
+  const rate = prompt > 0 ? `${Math.round((hit / prompt) * 100)}%` : '—';
+  return `本轮：prompt ${prompt} · 命中 ${hit} / 未命中 ${miss}（${rate}）· completion ${usage.completionTokens ?? 0}`
+    + (typeof ttftMs === 'number' ? ` · ttft ${ttftMs}ms` : '');
+}
+
 /** 一整个会话的逐回合序列（旧的在前的顺序，与 turnTimings 一致）。 */
 export function summarizeTurnCache(
   timings: readonly { usage?: TokenUsage }[],

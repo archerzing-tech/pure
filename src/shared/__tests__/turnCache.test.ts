@@ -4,7 +4,7 @@
 // 掉超过 15 个百分点才算骤降。
 
 import { describe, expect, it } from 'bun:test';
-import { summarizeTurnCache, turnCacheSample, TURN_CACHE_DROP_PP } from '../turnCache';
+import { formatCacheDigest, formatTurnUsageLine, summarizeTurnCache, turnCacheSample } from '../turnCache';
 import type { TokenUsage } from '../types';
 
 function usage(prompt: number, hit: number, miss?: number): TokenUsage {
@@ -53,6 +53,30 @@ describe('turnCache', () => {
     ]);
     expect(nearly[1].hitRate).toBeCloseTo(0.76, 5);
     expect(nearly[1].dropped).toBe(false);
+  });
+
+  it('复制摘要：合计一行 + 最近几轮，骤降行带 ⚠', () => {
+    const digest = formatCacheDigest([
+      { usage: usage(1000, 900) },
+      { usage: usage(1000, 500) },
+    ]);
+    expect(digest).toContain('逐回合合计：命中 1400 / 未命中 600（70%）');
+    expect(digest).toContain('⚠ #2 prompt 1000 · 命中 500 · 50%');
+  });
+
+  it('复制摘要：没有逐回合 usage 就明说 provider 未报，不造 0', () => {
+    expect(formatCacheDigest([])).toContain('暂无可读的逐回合 usage');
+    expect(formatTurnUsageLine(undefined)).toContain('未报 usage');
+    expect(formatTurnUsageLine(undefined)).not.toContain('prompt 0');
+  });
+
+  it('单轮一行：命中/未命中/ttft 都在', () => {
+    const line = formatTurnUsageLine(usage(1000, 250), 1234);
+    expect(line).toContain('prompt 1000');
+    expect(line).toContain('命中 250');
+    expect(line).toContain('未命中 750');
+    expect(line).toContain('25%');
+    expect(line).toContain('ttft 1234ms');
   });
 
   it('第一发永远不算骤降（没有上一发可比）', () => {

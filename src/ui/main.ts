@@ -22,7 +22,7 @@ import { projectCanonicalSession } from './sessionEvents';
 import { findInterruptedDelegations } from '../shared/detachedResume';
 import type { TranscriptReplayBlock } from './transcriptProjection';
 import { estimateCostUsd, formatCostUsd, formatTokens } from '../shared/usage';
-import { summarizeTurnCache } from '../shared/turnCache';
+import { formatCacheDigest, formatTurnUsageLine, summarizeTurnCache } from '../shared/turnCache';
 import { escapeHtml } from '../shared/html';
 import { buildExportSavedToast } from './statsExportToast';
 import { stripUserTurnContext } from '../shared/promptLayers';
@@ -2608,6 +2608,7 @@ setContextPanelCollapsed(true);
 
 // Stats panel export menu (导出 → JSON / Markdown).
 initStatsExportMenu();
+initStatsCopyButtons();
 
 // ── Per-session stats (右面板「统计」tab) ──
 // Renders the CURRENT conversation's aggregated token usage, cache hit rate,
@@ -3254,6 +3255,31 @@ async function exportSessionStats(format: 'json' | 'markdown' | 'csv'): Promise<
   } catch {
     showToast(`${t('toast.sendFailed')}: ${t('stats.export')}`);
   }
+}
+
+// 统计面板的两个复制按钮（2026-12-03）：真机读数要粘进验收记录，导出一份
+// 文件反而绕。两钮都只读当前 stats（点击时现取），不缓存旧快照。
+function initStatsCopyButtons(): void {
+  const copyCache = document.getElementById('stats-copy-cache-btn');
+  copyCache?.addEventListener('click', async () => {
+    const stats = chat.getSessionStats();
+    const provider = stats.provider ?? loadConfig()?.provider ?? 'provider';
+    const text = formatCacheDigest(stats.turnTimings ?? [], {
+      label: `${provider} · ${stats.turns ?? 0} turns`,
+    });
+    // 走共享的 copyTextToClipboard：它在 WebView 剪贴板不可用时还有兜底，
+    // 自己接 navigator.clipboard 会在同一台机器上时灵时不灵。
+    const copied = await copyTextToClipboard(text);
+    showToast(copied ? '已复制命中率明细（逐回合）' : '剪贴板不可用：命中率明细未复制');
+  });
+  const copyTurn = document.getElementById('stats-copy-turn-btn');
+  copyTurn?.addEventListener('click', async () => {
+    const stats = chat.getSessionStats();
+    const last = (stats.turnTimings ?? []).at(-1);
+    const text = formatTurnUsageLine(last?.usage, last?.ttftMs);
+    const copied = await copyTextToClipboard(text);
+    showToast(copied ? '已复制本轮用量' : '剪贴板不可用：本轮用量未复制');
+  });
 }
 
 function initStatsExportMenu(): void {

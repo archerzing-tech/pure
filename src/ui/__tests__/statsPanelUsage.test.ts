@@ -7,6 +7,7 @@ import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 const main = readFileSync(`${import.meta.dir}/../main.ts`, 'utf8');
+const html = readFileSync(`${import.meta.dir}/../../../index.html`, 'utf8');
 
 describe('统计面板的用量读数', () => {
   it('输入/输出与缓存命中按 usageKnown 门控：未知画「—」，不拿 0 顶账', () => {
@@ -22,10 +23,18 @@ describe('统计面板的用量读数', () => {
   });
 
   it('逐回合命中率进面板：骤降行带 ⚠，与导出共用同一份纯函数', () => {
-    expect(main).toContain("import { summarizeTurnCache } from '../shared/turnCache';");
+    expect(main).toContain("import { formatCacheDigest, formatTurnUsageLine, summarizeTurnCache } from '../shared/turnCache';");
     expect(main).toContain("setText('stat-cache-turns-summary'");
     expect(main).toContain("setText('stat-cache-turns'");
     expect(main).toContain("`${s.dropped ? '⚠ ' : '  '}#${s.turn}");
+  });
+
+  it('两个复制按钮在场且已接线（读数要能粘进验收记录）', () => {
+    expect(html).toContain('id="stats-copy-cache-btn"');
+    expect(html).toContain('id="stats-copy-turn-btn"');
+    expect(main).toContain('initStatsCopyButtons();');
+    expect(main).toContain('formatCacheDigest(stats.turnTimings ?? []');
+    expect(main).toContain('formatTurnUsageLine(last?.usage, last?.ttftMs)');
   });
 
   it('导出报告的 usage 字段在未知时也画「—」，不拿 0 顶账', () => {
