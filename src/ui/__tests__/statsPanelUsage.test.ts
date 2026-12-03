@@ -33,7 +33,7 @@ describe('统计面板的用量读数', () => {
     expect(html).toContain('id="stats-copy-cache-btn"');
     expect(html).toContain('id="stats-copy-turn-btn"');
     expect(main).toContain('initStatsCopyButtons();');
-    expect(main).toContain('formatCacheDigest(stats.turnTimings ?? []');
+    expect(main).toContain('formatCacheDigest(timings, {');
     expect(main).toContain('formatTurnUsageLine(last?.usage, last?.ttftMs)');
   });
 

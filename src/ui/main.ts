@@ -3263,9 +3263,14 @@ function initStatsCopyButtons(): void {
   const copyCache = document.getElementById('stats-copy-cache-btn');
   copyCache?.addEventListener('click', async () => {
     const stats = chat.getSessionStats();
-    const provider = stats.provider ?? loadConfig()?.provider ?? 'provider';
-    const text = formatCacheDigest(stats.turnTimings ?? [], {
-      label: `${provider} · ${stats.turns ?? 0} turns`,
+    const cfg = loadConfig();
+    // 标签用显示名（火山引擎）而不是内部 id（custom001），轮数用有账的回合
+    // 数：stats.turns 是「本会话最大引擎轮数」，拿它当「跑了几轮」会让人
+    // 以为只跑了一轮（真机两轮显示 1 turns）。
+    const provider = customProviderLabel(cfg?.customProviders, stats.provider ?? cfg?.provider, cfg?.providerOverrides);
+    const timings = stats.turnTimings ?? [];
+    const text = formatCacheDigest(timings, {
+      label: `${provider} · ${summarizeTurnCache(timings).length} 轮`,
     });
     // 走共享的 copyTextToClipboard：它在 WebView 剪贴板不可用时还有兜底，
     // 自己接 navigator.clipboard 会在同一台机器上时灵时不灵。
