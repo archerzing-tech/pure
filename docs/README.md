@@ -1,6 +1,6 @@
 # pure 文档索引
 
-> 对齐时点：2026-11-20（v4.9.7）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
+> 对齐时点：2026-12-03（v4.11.8；本次复核 12 月压缩缓存与编排条目，其余条目保持上次对齐状态）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
 
 ## 活跃蓝图（按需读，开发前对口径）
 
@@ -18,7 +18,7 @@
 | [pure-vs-industry-2026-11.md](pure-vs-industry-2026-11.md) | 现役对照评估（2026-11-05） | pure 4.2.2 与业界 agent 水位对照：七项差异化优势 + 八项差距（按严重度）+ 行动含义 |
 | [presentation-pack-blueprint-2026-11.md](presentation-pack-blueprint-2026-11.md) | 设计稿（未开工，2026-11-05 裁定可行分期） | 表现形式包化：一期文本形态包（扫描装载+create 技能，零沙箱）+ 二期沙箱渲染器（挂账等真需求） |
 | [parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md) | 三档全落（2026-11-18） | 委派窗口利用：runPool 写入并发化（档一）+ 委派后台执行=工具层 detach（档二，改落点后落地）+ Map-reduce fan-out 教学段（档三） |
-| [compaction-cache-and-orchestration-design-2026-12.md](compaction-cache-and-orchestration-design-2026-12.md) | 设计稿（A-P0/A-P1/A-P2/A-P3、B-P0/B-P1 已落；A-P4+ 与 B-P2+ 未开工） | 压缩调度改为**观测驱动**（连续命中 defer / 首次 miss 压 / 按发送轮次冷却，无 provider TTL 表）+ 编排自主度下放（分支账本/steer_branch/depends_on/预算钳制），含判据、分期与红线 |
+| [compaction-cache-and-orchestration-design-2026-12.md](compaction-cache-and-orchestration-design-2026-12.md) | 设计稿（A-P0～A-P4、B-P0/B-P1、B-P2 两步已落；B3.6 可选未落，B-P3 未开工） | 压缩调度改为**观测驱动**（连续命中 defer / 首次 miss 压 / 按发送轮次冷却，无 provider TTL 表）+ 编排自主度下放（分支账本/steer_branch/depends_on/跨批 queued/预算钳制），含判据、分期与红线 |
 | [engine-worker-migration-plan.md](engine-worker-migration-plan.md) | 施工计划（2026-11-28：P0/P1 全部 + P2-a/b + P2-d 租约纯核已落；P2-c–P4 未开工，停止条件 2 未判定） | 刀序 P0–P4：闸门、wasm 注入、双平台探针（两端已回填）、save_session 丢写取证、恢复接日志尾/检查点增量（含转录读侧）/水位收口、chat_stream journal、EngineHost 抽壳、Worker 协议纯核 |
 | [engine-worker-acceptance.md](engine-worker-acceptance.md) | 验收口径草案（2026-11-30） | Worker 可测判据：主线程长任务、postMessage 帧预算、崩溃恢复、双窗租约与两平台矩阵，附复跑命令 |
 | [engine-worker-migration.md](engine-worker-migration.md) | v2 复核修订（2026-11-27，P0 未开工） | 引擎 WebWorker 化：解 M1（JS 自算饱和），不解 M2/M3/M4，也不承担持久化——persist 必须外置（本仓 S1 增量日志 + Rust journal）；跨窗单写归 S3 daemon；双平台差异与分平台验收见 §3.8/§6 |
