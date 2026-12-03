@@ -87,12 +87,15 @@ export interface CacheWindowState {
 export type CompactionAction = 'none' | 'defer' | 'compact-now';
 export type CompactionReason =
   | 'hard-budget' | 'manual' | 'stale-write' | 'cooldown'
-  | 'cache-cold' | 'warm-window' | 'headroom-low' | 'below-soft';
+  | 'cache-cold' | 'warm-window' | 'headroom-low'
+  | 'defer-disabled' | 'below-soft';
 
 export interface CompactionSchedule {
   action: CompactionAction;
-  trigger: number;            // 交给 compact(...,{soft}) 的 trigger
+  trigger: number;            // 交给 compact(...,{soft}) 的 trigger（也是给人看的数值）
   target: number;
+  triggerTokens: number;      // 同一决定的绝对水位（provider 单位；max 未知时 0）
+  targetTokens: number;
   reason: CompactionReason;
   disclosure: string;         // 事实行，进 user turn 的 <task_context>
 }
@@ -111,8 +114,9 @@ export function noteCompaction(
 export function planCompaction(
   state: CacheWindowState,
   budget: { estimatedTokens: number; maxTokens: number; toolTokens: number },
-  opts: { force?: boolean; staleWrite?: boolean },
+  opts: { force?: boolean; staleWrite?: boolean; allowDefer?: boolean },
 ): CompactionSchedule;
+export function cacheWindowDeferEnabled(): boolean;   // PURE_CACHE_WINDOW_DEFER！=='0'
 ```
 
 没有 `resolveCacheWindowConfig(provider, model)`：配置只有默认常量 + 测试注入，TTL 不在模型里。
@@ -130,6 +134,10 @@ export function planCompaction(
 | 7 | 未超软线 | `none`，reason=below-soft | 不变 |
 
 **暖窗判据（2026-12-03 修订，D 表第 5 行）**：`hit > 0` 不算命中——稳定的 system 块每回合都在缓存里，正文整段 miss 时它照样为真，于是 defer 把压缩一路推到 95% 硬线前，而那次被迫压缩是最贵的一种。provider 不给分段 usage（cache read 只有总量），能核对的等价事实是方向：正文断点每发前移，正文真在缓存里时这一发的 cache read 必然比上一发长；只命中固定 system 前缀时它停在系统段不动。同代次（`prefixGen` 相同）才比较，压缩后不念上一代读数。
+
+**执行器采纳排期的绝对水位（2026-12-03，D 表第 6 行）**：排期器是按 provider 单位判的（硬线 = `maxTokens − hardMarginTokens`，不是固定分数），而发送前执行器以前只认硬编码的 85/70——两者在窗口 ≤ 约 2.7 万时会分叉：硬线先到，`needsCompaction` 仍返回 false，那一发照旧撞 provider 拒绝，等反应式压缩才动手（白付一次往返加一次摘要）。现在 `compactBeforeSend(messages, schedule)` 直接用排期的 `triggerTokens/targetTokens`（`compact(...,{softTokens})`），只有 max 未知（`triggerTokens === 0`）才退回 85/70；引擎的前置判定与压后复检也只认排期（`action === 'compact-now'`），没有排期器的 compactor 才走 `needsCompaction` 旧口径。
+
+**defer 回退开关（2026-12-03，D 表第 7 行）**：`PURE_CACHE_WINDOW_DEFER=0` 关掉推迟，软线以上照旧按 85% 压（引入 defer 之前的行为），reason=defer-disabled；硬预算 / stale-write / 未到软线三条不受影响。同码 A/B 与真机回退不再需要整体关掉缓存窗口。
 
 `disclosure` 只说事实，不说指令，例如：
 `cache window: 62% hit · 4-hit streak · 18% headroom left · compaction deferred at 85%`。
@@ -156,6 +164,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 | `ContextEngine.ts:773-790` | **已落**：抽出 `hasStaleWritePressure()`，`needsCompaction` 与 `suggestCompaction` 共用；排期器靠 `staleWrite` 选项区分 | 现有调用方行为不变：任一为真都照旧触发 |
 | `AgentLoopEngine.ts:780-786` | **已落**：每发先聚合 `requestUsage`，流结束后只喂一次 `observeRequestUsage`（Anthropic 把 cache read/write 拆在 `message_start` 与 `message_delta` 两帧，逐 chunk 计会把 1 次请求数成 2 次） | 旧 `observePromptUsage` 逐帧调用保留；两者互不重复计数 |
 | `AgentLoopEngine.ts:664-711` | **已落**：`compactBeforeSend` 前问 `suggestCompaction()`；`defer` 跳过压缩并把 disclosure 作为 internal user 注入件随这一发送达（同文只递一次，压过一代后重置）；`none`/无排期器仍走 `needsCompaction`（计数窗口与 stale-write 不丢） | 注入件走 user turn，不碰 system 前缀；`ContextCompactRetry` 事件不变 |
+| `AgentLoopEngine.ts` 发送前执行器 | **已落（2026-12-03）**：前置判定只认 `suggestCompaction().action === 'compact-now'`（无排期器时才退回 `needsCompaction`）；排期一并递给 `compactBeforeSend(messages, schedule)`；压后复检也问排期（刚压过一代进冷却，就是「已经够了」） | 不改 `compact({force,aggressive})` 的反应式路径；stub 不传排期器的用例保持旧口径 |
 | `AgentLoopEngine.ts:846-965` 反应式 | provider 教会真实窗口后同步更新 `hardMarginTokens`，仍 `force+aggressive` | 不动 400 解析逻辑 |
 | `chat.ts:10075-10131,10148-10221` / `cliRepl.ts:1267-1297` | **已落**：idle 预压缩前问同一排期器，`defer` 直接跳过这一槽；`none`/无排期器照旧调 `compact({soft})`（低于软线本来就是 no-op）；三重守卫与双重让渡原样保留 | 不碰 toast 冷却与 `preCompactedMessages` 通道 |
 | `chat.ts:9504-9543` + `autoContinue.ts:119-169` + `roundClosePlane.ts:202` | **已落（A-P3，2026-12-02）**：容量停的 1.2s 间隙先问 `suggestCompaction`，`compact-now` 时先压缩再续跑，defer 照旧；压缩期间新 send/Stop 接管则不再续 | 必须与 `autoContinuePending()` 让路契约协调，不能新增长任务堵主线程 |
@@ -176,6 +185,9 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - 同一次请求的两帧 usage 只记一次（`observeRequestUsage` 由调用方聚合，单测锁聚合函数）；
 - `observeRequestUsage` 不改入参、滑窗上限、缺字段按 miss 未知；
 - 平盘命中（hit 停在系统段而 prompt 在长）→ warmStreak 0、reason=cache-cold；cache read 回落 / 换代后第一发（孤证）→ 不计暖；
+- 硬线作为绝对水位一并交出（`triggerTokens = max − hardMarginTokens`，不是 85% 折算）；
+- `PURE_CACHE_WINDOW_DEFER=0` → 热窗 / 冷却期都 `compact-now`（reason=defer-disabled），硬线 / stale-write / 未到软线不受影响；缺省为开；
+- 执行器采纳绝对水位：80% 的 2.5 万窗口下 85/70 是 no-op，排期的 `triggerTokens` 却能真的 shed；
 - `noteCompaction` 清 warmStreak、`sendsSinceCompaction=0`、+1 代；
 - 源码锁：`cacheWindow.ts` 不出现 `ttl`（调度不得回退到时间轴）。
 
@@ -367,4 +379,7 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 | `5c8e5cc` | L2 摘要 / L3 回填与基础 system 拼进同一个带 `cache_control` 的块，每次压缩都改写断点前全部 system+tools，前缀缓存作废（审计中的 A-P1「压哪里」缺口） | 两处产物标 `internal`；TS 适配器与 Rust 代理按稳定/非稳定拆多块，断点只落最后一个稳定 system 块；摘要作为后继块按轮重发，消息顺序与转录合并逻辑不动 |
 | `aa2523d` | `warmStreak` 聚合 `hit > 0`：稳定 system 块每回合都在缓存里，正文整段 miss 时它照样算「命中」，defer 于是把压缩推到 95% 硬线前，最后那次被迫压缩最贵；缺 provider 侧分段 usage，也不能凭空拆 system/正文 | 改成「同代次内 cache read 比上一发长」：正文断点每发前移，真在缓存里时读数必然增长，只命中固定 system 前缀时停在系统段；压缩换代后不拿旧读数当基线。平盘命中仍是 cache-cold（85% 即压） |
 
-本轮仍未动（按原优先级留作下一步）：发送前 `compactBeforeSend` 仍硬编码 85/70，`suggestCompaction` 的 `trigger/target` 只被 A-P3 容量间隙消费（小窗口里硬线 4000 先于 85% 命中时，排期器的 compact-now 不会被执行器采纳）；defer 无独立 kill switch / 真机基线；`depends_on` + queued 终局闸 + 并发口径（B-P2）0%。全量 `bun test` 在本轮仍未跑（只跑了改动面：`shared/cacheWindow`、`harness/ContextEngine`、`engine/AgentLoopEngine`、`ui/chat`，均通过）；上一轮记录里那次 13 个 5000ms 超时失败仍待单独复现。
+| `6a5ff6b` | Rust 镜像把空 system 段原样发成 `{type:"text",text:""}`（TS 侧 `filter(b => b.text)` 会丢掉）：Anthropic 对空 text 直接 400，而断点若落在空块上整个 system 前缀都白写 | 分段与断点选择抽成纯函数 `anthropic_system_blocks`：空块跳过、断点只落最后一个稳定块、全空不发 system；补 Rust 单测 |
+| `955fe2e` | 发送前执行器只认硬编码 85/70，而排期器按绝对硬线（max − hardMarginTokens）判：窗口 ≤ 约 2.7 万时硬线先到、`needsCompaction` 仍 false，那一发照旧撞 provider 拒绝；defer 也没有独立开关，真机回退只能整体关掉缓存窗口 | `CompactionSchedule` 交出 `triggerTokens/targetTokens`，`compactBeforeSend(messages, schedule)` 用 `compact(...,{softTokens})` 照做；引擎前置判定与压后复检只认排期；`PURE_CACHE_WINDOW_DEFER=0` 关掉 defer（reason=defer-disabled），硬线 / stale-write / 未到软线不动 |
+
+本轮仍未动（按原优先级留作下一步）：`depends_on` + queued 终局闸 + 并发口径（B-P2）0%；defer 的真机基线（命中率比值、每 100 轮压缩次数、p95 TTFT）仍需付费端点取样——free 池不作验收面。全量 `bun test`（2026-12-03）：6009 pass / 4 skip / **9 fail** ——9 条全是 Harness 记忆 / 课程反射用例在并发负载下的 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。改动面四个文件（`shared/cacheWindow`、`harness/ContextEngine`、`engine/AgentLoopEngine`、`ui/chat`）与 Rust 镜像单测全过。
