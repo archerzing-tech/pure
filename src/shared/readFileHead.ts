@@ -47,6 +47,14 @@ function sliceAtCodePointBoundary(text: string, limit: number): string {
 // 多长。Rust 侧镜像在 src-tauri/src/lib.rs 的 finish_explicit_range，改这里
 // 必须同步改那边（常数 + 标记 + 脚注逐字一致）。
 
+/** 显式范围脚注的前缀：支级原始读口靠它识别「这块被字符预算截断了」，
+ *  不能把脚注当成文件内容的一部分；改文案必须与 `readFileRangeFooter` 同步。 */
+export const READ_FILE_RANGE_FOOTER_PREFIX = '[read_file：范围共 ';
+
+/** 行内超长被截断的标记：原始读口遇到它只能诚实拒绝——这一行已经不是
+ *  文件里的字节，拼回去的「基线」会让三路合并误判。 */
+export const READ_FILE_LINE_CLIPPED_MARKER = '…[本行共 ';
+
 /** 单行截断阈值（Claude Code 同款 2000 字符）。 */
 export const READ_FILE_LINE_MAX_CHARS = 2_000;
 
@@ -73,7 +81,7 @@ function clipLine(line: string): { text: string; clipped: boolean } {
   if (total <= READ_FILE_LINE_MAX_CHARS) return { text: line, clipped: false };
   const shown = sliceAtCodePointBoundary(line, READ_FILE_LINE_MAX_CHARS);
   return {
-    text: `${shown}…[本行共 ${total} 字符，已截断；读剩余部分用 execute_command 分段提取]`,
+    text: `${shown}${READ_FILE_LINE_CLIPPED_MARKER}${total} 字符，已截断；读剩余部分用 execute_command 分段提取]`,
     clipped: true,
   };
 }
@@ -99,7 +107,7 @@ export function readFileRangeSlice(lines: string[]): ReadFileRangeSlice {
 /** 超预算截断的续读脚注：范围总行数 + 已显示行数 + 续读起点。
  * rangeStartLine 是该范围第一行的 1 基行号（模型视角）。 */
 export function readFileRangeFooter(rangeStartLine: number, shownLines: number, totalLines: number): string {
-  return `[read_file：范围共 ${totalLines} 行，以上显示前 ${shownLines} 行（超字符预算，已按行截断）。继续读用 startLine=${rangeStartLine + shownLines}（可配 endLine）；定位内容用 code_searcher。]`;
+  return `${READ_FILE_RANGE_FOOTER_PREFIX}${totalLines} 行，以上显示前 ${shownLines} 行（超字符预算，已按行截断）。继续读用 startLine=${rangeStartLine + shownLines}（可配 endLine）；定位内容用 code_searcher。]`;
 }
 
 /** 头部切片：取前 READ_FILE_HEAD_LINES 行、且不超过 READ_FILE_HEAD_MAX_CHARS

@@ -249,6 +249,59 @@ describe('NodeToolAdapter edit_file', () => {
   });
 });
 
+describe('NodeToolAdapter readBranchFile（B-P3a-2b 原始读口）', () => {
+  let workspace: string;
+  let adapter: NodeToolAdapter;
+
+  beforeAll(() => {
+    workspace = mkdtempSync(join(tmpdir(), 'pure-branch-read-'));
+    adapter = new NodeToolAdapter({ workspace });
+  });
+  afterAll(() => safeRm(workspace));
+
+  it('按字节返回原文（CRLF 不被重写）', async () => {
+    writeFileSync(join(workspace, 'a.ts'), 'const a = 1;\r\nconst b = 2;\r\n');
+    const result = await adapter.readBranchFile('a.ts', 1024 * 1024);
+    expect(result).toEqual({ ok: true, content: 'const a = 1;\r\nconst b = 2;\r\n' });
+  });
+
+  it('文件不存在回来 missing', async () => {
+    const result = await adapter.readBranchFile('missing.ts', 1024);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('missing');
+  });
+
+  it('超 maxBytes 回来 too-large，不读内容', async () => {
+    writeFileSync(join(workspace, 'big.ts'), 'x'.repeat(100));
+    const result = await adapter.readBranchFile('big.ts', 10);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('too-large');
+      expect(result.error).toContain('branch overlay limit');
+    }
+  });
+
+  it('二进制文件回来 unreadable（不把二进制当文本基线）', async () => {
+    writeFileSync(join(workspace, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+    const result = await adapter.readBranchFile('bin.dat', 1024);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('unreadable');
+      expect(result.error).toContain('binary');
+    }
+  });
+
+  it('目录回来 unreadable', async () => {
+    mkdirSync(join(workspace, 'src'));
+    const result = await adapter.readBranchFile('src', 1024);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('unreadable');
+      expect(result.error).toContain('directory');
+    }
+  });
+});
+
 describe('NodeToolAdapter write_file 局部改动硬闸', () => {
   let workspace: string;
   let adapter: NodeToolAdapter;

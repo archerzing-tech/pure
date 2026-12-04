@@ -16,6 +16,7 @@ import { runWebSearch } from '../tools/impl/webSearch';
 import type { PageFetchFn, PageFetchInit, PageFetchResult } from '../tools/impl/webSearch';
 import type { ArgvRunOptions, ArgvRunResult, ChromeLaunch } from '../tools/runtime';
 import { READ_FILE_HEAD_LINES } from '../shared/readFileHead';
+import { readBranchFileInChunks, type BranchRawRead } from '../shared/branchOverlayPort';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, isDynamicCapabilityTool, type DynamicCapabilityHooks } from '../shared/dynamicCapabilityTools';
 import { mcpRegistrySearchUrl, parseMcpRegistryPayload, communityMcpCandidates, type McpCandidate } from '../shared/mcpRegistry';
 import { fetchSkillBody, searchHubSkills, splitSkillMarkdown, sanitizeSkillName, normalizeHubRepo } from './skillHub';
@@ -1148,6 +1149,39 @@ export class TauriToolAdapter implements ToolAdapter {
       getLatestWriteBatch: () => this.latestWriteBatch,
       undoLastWriteBatch: () => this.undoLastWriteBatch(),
     };
+  }
+
+  /**
+   * 支级 overlay 的原始读口（B-P3a-2b）：GUI 没有 node:fs，只能走 read_file
+   * IPC；它默认切头、单行还会截断，所以用显式范围分块读再拼接。先问
+   * path_info 拿存在/大小，超限文件不必整份过桥。
+   */
+  async readBranchFile(pathArg: string, maxBytes: number): Promise<BranchRawRead> {
+    if (imageMimeForPath(pathArg)) {
+      return { ok: false, reason: 'unreadable', error: `'${pathArg}' is an image; the branch overlay holds text only` };
+    }
+    let info: { exists?: boolean; isDirectory?: boolean; size?: number } | undefined;
+    try {
+      info = await this.call('path_info', { workspace: this.workspace, path: pathArg }) as typeof info;
+    } catch (err) {
+      return { ok: false, reason: 'unreadable', error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!info?.exists) return { ok: false, reason: 'missing', error: `File not found: ${pathArg}` };
+    if (info.isDirectory) return { ok: false, reason: 'unreadable', error: `'${pathArg}' is a directory` };
+    if (typeof info.size === 'number' && info.size > maxBytes) {
+      return { ok: false, reason: 'too-large', error: `'${pathArg}' is ${info.size} bytes, over the ${maxBytes}-byte branch overlay limit` };
+    }
+
+    return readBranchFileInChunks(async (startLine, endLine) => {
+      const text = await this.call('read_file', {
+        workspace: this.workspace,
+        path: pathArg,
+        startLine,
+        endLine,
+        lineNumbers: false,
+      });
+      return typeof text === 'string' ? text : String(text ?? '');
+    }, maxBytes);
   }
 
   /**

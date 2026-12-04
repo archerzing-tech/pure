@@ -37,6 +37,9 @@ import { currentTimeContext, formatResearchTimeBaseline } from '../shared/timeCo
 import type { SubagentDefinition, SubagentResult } from './types';
 import { Tags } from './ToolRegistry';
 import { createDefaultVerifier, type Verifier } from './Verifier';
+import { BranchWriteLedger, type BranchOverlaySummary } from './branchWriteLedger';
+import { BranchToolOverlay } from './branchToolOverlay';
+import type { BranchRawFilePort } from '../shared/branchOverlayPort';
 import { appendTrace } from '../evolution/trace';
 
 /** Terminal outcome of a subagent, used by the UI to color the badge and by
@@ -381,6 +384,13 @@ export interface SubagentOrchestratorConfig {
    *  （overlay 运行、测试、第三方宿主）没有回合循环，拿到受理收执而无处送达
    *  等于静默丢结果。 */
   detachDelegations?: boolean;
+  /** B-P3a-2b 显式开关：默认关 = 写透（与今天逐字节一致）；宿主显式打开
+   *  且提供原始读口时，子代理的编辑才落支账、不落会话树。 */
+  branchOverlay?: boolean;
+  /** 原始读口（CLI NodeToolAdapter / GUI TauriToolAdapter）。缺席时开关无效。 */
+  branchRawFile?: BranchRawFilePort;
+  /** 路径 → 账本键（工作区相对、正斜杠）；缺席按模型给的路径原样记。 */
+  branchKeyOf?: (pathArg: string) => string;
   /** Skill 索引注入（2026-11-12，对齐 Anthropic Agent Skills 渐进披露）——
    *  宿主提供与主对话 assemble 同源的 skills 列表（app skills + hub skills），
    *  spawn 时实时解析一次：同回合刚装的 skill（loadAppSkills 的 30s TTL 窗口
@@ -413,6 +423,15 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
    *  先亮「待批准」卡时预分配 agentId，execute() 复用同一枚——卡的 run id
    *  从批准前到结算保持同一个。 */
   private readonly queuedAgentIds = new Map<string, string>();
+  /** 支级写账（B-P3a-2b）：callId → 账本。设计稿要求保留到会话结束
+   *  （合并出口 B-P3a-3 还要在这里取账）；本轮没有合并工具，账本随编排器
+   *  生命周期。 */
+  private readonly branchLedgers = new Map<string, BranchWriteLedger>();
+
+  /** 这一支的写账摘要（B-P3a-2b；未来 merge_branch 在这里取账）。 */
+  branchSummary(callId: string): BranchOverlaySummary | undefined {
+    return this.branchLedgers.get(callId)?.summary();
+  }
 
   /** 后台委派（2026-11-18 档二）：detach 的支在跑，受理收执已经交给父模型。
    *  callId → 角色/sessionId；结算即出账。这是「引擎要等谁」的账，与
@@ -1192,9 +1211,20 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // parts are hoisted. The subagent also verifies (default rule-based
     // verifier) and re-computes its tool list each THINK instead of a
     // spawn-time snapshot.
+    // 支级 overlay（B-P3a-2b）：开关 + 原始读口都在才生效；任一缺席 = 写透，
+    // 既有委派用例零回归。开关打开后，子代理的读/写编辑落支账（命令仍看树；
+    // 那个唯一分叉点必须在工具说明/envFacts 里明写）。
+    const ledger = this.config.branchOverlay && this.config.branchRawFile && this.config.parentTools
+      ? new BranchWriteLedger(toolCall.id, this.config.branchKeyOf)
+      : undefined;
+    if (ledger) this.branchLedgers.set(toolCall.id, ledger);
+    const branchTools = ledger && this.config.branchRawFile && this.config.parentTools
+      ? new BranchToolOverlay(this.config.parentTools, this.config.branchRawFile, ledger)
+      : this.config.parentTools;
+
     const baseCtx = {
       llm: this.config.llm,
-      tools: this.config.parentTools,
+      tools: branchTools,
       toolsDefs: this.config.parentToolsDefsProvider?.() ?? this.config.parentToolsDefs ?? [],
       toolsDefsProvider: this.config.parentToolsDefsProvider,
       signal: combinedSignal,
@@ -1272,7 +1302,13 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       // 各的，用户感知就是精神分裂。内核垫在角色 prompt 之前：同一性格、不同
       // 分工（角色层 personaOverlays 只补能力，不改人格；见蓝图 §1 命名裁定）。
       // 与主对话（PromptAssembler）读的是同一个解析点，换内核时两处同源。
-      const systemPrompt = `${activeCharacterCore()}${skillBlock ? `\n\n${skillBlock}` : ''}\n\n${applyPersonaOverlay(def.createSystemPrompt(args), overlay)}${subagentReportNote(def.name)}${memoryBlock}${activeWorkOrderNote()}`;
+      // 支级 overlay（B-P3a-2b）：off 时这段为空，与今天逐字节一致。
+      // 读/写编辑只落支账、命令仍看会话树——这是唯一分叉点，必须当着模型的
+      // 面说清，否则它会以为跑过的测试/构建看见了自己刚写的代码。
+      const branchOverlayNote = ledger
+        ? '\n\n[branch overlay] Your file edits (write_file/edit_file/replace_files) are recorded in this branch\'s account, NOT merged into the session tree. read_file shows your own edits, but execute_command, tests and builds still see the session tree\'s versions — do not assume a command saw your edit until the parent asks for it to be merged.'
+        : '';
+      const systemPrompt = `${activeCharacterCore()}${skillBlock ? `\n\n${skillBlock}` : ''}\n\n${applyPersonaOverlay(def.createSystemPrompt(args), overlay)}${subagentReportNote(def.name)}${branchOverlayNote}${memoryBlock}${activeWorkOrderNote()}`;
       const userPrompt = typeof args.prompt === 'string'
         ? args.prompt
         : JSON.stringify(args);
@@ -1465,6 +1501,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               tokensUsed,
               usage,
               memoryInjected,
+              // B-P3a-2b 结算附摘要：支写还在账里、没有落会话树，模型看到的
+              // 是「这支改了什么」，不是「已经合了」。
+              ...(ledger ? { changeSet: ledger.summary() } : {}),
               // B-P1：钳制回告随正常完成的结果一起回给模型（未钳制则无此字段）。
               ...(budgetNote ? { budget: budgetNote } : {}),
             },

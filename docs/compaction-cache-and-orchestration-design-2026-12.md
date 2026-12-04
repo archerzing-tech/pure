@@ -1,8 +1,9 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3 未开工（不推荐立即做）**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3a-1 已落（纯函数 + 20 例）与 B-P3a-2a 已落（账本 + 上限 + 摘要，16 例，2026-12-04），B-P3a-2b/3/4 与 B-P3b/c 未开工**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
+> 锚口径（2026-12-04 复核）：文内 `file:line` 已逐条对过当时代码，**符号名是权威锚**（行号随提交漂移）；同日修正七处描述漂移——`noteCompaction` 实为两参、`cacheWindow.test.ts` 现 25 例、`chat.test.ts` 锁的是 idle 可取消性而不是 85/70 字面量、`BranchLifecycle` 没有 `queued` 态、`buildRequestDetailFragments` 仍保留、反应式学到的是整份预算而不是 `hardMarginTokens`。
 
 ## 〇、总纲
 
@@ -23,16 +24,16 @@
 
 ## A1. 现状与病灶（带锚）
 
-- 三套触发互不知情：引擎发送前主动 `AgentLoopEngine.ts:664-711`（`needsCompaction` 85%）、provider 拒绝后反应式 `:846-965`（`force+aggressive`）、宿主 idle 预压缩 `chat.ts:10075-10131 / 10148-10221`、`cliRepl.ts:1267-1297`；另在 `Harness.ts:821-832`（continueTurn）与 `:618-630`（resume）同步 `trim()`。
-- 阈值是常量：`ContextEngine.ts:148-149` `PROACTIVE_COMPACT_TRIGGER=0.85` / `TARGET=0.7`；`:169` `AGGRESSIVE_BUDGET_RATIO=0.7`。`compact(...,{soft})` 已支持注入 trigger/target（`:752-756`），但调用方全部硬编码。
-- 缓存只在**观测/计费/断点**三处存在：`TokenUsage.cacheHitTokens/cacheMissTokens`（`types.ts:192-200`）、`normalizeTokenUsage()`（`usage.ts:61-82`）、`CacheObservation`（`promptObservability.ts:90-96`）、`endpointCacheQuality.ts`（12 笔滑窗 + 30min 全 miss 断档重置，文件头明写「只聚合事实让模型/用户看得见，宿主不自动降权」）、Anthropic 协议三处 `cache_control`（`DeepSeekAnthropicAdapter.ts:270-334` 与 Rust `lib.rs:15267-15304` 两份镜像）。
-- **断链点**：`AgentLoopEngine.ts:785` 把完整 `chunk.usage` 只取 `promptTokens` 喂 `observePromptUsage()`，同一帧的 `cacheHitTokens/cacheMissTokens` 被丢弃；`ReactiveContextCompactor.observePromptUsage?()`（`types.ts:369`）签名也只有 promptTokens。
-- 任何压缩都改写历史：L1 工具结果占位 `:336-429`、L1b 写正文 `:484-522`、L2 摘要插入 `:1122-1157`、L3 回填 `:1159-1194`；`ContextEngine.ts:839-844` 注释已承认「invalidate provider cache breakpoints after that point」。L2/L3 插的 system 块在 `[baseSystem, summary, rehydration, ...retained]`（`:1189-1194`）里原先被适配器拼进同一个带 `cache_control` 的 system 块，断点被顶到摘要之后——每次压缩都改写断点前的全部 system+tools。A-P4 拆块后，断点留在基础 system 末尾，摘要/回填作为后继块不带断点。
-- 空闲槽现成但未联动：容量停 → `autoContinue.ts:18,47-51` 的 1.2s 间隙（`chat.ts:9504-9543`），`roundClosePlane.ts:202` 的 `autoContinuePending()` 让路契约；idle 调度有 generation/sessionId/数组引用三重守卫（`chat.ts:10148-10221`），必须保留。
+- 三套触发互不知情：引擎发送前主动 `AgentLoopEngine.ts:734-800`（`suggestCompaction` → `compactBeforeSend`，无排期器时才退回 `ContextEngine.needsCompaction` 85%）、provider 拒绝后反应式 `AgentLoopEngine.ts:1034-1263`（`force+aggressive`）、宿主 idle 预压缩 `chat.ts:10166-10340`、`cliRepl.ts:1320-1352`；另在 `Harness.ts:629`（resume）与 `:832`（continueTurn）同步 `trim()`。
+- 阈值是常量：`ContextEngine.ts:167-168` `PROACTIVE_COMPACT_TRIGGER=0.85` / `TARGET=0.7`；`:188` `AGGRESSIVE_BUDGET_RATIO=0.7`。`compact(...,{soft})` 已支持注入 trigger/target，`compactBeforeSend` 也接绝对水位（`ContextEngine.ts:772-790`），但 max 未知时调用方仍硬编码 85/70。
+- 缓存只在**观测/计费/断点**三处存在：`TokenUsage.cacheHitTokens/cacheMissTokens`（`types.ts:209-211`）、`normalizeTokenUsage()`（`usage.ts:61-83`）、`CacheObservation`（`promptObservability.ts:90-96`）、`endpointCacheQuality.ts`（12 笔滑窗 + 30min 全 miss 断档重置，文件头明写「只聚合事实让模型/用户看得见，宿主不自动降权」）、Anthropic 协议三处 `cache_control`（`DeepSeekAnthropicAdapter.ts:259-356` 与 Rust `lib.rs:15270-15324` 两份镜像）。
+- **断链点**：`AgentLoopEngine.ts:900` 把完整 `chunk.usage` 只取 `promptTokens` 喂 `observePromptUsage()`，同一帧的 `cacheHitTokens/cacheMissTokens` 被丢弃；`ReactiveContextCompactor.observePromptUsage?()`（`types.ts:394`）签名也只有 promptTokens。
+- 任何压缩都改写历史：L1 工具结果占位 `ContextEngine.ts:355-490`、L1b 写正文 `:491`、L2 摘要插入 `:1252-1259`、L3 回填 `:1273-1299`；`ContextEngine.ts:934` 注释已承认「invalidates provider cache breakpoints after that point」。L2/L3 插的 system 块在 `[baseSystem, summary, rehydration, ...retained]`（`:918-928`）里原先被适配器拼进同一个带 `cache_control` 的 system 块，断点被顶到摘要之后——每次压缩都改写断点前的全部 system+tools。A-P4 拆块后，断点留在基础 system 末尾，摘要/回填作为后继块不带断点。
+- 空闲槽现成但未联动：容量停 → `autoContinue.ts:18` 的 `AUTO_CONTINUE_DELAY_MS=1200`（调度参数在 `:119`），`chat.ts:9557-9600`，`roundClosePlane.ts:202` 的 `autoContinuePending()` 让路契约；idle 调度有 generation/sessionId/数组引用三重守卫（`chat.ts:10237-10300`），必须保留。
 
 **2026-12-01 复核的两处补正**（上一版设计稿未覆盖）：
 
-1. **`needsCompaction` 有两个触发，不只预算。** `ContextEngine.ts:773-790` 除 85% 预算外还有「过期写入正文」（microcompaction）触发——中等任务（32k 窗口，实测 4×12k ≈ 1.6 万 token）永远到不了 85%，靠的就是它。任何压缩排期器都必须把这条触发当作**不可推迟**的独立理由：它省的是「同一段正文每轮重发」的固定成本，与缓存命中率无关。
+1. **`needsCompaction` 有两个触发，不只预算。** `ContextEngine.ts:808-825` 除 85% 预算外还有「过期写入正文」（microcompaction）触发——中等任务（32k 窗口，实测 4×12k ≈ 1.6 万 token）永远到不了 85%，靠的就是它。任何压缩排期器都必须把这条触发当作**不可推迟**的独立理由：它省的是「同一段正文每轮重发」的固定成本，与缓存命中率无关。
 2. **provider 的缓存 TTL 不可知，不能作为调度轴。** 仓库里只有 anthropic 协议显式打 `cache_control`（5min ephemeral 是 Anthropic 的语义）；openai 协议（DeepSeek/GLM 等主力端点）靠 provider 自动前缀缓存，TTL 不公开，且量级是小时而不是分钟。上一版设计的 `ttlMs=0 → 退回今天` 意味着：对多数端点 A-P1 零收益，对少数端点要维护一张会过期的 provider 表。**本版删除 TTL 轴**。
 
 **诊断**：不是「压缩打在缓存最热的时候」——压缩是低频事件（85% 才触发、shed 到 70%），真正的缺口是**没有任何实测数据决定它该不该推迟**。先用观测把「每会话压缩几次 / 压完命中率掉多少」钉出来，再决定是否值得引入 defer。
@@ -108,9 +109,8 @@ export function emptyCacheWindowState(): CacheWindowState;
 export function observeRequestUsage(
   state: CacheWindowState, usage: TokenUsage, now: number, cfg: CacheWindowConfig,
 ): CacheWindowState;                       // 纯：返回新状态，不改入参；每请求调用一次
-export function noteCompaction(
-  state: CacheWindowState, at: number, cfg: CacheWindowConfig,
-): CacheWindowState;                       // prefixGen+1、warmStreak=0、sendsSinceCompaction=0
+export function noteCompaction(state: CacheWindowState, at: number): CacheWindowState;
+                                           // prefixGen+1、warmStreak=0、sendsSinceCompaction=0
 export function planCompaction(
   state: CacheWindowState,
   budget: { estimatedTokens: number; maxTokens: number; toolTokens: number },
@@ -159,18 +159,18 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 
 | 缝 | 改动 | 约束 |
 |---|---|---|
-| `types.ts:350-376` `ReactiveContextCompactor` | **已落**：可选 `observeRequestUsage?(usage, messages, meta?)`、`suggestCompaction?(messages, opts?)`；`observePromptUsage?` 原样保留 | shared/types 只 `import type` shared/cacheWindow |
-| `ContextEngine.ts:795-804` | **已落**：旁挂 `CacheWindowState`；`observeRequestUsage()` 只记命中序列（估价比仍由 `observePromptUsage` 独立学习，同一份 usage 两路各一次）；`suggestCompaction()` 调纯策略；`remember()` 在真改写时 `noteCompaction` | 不改 L1/L2/L3 内部；`compact()` 继续接受 `{soft}` |
-| `ContextEngine.ts:773-790` | **已落**：抽出 `hasStaleWritePressure()`，`needsCompaction` 与 `suggestCompaction` 共用；排期器靠 `staleWrite` 选项区分 | 现有调用方行为不变：任一为真都照旧触发 |
-| `AgentLoopEngine.ts:780-786` | **已落**：每发先聚合 `requestUsage`，流结束后只喂一次 `observeRequestUsage`（Anthropic 把 cache read/write 拆在 `message_start` 与 `message_delta` 两帧，逐 chunk 计会把 1 次请求数成 2 次） | 旧 `observePromptUsage` 逐帧调用保留；两者互不重复计数 |
-| `AgentLoopEngine.ts:664-711` | **已落**：`compactBeforeSend` 前问 `suggestCompaction()`；`defer` 跳过压缩并把 disclosure 作为 internal user 注入件随这一发送达（同文只递一次，压过一代后重置）；`none`/无排期器仍走 `needsCompaction`（计数窗口与 stale-write 不丢） | 注入件走 user turn，不碰 system 前缀；`ContextCompactRetry` 事件不变 |
+| `types.ts:362-420` `ReactiveContextCompactor` | **已落**：可选 `observeRequestUsage?(usage, messages, meta?)`、`suggestCompaction?(messages, opts?)`；`observePromptUsage?` 原样保留 | shared/types 只 `import type` shared/cacheWindow |
+| `ContextEngine.ts`（`suggestCompaction` / `observeRequestUsage` / `remember`） | **已落**：旁挂 `CacheWindowState`；`observeRequestUsage()` 只记命中序列（估价比仍由 `observePromptUsage` 独立学习，同一份 usage 两路各一次）；`suggestCompaction()` 调纯策略；`remember()` 在真改写时 `noteCompaction` | 不改 L1/L2/L3 内部；`compact()` 继续接受 `{soft}` |
+| `ContextEngine.ts:808-825`（`needsCompaction` + `hasStaleWritePressure`） | **已落**：抽出 `hasStaleWritePressure()`，`needsCompaction` 与 `suggestCompaction` 共用；排期器靠 `staleWrite` 选项区分 | 现有调用方行为不变：任一为真都照旧触发 |
+| `AgentLoopEngine.ts:842-920` | **已落**：每发先聚合 `requestUsage`，流结束后只喂一次 `observeRequestUsage`（Anthropic 把 cache read/write 拆在 `message_start` 与 `message_delta` 两帧，逐 chunk 计会把 1 次请求数成 2 次） | 旧 `observePromptUsage` 逐帧调用保留；两者互不重复计数 |
+| `AgentLoopEngine.ts:734-800` | **已落**：`compactBeforeSend` 前问 `suggestCompaction()`；`defer` 跳过压缩并把 disclosure 作为 internal user 注入件随这一发送达（同文只递一次，压过一代后重置）；`none`/无排期器仍走 `needsCompaction`（计数窗口与 stale-write 不丢） | 注入件走 user turn，不碰 system 前缀；`ContextCompactRetry` 事件不变 |
 | `AgentLoopEngine.ts` 发送前执行器 | **已落（2026-12-03）**：前置判定只认 `suggestCompaction().action === 'compact-now'`（无排期器时才退回 `needsCompaction`）；排期一并递给 `compactBeforeSend(messages, schedule)`；压后复检也问排期（刚压过一代进冷却，就是「已经够了」） | 不改 `compact({force,aggressive})` 的反应式路径；stub 不传排期器的用例保持旧口径 |
-| `AgentLoopEngine.ts:846-965` 反应式 | provider 教会真实窗口后同步更新 `hardMarginTokens`，仍 `force+aggressive` | 不动 400 解析逻辑 |
-| `chat.ts:10075-10131,10148-10221` / `cliRepl.ts:1267-1297` | **已落**：idle 预压缩前问同一排期器，`defer` 直接跳过这一槽；`none`/无排期器照旧调 `compact({soft})`（低于软线本来就是 no-op）；三重守卫与双重让渡原样保留 | 不碰 toast 冷却与 `preCompactedMessages` 通道 |
-| `chat.ts:9504-9543` + `autoContinue.ts:119-169` + `roundClosePlane.ts:202` | **已落（A-P3，2026-12-02）**：容量停的 1.2s 间隙先问 `suggestCompaction`，`compact-now` 时先压缩再续跑，defer 照旧；压缩期间新 send/Stop 接管则不再续 | 必须与 `autoContinuePending()` 让路契约协调，不能新增长任务堵主线程 |
+| `AgentLoopEngine.ts:1034-1263` 反应式 | provider 教会真实窗口后 `configureBudget()` 换成一整个新预算（`ContextEngine.ts:1325`；`hardMarginTokens` 仍是常量 4000，不随端点改），仍 `force+aggressive` | 不动 400 解析逻辑 |
+| `chat.ts:10166-10340` / `cliRepl.ts:1320-1352` | **已落**：idle 预压缩前问同一排期器，`defer` 直接跳过这一槽；`none`/无排期器照旧调 `compact({soft})`（低于软线本来就是 no-op）；三重守卫与双重让渡原样保留 | 不碰 toast 冷却与 `preCompactedMessages` 通道 |
+| `chat.ts:9557-9600` + `autoContinue.ts:18`（`AUTO_CONTINUE_DELAY_MS`） + `roundClosePlane.ts:202` | **已落（A-P3，2026-12-02）**：容量停的 1.2s 间隙先问 `suggestCompaction`，`compact-now` 时先压缩再续跑，defer 照旧；压缩期间新 send/Stop 接管则不再续 | 必须与 `autoContinuePending()` 让路契约协调，不能新增长任务堵主线程 |
 | `store.ts` `SessionStats` + `main.ts renderSessionStats` + `index.html` | **已落（2026-12-01）**：`compactions` 计数随会话落 `stats.json`，面板与缓存命中率同屏 | 计数点 = 引擎 `ContextCompactRetry done` + idle 预压实改动了窗口；不重复计 |
 | `providers.ts` / `modelCapabilities.ts` | **不改**；不新增 TTL 字段 | 避免把 provider 细节混进 token 预算语义 |
-| `envFacts`（GUI `chat.ts` / CLI `cliRepl.ts` 双面） | **已落（2026-12-02）**：`cacheWindow.ts` 加读即清披露信箱（`recordCacheWindowDisclosure` / `takeCacheWindowDisclosure`），`ContextEngine.suggestCompaction` 在 defer 时记、决定压缩时清；两面 envFacts 末位参数接 `take…` | 双面同步；只记 defer（compact-now 后旧命中率是过期事实）；L0 常驻段不动 |
+| `envFacts`（GUI `chat.ts:7695` / CLI `cliRepl.ts:412` 双面） | **已落（2026-12-02）**：`cacheWindow.ts` 加读即清披露信箱（`recordCacheWindowDisclosure` / `takeCacheWindowDisclosure`），`ContextEngine.suggestCompaction` 在 defer 时记、决定压缩时清；两面 envFacts 末位参数接 `take…` | 双面同步；只记 defer（compact-now 后旧命中率是过期事实）；L0 常驻段不动 |
 
 ## A5. 验收口径
 
@@ -194,7 +194,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 集成测试（已落）：
 - `AgentLoopEngine.test.ts`：两帧 usage 聚合成一次 `observeRequestUsage`（cache 字段完整）；schedule=defer 时零 `compactBeforeSend` 且 disclosure 只注入一次。
 - `ContextEngine.test.ts`：现有 60+ 例（静态 85/70、usage 校准）零回归；新增暖窗 defer / 无数据仍 85% / 无预算惰性 / 真压缩才起冷却 / stale-write 不被 defer 五例。
-- `cliPreCompact.test.ts` / `chat.test.ts` 的源码文本断言：保留 `soft: { trigger: 0.85, target: 0.7 }` 字面量与 `messages !== source` 守卫。
+- `cliPreCompact.test.ts` 的源码文本断言：保留 `soft: { trigger: 0.85, target: 0.7 }` 字面量（idle 槽在 max 未知时的退路）、排期 `softTokens` 接线与 `messages !== source` 守卫；`chat.test.ts` 锁的不是这两个字面量，而是 GUI idle 的可取消性（`requestIdleCallback` + generation / messages 引用守卫）与 `preCompactAfterLoad` 不占发送关键路径。
 
 真机验收（付费端点，free 池不作验收面，沿用 blueprint P1 口径）：
 - 指标：`cacheHitTokens/promptTokens` 逐轮比值、每 100 轮压缩次数、压缩前后 5 轮命中率、p95 TTFT。
@@ -213,14 +213,24 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 
 读数说明：第 1→2 轮 prompt 从 43k 掉到 26.8k（窗口被削了一段，命中率跟着掉），随后逐轮回升到 94%。
 
+**2026-12-04 增长读数（进行中，被 403 卡住）**：同一 session 连续 17 轮 1000 行读 `src-tauri/src/lib.rs`，`PURE_USAGE_REPORT=1`。三点必须记下，否则读数会被误读：
+
+1. 打印的 `prompt` 是**整回合和**，不是单请求大小：一个「读文件 + 回答」的回合里有 2 次 LLM 调用，两次都带全量上下文，所以回合和被放大一倍。最后一轮 1,246,599 对应单请求 ≈600k，不是「跨过了 1.2M」。`estimate.ts` 同时给出 590,332，两者吻合——**估算器在这个端点上没有失准**。
+2. 单请求 prompt 到 ~600k 后**再增长就被卡住**：后续回合的 403 不是模型问题，是 provider `overdue balance`（`Request id: 02179634980709794e693bf0a1818dad1d5625d8f0d0e37ca5687`）。此前看到的「估算器在 446k 但真机 1.25M」是回合和误读，不是校准坏了。
+3. 因此「跨软线真压缩」当前**未达**：软线 737,718 按单请求算还差 ~150k，跨过后才能取压缩前后 5 轮。软线未触发的这段时间里，逐轮命中率照旧可用（`hit/prompt` 比值与回合和无关）：17 轮 94.1% → 98.0%，TTFT（n=17）中位 ≈5.2s、p95 ≈7.7s（单会话小样本，只作单点参考）。
+
+待办：补足余额后从 ~590k 继续读，跨过 737,718 后记压缩前后各 5 轮；若不愿等软线，CLI REPL 的 `/compact`（`src/cliRepl.ts:1141`）可人为触发一次真压缩，取压缩后的 5 轮即可，但那条不是「软线触发」的证据。
+
+**2026-12-04 补余额后复测**：两次试打仍 403 `overdue balance`（request id 见上一条复核），余额没有到这把 key 的账户上；同时上一轮 `a5probe` 只活在进程内/SQLite 临时账里（`~/.pure/sessions` 没有它的 checkpoints，`growth_*` 那份转录只有 ~80k token，不是 590k 的那场），**所以「从 ~590k 接着读」不可复现**。余额真正到账后，做法是从 ~20k 重新按每轮 3×1000 行读（~35k token/轮）长到 ~590k，再取跨线前 5 轮；不能声称「续上了上一场」。
+
 **2026-12-03 每 100 轮压缩次数（20 轮脚本会话 + 按实测增长率换算）**：
 
 - 这个端点的预算：可用输入 867,904（窗口 1,000,000 − 输出预留 131,072），软线 85% = **737,718**，压后目标 70% = **607,533**。
-- 实测：同一 session 连续 20 轮（每轮一次 grep 工具调用，`PURE_EVOLUTION_DISABLED=1` 关掉 sleep 循环），第 7 轮起每轮**稳定 +5,520 token**（13 轮增量恰好 71,760），命中率稳定在 **92.6%–96.3%**；第 3–5 轮 81.8%–86.6%（前缀刚被削）。
-- 冷启到软线：(737,718 − 124,636) / 5,520 ≈ **111 轮**，即第 ~131 轮才有第一次压缩——**头 100 轮压缩 0 次**。
-- 稳态（已压到 70%）：(737,718 − 607,533) / 5,520 ≈ **24 轮一次**，即 **每 100 轮约 4 次**。
-- 重活会话更快（真机读文件那组 ~15k/轮）：到软线约第 50–70 轮，稳态每 100 轮约 11 次。
-- 口径：不是把 100 轮跑满（那要烧掉几十 M prompt token）；是把 20 轮实测的每轮增长代入真实窗口算的。20 轮合计 ~1.51M prompt token（92–96% 命中）、单轮 4–8s。压缩前后的 5 轮命中率仍取不到——20 轮内没跨过软线，真压缩没发生。
+- 实测：同一 session 连续 20 轮（每轮一次 grep 工具调用，`PURE_EVOLUTION_DISABLED=1` 关掉 sleep 循环），第 7 轮起每轮回合和**稳定 +5,520 token**（13 轮增量恰好 71,760），折成单请求约 +2,760/轮；命中率稳定在 **92.6%–96.3%**；第 3–5 轮 81.8%–86.6%（前缀刚被削）。
+- 冷启到软线（单请求口径）：(737,718 − ~62,000) / 2,760 ≈ **245 轮**，即第 ~250 轮才有第一次压缩——**头 100 轮压缩 0 次**。
+- 稳态（已压到 70%）：(737,718 − 607,533) / 2,760 ≈ **47 轮一次**，即 **每 100 轮约 2 次**。
+- 重活会话更快（真机读文件那组 ~15k/轮回合和 → ~7.5k/轮单请求）：到软线约 90 轮，稳态每 100 轮约 6 次。
+- 口径：不是把 100 轮跑满（那要烧掉几十 M prompt token）；是把 20 轮实测的每轮增长代入真实窗口算的。20 轮合计 ~1.51M prompt token（92–96% 命中）、单轮 4–8s。回合和是 2 次调用的和（读 + 答），单请求要折半——2026-12-04 复核：`prompt 1,065,191` 对应估算 `524,922`，正是 ~2.03 倍；上一版按回合和算出的「111 轮 / 每 100 轮 4 次」偏高约 2 倍。压缩前后的 5 轮命中率仍取不到——20 轮内没跨过软线，真压缩没发生。
 
 **2026-12-03 GUI 与 CLI 双视图同源对照**：
 
@@ -238,7 +248,7 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 ## A6. 分期
 
 - **A-P0（已落，2026-12-01）**：只补观测——`compactions` 计数落 `SessionStats`、面板与命中率同屏。先取基线：每会话压缩次数、压缩前后命中率。**没有这组读数之前不写调度器**。
-- **A-P1（已落 2026-12-02）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，16 例）。
+- **A-P1（已落 2026-12-02）**：`src/shared/cacheWindow.ts` + 单测（`__tests__/cacheWindow.test.ts`，25 例；2026-12-04 复核，初稿写 16 例是当时数）。
 - **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**已落（补，2026-12-02）**：披露行进宿主 envFacts——`suggestCompaction` 在 defer 时把披露写入读即清信箱，GUI/CLI 两面 envFacts 末位取走，跨回合的 idle 压缩也递话。**跨回合去重（补，2026-12-02）**：引擎注入前先查历史里是否已有同文，有就不再追加；defer 处理完清掉信箱，避免同一句在转录与 envFacts 各念一遍、越积越多。
 - **A-P3（已落 2026-12-02）**：autoContinue 容量间隙——`fireAutoContinue` 在发「继续」之前问一次 `suggestCompaction`，只压 `compact-now`；压缩期间被新 send/Stop 接管则不续。
 - **A-P4（已落 2026-12-02）**：L2 摘要 / L3 回填标 `internal`，适配器按稳定/非稳定拆成多个 system 块，`cache_control` 只落最后一个稳定块——压缩后工具定义与基础 system 的前缀缓存不再作废。没有搬动消息顺序（那会改产物形状与宿主转录合并逻辑），代价是摘要/回填每轮作为未缓存增量重发，量级只有一段文本。
@@ -252,15 +262,15 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 **模型已有决策权**（不要重复下放）：角色/任务书、`relay.as/from` 声明链、`detach:false` 同步、`stop_branch` 点名停/暂停、`steer_branch` 改向（B-P1 已落）、每支预算分配（B-P1 已落）、是否 fan-out（教学在场判据已是宿主事实 `hasDelegated()`，不再看请求措辞）。判例锚：`docs/decision-boundary-2026-11.md:79`（stop_branch：「何时停归模型，怎么停归工具」）、`parallel-window-utilization-2026-11.md:36-69`（detach 工具层落点）。
 
 **宿主仍握着的 ★ 落点**（勘探报告 §7）：
-- `SubagentOrchestrator.execute/shouldDetach/startDetached`（`:554-628`）：kill switch + relay + 并发 6 决定后台与否；
-- `getTools/getSubagentTools`（`:397-411`、`ToolRegistry.ts:255-259`）：委派可表达面由宿主注入 `relay/detach`；
-- `runDelegation` 的 depth gate（`:682-693`）、`deriveSubagentBudget`（`:168-197`）、watchdog/分段（`:809-851,1009-1033`）；
-- `abortBranch/pauseBranch/executeStopBranchTool`（`:1363-1448`）与 `BranchLifecycle.apply`（`branchLifecycle.ts:106-115`）：何时停已下放，怎么停/怎么记账仍在宿主；
-- `gateDelegations/planTakeoffGate`（`delegationControl.ts:95-111`、`steerTargeting.ts:111-126`）：出生前取消靠宿主区分词匹配（此时无 callId 可点名）；
-- `AgentLoopEngine` 终局闸（`:1768-1840`）与 `FailurePolicy.decide`（`FailurePolicy.ts:81-297`）；
-- ~~`wantsDelegationScale`（`promptLayers.ts:645-651`）+ `PromptAssembler.buildRequestDetailFragments`（`:359-376`）：正则替模型判断「这个请求要不要看拆活教学」~~（B-P0 已删；改为常驻成本事实 + `hasDelegationActivity` 闸门）；
-- `worktreeBinding.resolveSessionWorkspace`（`:50-110`）：隔离粒度是会话不是支；
-- `PermissionManager.askUser`（`:47-101`）+ `ToolRegistry.executeRouted`（`:506-564`）：子代理每次工具调用仍走同一权限闸。
+- `SubagentOrchestrator.shouldDetach/startDetached`（`:864-878`）与 `runDelegation`（`:961`）：kill switch + relay + 并发 6 决定后台与否；
+- `getTools`（`SubagentOrchestrator.ts:532`）与 `getSubagentTools`（`ToolRegistry.ts:255-259`）：委派可表达面由宿主注入 `relay/detach`；
+- `runDelegation` 的 depth gate（`:988-991`）、`deriveSubagentBudget`（`:270`）、watchdog（`:1129-1171`）与分段救援（`:1177`）；
+- `abortBranch/pauseBranch`（`:1695-1720`）与 `executeStopBranchTool`（`:1762`）；`BranchLifecycle.apply`（`branchLifecycle.ts:106`）：何时停已下放，怎么停/怎么记账仍在宿主；
+- `gateDelegations`（`delegationControl.ts:106`）与 `planTakeoffGate`（`steerTargeting.ts:111`）：出生前取消靠宿主区分词匹配（此时无 callId 可点名）；
+- `AgentLoopEngine` 终局闸（`:1918-1966`）与 `FailurePolicy.decide`（`FailurePolicy.ts:75`）；
+- ~~`wantsDelegationScale` 正则族（原 `promptLayers.ts:645-651`）：宿主替模型判断「这个请求要不要看拆活教学」~~（B-P0 已整族删除；`PromptAssembler.buildRequestDetailFragments`（`:355`）函数与接线保留，闸门换成宿主事实 `hasDelegationActivity`，见 B3.5）；
+- `worktreeBinding.resolveSessionWorkspace`（`:50`）：隔离粒度是会话不是支；
+- `PermissionManager.askUser`（`PermissionManager.ts:47`）+ `ToolRegistry.executeRouted`（`:457`）：子代理每次工具调用仍走同一权限闸。
 
 ## B2. 下放判据
 
@@ -326,7 +336,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 ```
 
 执行链：
-1. `branchView(call_id)` 核实在飞；不命中 → 诚实错误 + 当前在飞名单（与 stop_branch 的自纠口径一致，`:1419-1448`）。
+1. `branchView(call_id)` 核实在飞；不命中 → 诚实错误 + 当前在飞名单（与 stop_branch 的自纠口径一致，`SubagentOrchestrator.ts:1762`）。
 2. 冲突优先级：**用户插话 > 模型 steer**。用户插话的 `steerBus` 条目先消费；若该支已有 pending 用户 steer，模型工具返回「已被用户指令占用」，不改向。
 3. 投递走既有 `steerBus` 定向通道（`steerTargeting.ts:54-91`），注入子引擎为 internal user 消息；子支下一 THINK 看到，不新增 tool_call/result 配对。
 4. 记账：`SteerInjected` 观测（子引擎消费时发）+ `branch_steered` trace（投递时发）；`sessionLedger` 未接（见上方落地形状）。
@@ -341,9 +351,9 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 **第一步已落（纯函数层，`relayPipeline.ts`）**：`parseRelayDecl` 收字符串/数组并剔空白重复；`planRelayLevels` 把它们当起飞顺序边（与 `relay.from` 的数据边共存，同一上游被两处点名时两处各减一次）；成环、自依赖、名字不存在均返回诚实错误并跳过该调用及其下游（不静默排队）；schema 描述与错误文案直接写给模型。
 
 **第二步已落（跨批 queued，2026-12-03）**：
-- 跨批依赖进入 `queued`（`branchLifecycle.ts` 已有该态），**受理收执照旧 `deferred:true`**，文本只说「已排入队列」；依赖支结算后由宿主调度起飞；
+- 跨批依赖进入编排器端口的排队集合（`SubagentOrchestrator.ts:430` `queuedTakeoffs`，经 `:664` `isPending` 给批次协调器放行；**`BranchLifecycle` 不加状态**，仍是 delegating/running/pausing/paused/completed/aborted/failed 七态——初稿写「已有 queued 态」是错的），**受理收执照旧 `deferred:true`**，文本只说「已排入队列」；依赖支结算后由宿主调度起飞；
 - 依赖支 `stopped/failed` 时**不自动重派**，把事实作为 internal user 消息送达父模型，由模型决定改派/放弃；
-- watchdog / `hardMaxTime` 从真正起飞时刻起算，排队不吃执行时间；终局闸（`:1768-1840`）把 `queued` 支也纳入等待集合，避免草稿把未起飞的活说成完成；
+- watchdog / `hardMaxTime` 从真正起飞时刻起算，排队不吃执行时间；终局闸（`AgentLoopEngine.ts:1918-1966`，`pendingCount()` 已计 `queuedTakeoffs`）把 `queued` 支也纳入等待集合，避免草稿把未起飞的活说成完成；
 - 与 `detach` 共存：`detach:false` 且有未满足依赖时退回同步等待（不拒绝、不丢活），沿用现有退回同步先例（detach 测试 `:168-192`）；
 - 排队/起止时刻（`c2763d5`）：结算体带 `queuedMs` / `startedAt` / `settledAt`，`queuedMs >= 1` 时模型可见消息追加「排队等待 X 后起飞，执行 Y」；直接起飞的支文案逐字节不变。
 
@@ -360,14 +370,14 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 
 ### B3.5 拆分教学常驻化（P0，已落 2026-12-02）
 
-`wantsDelegationScale` 的正则判断是典型「宿主替模型判场景」——两侧都翻过车：漏判（来源集合不在词表）时模型连打 6 次搜索；误判时单文件修复被推给 worker（用户原话「绕弯子」）。B-P0 已整族删除：`wantsDelegationScale`、`DELEGATION_SCALE_RE`、`SINGLE_UNIT_RE`、`PROJECT_SCALE_RE` 与 `PARALLEL_FIRST_DIRECTIVE`。
+`wantsDelegationScale` 的正则判断是典型「宿主替模型判场景」——两侧都翻过车：漏判（来源集合不在词表）时模型连打 6 次搜索；误判时单文件修复被推给 worker（用户原话「绕弯子」）。B-P0 已整族删除：`wantsDelegationScale`、`DELEGATION_SCALE_RE`、`SINGLE_UNIT_RE`、`PROJECT_SCALE_RE` 与 `PARALLEL_FIRST_DIRECTIVE`。（`PromptAssembler.buildRequestDetailFragments` 函数本身保留，`:355`；初稿写「已删」不实——删的只是正则族，闸门换成了 `hasDelegationActivity`。）
 
 落地分工：
 - `PARALLEL_SCOPE_NOTE` 常驻（只要委派工具在场）：只讲成本事实——独立工作并行、有依赖按序、单文件/单链路留在主线。
 - `MULTI_AGENT_MECHANICS_PROMPT` 改由宿主事实 `hasDelegationActivity` 控制：`SubagentOrchestrator` 只在真委派路径置 `delegatedOnce`（stop/未知工具不算，停支/续跑不清零），GUI/CLI 每回合传 `hasDelegated()`。
 - 首次委派的形状与触发由委派工具 description 承载（教学跟着工具走）；**未采纳初稿的「按需由 discover 检索」**——那会把「要不要看」再次变成一次模型决策成本，而会话事实本来就已经是宿主知道的。
 
-测试同步：`promptLayers.test.ts` 改为锁「源码里不再出现这三个符号」+ 常驻体积红线；`PromptAssembler.test.ts` 锁「同一句请求，派过支前后机制段在场差异」。
+测试同步：`promptLayers.test.ts` 改为锁「源码里不再出现那一族符号」+ 常驻体积红线；`PromptAssembler.test.ts` 锁「同一句请求，派过支前后机制段在场差异」。
 
 ### B3.6 失败现状注入（P2，已落 2026-12-03）
 
@@ -387,7 +397,7 @@ EngineContext 的消费点（补全的那一半）：`AgentLoopEngine` 的 HANDO
 | B-P0（已落 2026-12-02） | B3.1 账本 + B3.5 教学常驻 | `live_branches` 事实与 `branchView()` 一致；无支时零注入；常驻体积红线过；插话/委派相关 prompt 测试零回归 |
 | B-P1（已落 2026-12-02） | B3.2 `steer_branch` + B3.4 `budget` | 定向投递只到被点名支；用户插话优先级；不命中自纠；无 tool 配对破坏；钳制回告。落地测试：`__tests__/branchControl.test.ts`（16 例，含递送确认），未改写既有 steer/预算用例 |
 | B-P2（第一步已落 2026-12-03；第二步已落 2026-12-03；B3.6 已落 2026-12-03） | B3.3 `depends_on` + B3.6 失败现状 | **已落**：`relay.depends_on` 收本批阶段名 / 本批 callId，成环·自依赖·名字不存在均报诚实错误并跳过下游（DAG 起飞顺序 + 成环拒绝）。**第二步已落**：跨批 queued——依赖指向还在飞 / 已排队的支时受理收执照旧 deferred、文本只说「已排入队列」，结算通道就是既有 deferred 结果通道；依赖失败/被停不自动重派，把事实报回；`detach:false` 退回同步等待（不拒绝、不丢活）；watchdog 与硬预算从起飞那一刻起算；终局闸 `pendingCount()` 纳入 queued。队列满不顶掉在飞支，继续排队等下一次结算。（改动：`SubagentOrchestrator.ts` + `SubagentOrchestrator.detach.test.ts` 新增 3 例；`shouldDetach` 只把带 `as`/`from` 的 relay 链成员强制同步，只有 `depends_on` 的跨批声明不被误当成链成员。）**结算通道补全**：跨回合到达的结算改在回合起点（`before_think` 改写后、第一次请求前）先取，不等下一次工具批；被暂停/停掉的依赖不算「成功」，排队的支不起飞（暂停体在结算里仍是 success:true，但拿不出产出）。**排队/起止时刻**（`c2763d5`）：`DetachedBranchSettlement` 带 `queuedMs`/`startedAt`/`settledAt`，排队支的送达文案追加相对等待与执行时长。 |
-| B-P3（未开工，不推荐立即做） | relay 运行中追加阶段 / 支级 worktree | 需先建立支级隔离与合并契约（`worktreeBinding` + `FileWriteOwnership` 现状不够），另立文档 |
+| B-P3（B-P3a-1/2a 与 2b 读口已落；其余未开工） | relay 运行中追加阶段 / 支级 worktree | 已另立文档：[branch-isolation-merge-design-2026-12.md](branch-isolation-merge-design-2026-12.md)——B-P3a 支级写账 + 三路合并先做，B-P3b 显式 worktree 条件做，B-P3c relay 追加不做 |
 
 B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（全量 5993 pass / 2 skip / 0 fail，406 文件）、`bun run lint:conventions` 均通过。
 
@@ -434,4 +444,6 @@ B-P0/B-P1 验收已执行（2026-12-02）：`bun run typecheck`、`bun test`（�
 | `c2763d5` | 结算消息只有执行时长，排队支在队列里等了多久没有任何一方记录——模型复盘跨批依赖时无法量化等待 | `DetachedBranchSettlement` 补 `queuedMs`/`startedAt`/`settledAt`；编排器在入队、起飞、结算三处落账；引擎只在 `queuedMs >= 1` 时追加「排队等待 X 后起飞，执行 Y」，直接起飞的支文案逐字节不变；不暴露绝对时间戳；两条路径各补测试 |
 | `982393a` | 失败阶梯的计数只活在引擎的 `failures` 数组，回合结束就散；下一回合的模型看不到还剩多少额度，同一个死路常被原样再走 | 新增 `shared/failureStatus.ts`（阈值常量与 `decide()` 同源、会话分槽、读即清、干净轮作废）；引擎在每次 `FailurePolicyDecision` 后记录，GUI/CLI 的 envFacts 注入计数/阈值/最近失败/死路摘要；stop 仍由宿主执行 |
 
-本轮已落：B-P2 两步（本批 DAG、跨批 queued 起飞、queued 从起飞起算、终局闸纳入 queued、依赖失败不自动重派、排队/起止时刻披露）与 B3.6 失败现状注入（计数/阈值/死路摘要进 envFacts，干净轮作废）。A5 真机已取到逐轮命中率与「每 100 轮压缩次数」（`675a48a`：20 轮实测增长外推，不是跨软线直测）；仍缺「压缩前后 5 轮命中率」（20 轮内没跨过软线，真压缩没发生）与 p95 TTFT（只有三个单点读数）。B3.6 失败现状注入已落（`982393a`）；B-P3 未开工（不推荐立即做）。上一轮「端点不报 usage」的结论是错的：根因是本仓两个缺陷（`b4b2d32`：漏发 `stream_options.include_usage`、`consumeTurn` 漏 return usage），修正后端点一直有数（`prompt_tokens_details.cached_tokens`，且不额外回独立 usage chunk）。free 池不作验收面。全量 `bun test`（2026-12-03，409 文件并发）：仍有 9 条 Harness 记忆 / 课程反射用例在并发负载下 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。
+本轮已落：B-P2 两步（本批 DAG、跨批 queued 起飞、queued 从起飞起算、终局闸纳入 queued、依赖失败不自动重派、排队/起止时刻披露）与 B3.6 失败现状注入（计数/阈值/死路摘要进 envFacts，干净轮作废）。A5 真机已取到逐轮命中率与「每 100 轮压缩次数」（`675a48a`：20 轮实测增长外推，不是跨软线直测）；仍缺「压缩前后 5 轮命中率」（20 轮内没跨过软线，真压缩没发生）与 p95 TTFT（只有三个单点读数）。B3.6 失败现状注入已落（`982393a`）；B-P3a-1 已落（2026-12-04：`src/shared/branchChangeSet.ts` + 20 例，纯函数无接线）；B-P3a-2a 已落（`src/coding-agent/branchWriteLedger.ts` + 16 例：基线/上限/摘要，无接线）；B-P3a-2b 的原始读口已落（`src/shared/branchOverlayPort.ts` + 11 例：200 行分块/截断对半拆读/拼接，CLI node:fs 与 GUI read_file IPC 两面同口径），overlay 包装/结算/合并出口仍未开工。上一轮「端点不报 usage」的结论是错的：根因是本仓两个缺陷（`b4b2d32`：漏发 `stream_options.include_usage`、`consumeTurn` 漏 return usage），修正后端点一直有数（`prompt_tokens_details.cached_tokens`，且不额外回独立 usage chunk）。free 池不作验收面。全量 `bun test`（2026-12-03，409 文件并发）：仍有 9 条 Harness 记忆 / 课程反射用例在并发负载下 5000ms 超时（`Harness.test.ts` 单跑 65 pass），与上一轮 13 条同类；不把它记成回归通过。
+
+**2026-12-04 复核**：文档描述漂移 7 处已修（签名两参、`cacheWindow.test.ts` 16→25 例、`chat.test.ts` 锁的是 GUI idle 可取消性、`BranchLifecycle` 无 `queued` 态、`buildRequestDetailFragments` 仍在、反应式学的是整份预算非 `hardMarginTokens`、全部行号锚）；B-P3 拆成独立设计稿 `branch-isolation-merge-design-2026-12.md`。全量 `bun test` 重跑：411 文件 6081 例（含新增 20 例 `branchChangeSet`），**3 条**并发超时（`Harness system-prompt cache freeze` 5035ms、`Harness lesson reflector (E1.1) … term_alias draft` 8006ms、`Harness memory injection attribution` 5695ms，均 5000ms 上限），6074 pass / 3 fail；`Harness.test.ts` 单跑仍 65 pass、`branchChangeSet` 单跑 20 pass、`branchWriteLedger` 单跑 16 pass——是并发负载下的计时抖动，不是功能回归。A5 增长读数见上节：单请求 ~590k 到不了软线；2026-12-04 补余额后两次试打**仍 403 `overdue balance`**（request id `0217963527353548695c7f8d713921893bdf6b1ac549be5e5b7c4`、`021796352757275c53d9a47ba265d3b497384fba5f3e8fe43ca43`），且上一轮 `a5probe` 的账没有落到 `~/.pure/sessions`，**不可续**——余额真正到账后要从 ~20k 重新长到 590k 再跨线，不是从 590k 接着读。

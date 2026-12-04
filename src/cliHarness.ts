@@ -28,6 +28,7 @@ import { InterjectOrchestrator } from './coding-agent/interjectOrchestrator';
 import { DynamicInsertionCoordinator } from './coding-agent/DynamicInsertionCoordinator';
 import { steerFrameText } from './shared/insertionMessaging';
 import { steerDeliversTo } from './shared/steerTargeting';
+import { branchPathKey, type BranchRawFilePort } from './shared/branchOverlayPort';
 import { compileExternalSubagents, isExternalSubagentManifest } from './harness/externalSubagents';
 import { compilePersonaOverlays } from './harness/personaOverlays';
 import { loadOverlayText, overlayGuardPaths, parseOverlayGuardMeta } from './harness/overlayGuard';
@@ -789,6 +790,16 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
       // 后台委派（2026-11-18 档二）：CLI 与 GUI 同口径默认开；PURE_DETACHED_
       // DELEGATION=0 是终端侧的回滚面（GUI 走 config.detachDelegations）。
       detachDelegations: process.env.PURE_DETACHED_DELEGATION !== '0',
+      // 支级 overlay（B-P3a-2b，实验）：打开后子 agent 的编辑落支账、不落
+      // 会话树，命令仍看树。缺省关 = 写透（既有委派用例零回归）；显式回退
+      // 面就是 PURE_BRANCH_OVERLAY=0。没有原始读口就不开（没基线做不了账）。
+      ...(process.env.PURE_BRANCH_OVERLAY === '1'
+        ? {
+            branchOverlay: true,
+            branchRawFile: tools.getDelegate() as unknown as BranchRawFilePort,
+            branchKeyOf: (pathArg: string) => branchPathKey(projectPath, pathArg),
+          }
+        : {}),
       // B3.2：模型 steer_branch 与用户插话共用同一条队列；用户条目（有原话）
       // 优先，模型不得覆盖。CLI 没有插话输入路时这两条只会是空转。
       enqueueSteer: (target, message, source) => steerBus.enqueue({ message, target, displayText: '', source }),

@@ -14,6 +14,7 @@ import * as tls from 'node:tls';
 import { spawn } from 'node:child_process';
 
 import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition } from '../../shared/types';
+import type { BranchRawRead } from '../../shared/branchOverlayPort';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA } from '../../shared/toolDefs';
 import { runGitTool, type GitToolName } from '../../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../../tools/impl/browser';
@@ -52,7 +53,8 @@ import { expandTilde, resolveWorkspacePath, type PathPolicyFs } from '../../tool
 import { extractScrapeText, formatFeedText, formatJsonBody, isFeedBody, scrapeViaJina, truncateText } from './webScrape';
 import { cliFetch, hostMatchesNoProxy, isPrivateHost, parseProxy } from '../../shared/cliFetch';
 import { extractMetaRefreshUrl, extractPdfText, extractPdfViaPdftotext, fetchWithRetry, refererFor, resolveRedirectTarget, scrapeViaFirecrawl, scrapeViaWayback } from './fetchFallback';
-import { extractFileText, decodeTextBytes, MAX_SEARCH_FILE_BYTES } from './fileText';
+import { extractFileText, decodeTextBytes, looksBinary, MAX_SEARCH_FILE_BYTES } from './fileText';
+import { editStringNotFoundError, findEditMatch, type EditMatch } from '../../shared/editMatch';
 import { BROWSER_UA } from '../../shared/platformUa';
 import { expandEnvTokens } from '../../channels/rasterize/chromeCandidates';
 import { isThirdPartyPath, THIRD_PARTY_DIR_NAMES } from '../../shared/thirdPartyScope';
@@ -364,6 +366,38 @@ export class NodeToolAdapter implements ToolAdapter {
       getLatestWriteBatch: () => this.latestWriteBatch,
       undoLastWriteBatch: () => this.undoLastWriteBatch(),
     };
+  }
+
+  /**
+   * 支级 overlay 的原始读口（B-P3a-2b 前置）：账本要的是文件字节，不是
+   * read_file 给模型的带行号/头部切片。二进制、目录、超限都诚实拒绝——
+   * 拼一份「差不多」的基线会让三路合并把别人的改动判成 clean。
+   */
+  async readBranchFile(pathArg: string, maxBytes: number): Promise<BranchRawRead> {
+    let path: string;
+    try {
+      path = await this.resolve(pathArg);
+    } catch (err) {
+      return { ok: false, reason: 'unreadable', error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!existsSync(path)) return { ok: false, reason: 'missing', error: `File not found: ${pathArg}` };
+
+    let meta: ReturnType<typeof statSync>;
+    try {
+      meta = statSync(path);
+    } catch (err) {
+      return { ok: false, reason: 'unreadable', error: err instanceof Error ? err.message : String(err) };
+    }
+    if (meta.isDirectory()) return { ok: false, reason: 'unreadable', error: `'${pathArg}' is a directory` };
+    if (meta.size > maxBytes) {
+      return { ok: false, reason: 'too-large', error: `'${pathArg}' is ${meta.size} bytes, over the ${maxBytes}-byte branch overlay limit` };
+    }
+
+    const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+    if (looksBinary(bytes)) {
+      return { ok: false, reason: 'unreadable', error: `'${pathArg}' is a binary file; the branch overlay holds text only` };
+    }
+    return { ok: true, content: decodeTextBytes(bytes) };
   }
 
   async execute(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
@@ -3474,69 +3508,9 @@ const nodePathPolicyFs: PathPolicyFs = {
   isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false,
 };
 
-type EditMatch = {
-  text: string;
-  old: string;
-  normalizedText: string;
-  normalizedOld: string;
-  index: number;
-  lineEnding: 'lf' | 'crlf';
-};
-
-/** Match an exact edit first, then retry only for a line-ending difference.
- * The fallback never changes whitespace or chooses an approximate snippet: it
- * maps the normalized match back to the exact bytes currently on disk. */
-function findEditMatch(text: string, oldString: string): EditMatch | null {    const lineEnding = text.includes('\r\n') ? 'crlf' : 'lf';
-    const exactIndex = lineEnding === 'crlf' && oldString.includes('\n') && !oldString.includes('\r\n')
-      ? -1
-      : text.indexOf(oldString);
-  if (exactIndex >= 0) {
-    return {
-      text,
-      old: oldString,
-      normalizedText: text.replace(/\r\n/g, '\n'),
-      normalizedOld: oldString.replace(/\r\n/g, '\n'),
-      index: exactIndex,
-      lineEnding,
-    };
-  }
-
-  if (!oldString.includes('\n') && !oldString.includes('\r\n')) return null;
-  const normalizedText = text.replace(/\r\n/g, '\n');
-  const normalizedOld = oldString.replace(/\r\n/g, '\n');
-  const normalizedIndex = normalizedText.indexOf(normalizedOld);
-  if (normalizedIndex < 0) return null;
-
-  let normalizedOffset = 0;
-  let originalIndex = 0;
-  while (normalizedOffset < normalizedIndex) {
-    if (text.startsWith('\r\n', originalIndex)) {
-      originalIndex += 2;
-    } else {
-      originalIndex += 1;
-    }
-    normalizedOffset += 1;
-  }
-  const old = normalizedText.slice(normalizedIndex, normalizedIndex + normalizedOld.length)
-    .replace(/\n/g, lineEnding === 'crlf' ? '\r\n' : '\n');
-  return {
-    text,
-    old,
-    normalizedText,
-    normalizedOld,
-    index: originalIndex,
-    lineEnding,
-  };
-}
-
 function isRipgrepUnavailable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /\brg\b/i.test(message) && /(?:enoent|no such file|not found|executable|failed to spawn)/i.test(message);
-}
-
-function editStringNotFoundError(path: string, oldString: string): string {
-  const preview = oldString.replace(/\r?\n/g, '\\n').slice(0, 160);
-  return `String not found in file: ${preview}. The file may have changed since it was read. Re-read ${path}, do not retry this identical edit, then use a shorter exact context from the current file.`;
 }
 
 /** Probe installed runtime versions (node / bun / python3 / rustc / git --version),

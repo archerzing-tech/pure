@@ -28,6 +28,7 @@ import {
 } from '../harness/toolQuarantine';
 import { PromptAssembler, type PromptBudgetConfig, type PromptSkill } from '../shared/PromptAssembler';
 import { renderBranchLedger } from '../shared/branchLedger';
+import { branchPathKey, type BranchRawFilePort } from '../shared/branchOverlayPort';
 import { sanitizeToolDefs } from '../shared/schemaSanitize';
 import type { PromptObservability } from '../shared/promptObservability';
 import type { MCPServerConfig } from '../adapter/mcp/MCPTransport';
@@ -71,6 +72,9 @@ export interface CodingAgentConfig {
   memory?: IMemoryStore;
   /** Project path for memory isolation; defaults to process.cwd(). */
   projectPath?: string;
+  /** B-P3a-2b：子 agent 的编辑落支账、不落会话树（默认关 = 写透）。
+   *  只应在 B-P3a-3 的合并出口可用时打开；/commands 仍看会话树。 */
+  branchOverlay?: boolean;
   /** Explicitly tells the Harness whether local workspace capability is available. */
   workspaceAvailable?: boolean;
   /** Shared prompt compiler for application and Harness context assembly. */
@@ -286,6 +290,15 @@ export class CodingAgent {
       // 后台委派（2026-11-18 档二）：GUI 路径默认开，config 里的显式 false
       // 是回滚面（编排器自身默认关，嵌入方不会被静默改语义）。
       detachDelegations: config.detachDelegations !== false,
+      // 支级 overlay（B-P3a-2b）：开关 + 原始读口（TauriToolAdapter）都在才
+      // 生效；缺省关，既有委派用例与写透路径逐字节不变。
+      ...(config.branchOverlay
+        ? {
+            branchOverlay: true,
+            branchRawFile: this.toolRegistry.getDelegate() as unknown as BranchRawFilePort,
+            branchKeyOf: (pathArg: string) => branchPathKey(config.projectPath ?? '', pathArg),
+          }
+        : {}),
     };
     this.subagentOrchestrator = new SubagentOrchestrator(orchConfig);
 
