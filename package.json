@@ -19,6 +19,7 @@
     "verify:plan-progress": "bun run scripts/verify-plan-restore.ts --scenario=progress",
     "verify:plan-card-lag": "bun run scripts/verify-plan-card-lag.ts",
     "verify:gates": "bun run scripts/verify-plan-restore.ts --scenario=gates",
+    "verify:release-signatures": "bun run scripts/verify-release-signatures.ts",
     "verify:auto-continue": "bun run scripts/verify-auto-continue.ts",
     "verify:auto-continue-abort": "bun run scripts/verify-auto-continue.ts --scenario=abort",
     "verify:channel-loop": "bun run scripts/verify-channel-loop.ts",

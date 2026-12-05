@@ -521,6 +521,17 @@ jobs:
             > dist/latest.json
           jq empty dist/latest.json
 
+      # 签名格式对、key id 对，都不代表签的就是这个文件：这里拿 dist 里的
+      # 真实字节做一次 Ed25519 验签，拦的是 v3.3.13 空签名、v3.3.10 双层
+      # base64 这类「类型检查看不出来、用户装上才发现」的断裂。
+      - name: Setup Bun (signature verifier)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Verify updater signatures against artifacts
+        run: bun run scripts/verify-release-signatures.ts --manifest dist/latest.json --dist dist
+
       - name: Create release and attach all assets
         uses: softprops/action-gh-release@v3
         with:
