@@ -20,6 +20,47 @@ use crate::{
     silent_child_tokio, valid_proxy_url, McpHandle, McpRegistry,
 };
 
+/// 裸命令名在 Windows 上不会自动补扩展名：CreateProcess 只认带 `.exe` 的
+/// 文件名，`Command::new("bunx")` 直接报「program not found」——同样一条
+/// 配置在 CLI（走 shell）里却能跑，所以设置页探针曾经只有 bunx/npx 类服务器
+/// 连不上。这里按 PATH + PATHEXT 解析成绝对路径；`.cmd`/`.bat` 是脚本，
+/// CreateProcess 起不来，改由 `cmd /C` 转一手。非 Windows 原样返回。
+fn resolve_mcp_program(command: &str, path: &str) -> (String, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let looks_like_path =
+            command.contains('\\') || command.contains('/') || command.contains(':');
+        if !looks_like_path && !command.contains('.') {
+            // 只认 PATHEXT 里的真可执行扩展名：nvm 目录里那个无扩展名的
+            // `bunx` 是 shell 脚本，Windows 起不来；`bunx.cmd` 才是入口。
+            let exts: Vec<String> = std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+                .split(';')
+                .filter(|ext| !ext.trim().is_empty())
+                .map(|ext| ext.trim().to_ascii_lowercase())
+                .collect();
+            for dir in std::env::split_paths(path) {
+                if dir.as_os_str().is_empty() {
+                    continue;
+                }
+                for ext in &exts {
+                    let candidate = dir.join(format!("{command}{ext}"));
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    let resolved = candidate.to_string_lossy().into_owned();
+                    if ext == ".cmd" || ext == ".bat" {
+                        return ("cmd".to_string(), vec!["/C".to_string(), resolved]);
+                    }
+                    return (resolved, Vec::new());
+                }
+            }
+        }
+    }
+    let _ = path;
+    (command.to_string(), Vec::new())
+}
+
 //  MCP Subprocess Commands
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -35,8 +76,16 @@ pub async fn spawn_mcp(
 ) -> Result<String, String> {
     let key = mcp_key(&session_id, &name);
 
-    let mut cmd = silent_child_tokio(TokioCommand::new(&command));
-    cmd.args(&args)
+    // PATH 先算出来：Windows 的裸命令名要靠它解析成绝对路径（见
+    // resolve_mcp_program），spawn 与子进程环境用的是同一份值。
+    let configured_path = env.as_ref().and_then(|e| e.get("PATH")).cloned();
+    let base_path = configured_path.or_else(|| std::env::var("PATH").ok());
+    let mcp_path = augmented_mcp_path(base_path.as_deref());
+    let (program, prefix_args) = resolve_mcp_program(&command, &mcp_path);
+
+    let mut cmd = silent_child_tokio(TokioCommand::new(&program));
+    cmd.args(&prefix_args)
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -49,9 +98,7 @@ pub async fn spawn_mcp(
     }
     // Prepend the runtime dirs to the effective PATH (a config-supplied PATH
     // in `env` wins as the base over the inherited one — never clobber it).
-    let configured_path = env.as_ref().and_then(|e| e.get("PATH")).cloned();
-    let base_path = configured_path.or_else(|| std::env::var("PATH").ok());
-    cmd.env("PATH", augmented_mcp_path(base_path.as_deref()));
+    cmd.env("PATH", &mcp_path);
     // The proxy password lives in Rust secrets and is resolved here, so it
     // never travels through the WebView on the spawn path.
     if let Some(url) = proxy_url.as_deref().filter(|url| !url.trim().is_empty()) {
@@ -623,5 +670,77 @@ mod tests {
 
         let mut child = fresh.child.lock().await;
         let _ = child.kill().await;
+    }
+}
+
+#[cfg(all(test, windows))]
+mod resolve_tests {
+    use super::resolve_mcp_program;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// 建一个只放几只假命令文件的临时目录当 PATH。
+    fn temp_bin(tag: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pure-mcp-resolve-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for file in files {
+            fs::write(dir.join(file), b"").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn bare_name_resolves_to_cmd_shim_and_runs_through_cmd_c() {
+        let dir = temp_bin("cmd", &["bunx", "bunx.cmd"]);
+        let path = dir.to_string_lossy().into_owned();
+        let (program, prefix) = resolve_mcp_program("bunx", &path);
+        assert_eq!(program, "cmd");
+        assert_eq!(prefix.len(), 2);
+        assert_eq!(prefix[0], "/C");
+        // 无扩展名的那只（shell 脚本）必须被跳过，命中 .cmd。
+        assert!(prefix[1].to_ascii_lowercase().ends_with("bunx.cmd"), "got: {}", prefix[1]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bare_name_resolves_to_exe_without_cmd_wrapper() {
+        let dir = temp_bin("exe", &["mytool.exe"]);
+        let path = dir.to_string_lossy().into_owned();
+        let (program, prefix) = resolve_mcp_program("mytool", &path);
+        assert!(prefix.is_empty());
+        assert!(program.to_ascii_lowercase().ends_with("mytool.exe"), "got: {program}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_and_path_shaped_commands_are_left_alone() {
+        let dir = temp_bin("miss", &[]);
+        let path = dir.to_string_lossy().into_owned();
+        assert_eq!(resolve_mcp_program("nope", &path), ("nope".to_string(), Vec::new()));
+        // 带路径或已带扩展名的不做 PATH 查找，原样交给 CreateProcess。
+        assert_eq!(
+            resolve_mcp_program(r"C:\tools\a.exe", &path),
+            (r"C:\tools\a.exe".to_string(), Vec::new())
+        );
+        assert_eq!(resolve_mcp_program("x.exe", &path), ("x.exe".to_string(), Vec::new()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn augmented_path_joins_entries_with_semicolon_on_windows() {
+        // 用 ':' 拼会把整串当成一个目录，注入的运行时目录全部失效；
+        // 继承来的原 PATH 也必须原样活着（它自带 ';'）。
+        let base = r"C:\Windows\System32;C:\tools";
+        let full = crate::augmented_mcp_path(Some(base));
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert!(
+            full.starts_with(&format!("{}/.bun/bin;", home)),
+            "entries must be ';'-joined: {full}"
+        );
+        assert!(
+            full.contains(base),
+            "inherited PATH must survive intact: {full}"
+        );
     }
 }
