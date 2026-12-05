@@ -2316,6 +2316,104 @@ fn write_file_impl(
     }
 }
 
+// ── 支级合并的原子落盘端口（B-P3a-3）─────────────────────────────────
+// 契约在 shared/branchMergeCommit.ts：先写同目录临时文件，再 rename 覆盖；
+// 失败清理临时文件。直接 fs::write 会在写到一半时留下半份文件，而合并的
+// 「全有或全无」正是靠这里兑现的。
+
+#[tauri::command]
+async fn read_file_current(workspace: String, path: String) -> Result<Option<String>, String> {
+    run_blocking(move || read_file_current_impl(&workspace, &path)).await
+}
+
+/// 主树此刻的内容；文件不存在回 None（create 的前像/回滚删除的依据）。
+/// 非 UTF-8 诚实拒绝：拿 lossy 结果去对账会让三路判定的哈希对不上。
+fn read_file_current_impl(workspace: &str, path: &str) -> Result<Option<String>, String> {
+    let full = resolve(workspace, path)?;
+    match fs::read(&full) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| format!("read_file_current: '{}' is not valid UTF-8; the branch merge holds text only", path)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("read_file_current: {}", err)),
+    }
+}
+
+#[tauri::command]
+async fn write_file_atomic(workspace: String, path: String, content: String) -> Result<(), String> {
+    run_blocking(move || write_file_atomic_impl(&workspace, &path, &content)).await
+}
+
+fn write_file_atomic_impl(workspace: &str, path: &str, content: &str) -> Result<(), String> {
+    let full = resolve(workspace, path)?;
+    // rename 会替换路径本身而不是它指向的目标：命中 symlink 时诚实拒绝，
+    // 不把「写目标文件」悄悄变成「换掉链接」。
+    if has_symlink_component(workspace, path) {
+        return Err(format!("refusing to write through a symlink path: {}", path));
+    }
+    let parent = full
+        .parent()
+        .ok_or_else(|| format!("write_file_atomic: '{}' has no parent directory", path))?;
+    fs::create_dir_all(parent).map_err(|e| format!("write_file_atomic mkdir: {}", e))?;
+    let name = full
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{}.pure-merge-{}-{}.tmp", name, std::process::id(), nanos));
+    if let Err(err) = fs::write(&tmp, content.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write_file_atomic: {}", err));
+    }
+    if let Err(err) = replace_file(&tmp, &full) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write_file_atomic rename: {}", err));
+    }
+    Ok(())
+}
+
+/// 同目录 rename 覆盖。Windows 的 `fs::rename` 不能替换已存在的目标
+/// （ERROR_ALREADY_EXISTS），所以 Windows 走 `MoveFileExW(REPLACE_EXISTING)`。
+#[cfg(not(target_os = "windows"))]
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, target)
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn remove_file_atomic(workspace: String, path: String) -> Result<(), String> {
+    run_blocking(move || remove_file_atomic_impl(&workspace, &path)).await
+}
+
+/// 删除（create 的回滚）；文件已不存在视为幂等成功。
+fn remove_file_atomic_impl(workspace: &str, path: &str) -> Result<(), String> {
+    let full = resolve(workspace, path)?;
+    if has_symlink_component(workspace, path) {
+        return Err(format!("refusing to remove a symlink path: {}", path));
+    }
+    match fs::remove_file(&full) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("remove_file_atomic: {}", err)),
+    }
+}
+
 /// Byte-for-byte file copy used by the GUI to snapshot generated files as
 /// versioned copies (`-v1`, `-v2`, …). Unlike routing the copy through
 /// `write_file` (which re-encodes content as a UTF-8 string and would corrupt
@@ -8027,6 +8125,39 @@ mod write_file_stream_tests {
             fs::read_to_string(dir.join("big.txt")).unwrap(),
             "part-1part-2part-3"
         );
+        fs::remove_dir_all(&workspace).unwrap();
+    }
+
+    /// B-P3a-3 合并落盘：临时文件 + rename 覆盖已有文件，临时文件不残留；
+    /// 删除幂等；不存在读回 None。
+    #[test]
+    fn atomic_merge_port_replaces_and_cleans_up() {
+        let workspace = temp_workspace("merge-port");
+        let dir = PathBuf::from(&workspace);
+        fs::write(dir.join("a.txt"), "old").unwrap();
+
+        assert_eq!(read_file_current_impl(&workspace, "a.txt").unwrap(), Some("old".to_string()));
+        assert_eq!(read_file_current_impl(&workspace, "missing.txt").unwrap(), None);
+
+        write_file_atomic_impl(&workspace, "a.txt", "new").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "new");
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".pure-merge-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind: {:?}", leftovers);
+
+        // 新文件 + 嵌套目录。
+        write_file_atomic_impl(&workspace, "nested/created.txt", "body").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("nested/created.txt")).unwrap(), "body");
+
+        remove_file_atomic_impl(&workspace, "a.txt").unwrap();
+        assert!(!dir.join("a.txt").exists());
+        // 已不存在视为幂等成功（回滚可能重复删）。
+        remove_file_atomic_impl(&workspace, "a.txt").unwrap();
+
         fs::remove_dir_all(&workspace).unwrap();
     }
 }
@@ -21849,6 +21980,10 @@ pub fn run() {
             remove_path,
             write_file,
             write_file_stream,
+            // 支级合并的原子落盘端口（B-P3a-3）
+            read_file_current,
+            write_file_atomic,
+            remove_file_atomic,
             copy_file,
             edit_file,
             search_files,

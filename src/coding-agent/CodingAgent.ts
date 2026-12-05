@@ -29,6 +29,7 @@ import {
 import { PromptAssembler, type PromptBudgetConfig, type PromptSkill } from '../shared/PromptAssembler';
 import { renderBranchLedger } from '../shared/branchLedger';
 import { branchPathKey, type BranchRawFilePort } from '../shared/branchOverlayPort';
+import { asBranchMergeCommitPort } from '../shared/branchMergeCommit';
 import { sanitizeToolDefs } from '../shared/schemaSanitize';
 import type { PromptObservability } from '../shared/promptObservability';
 import type { MCPServerConfig } from '../adapter/mcp/MCPTransport';
@@ -252,6 +253,11 @@ export class CodingAgent {
 
     // ── Subagent system ──
     this.subagentRegistry = new DefaultSubagentRegistry();
+    // 宿主适配器（Node / Tauri）既供原始读口，也可能实现合并落盘端口；
+    // 没实现的一端不 spread，merge_branch 在那里诚实拒绝。
+    const delegate = this.toolRegistry.getDelegate();
+    const branchCommit = asBranchMergeCommitPort(delegate);
+
     const orchConfig: SubagentOrchestratorConfig = {
       llm: config.llm,
       parentTools: this.toolRegistry,
@@ -295,8 +301,9 @@ export class CodingAgent {
       ...(config.branchOverlay
         ? {
             branchOverlay: true,
-            branchRawFile: this.toolRegistry.getDelegate() as unknown as BranchRawFilePort,
+            branchRawFile: delegate as unknown as BranchRawFilePort,
             branchKeyOf: (pathArg: string) => branchPathKey(config.projectPath ?? '', pathArg),
+            ...(branchCommit ? { branchCommit } : {}),
           }
         : {}),
     };
@@ -304,6 +311,9 @@ export class CodingAgent {
 
     // Wire orchestrator as the executor for AGENT-tagged tools
     this.toolRegistry.setSubagentExecutor(this.subagentOrchestrator);
+    // merge_branch 的执行面同样在编排器（它持有支账）；权限闸仍由注册表先跑。
+    // overlay 关着时也会挂上：那时没有账，工具返回诚实错误而不是「未知工具」。
+    this.toolRegistry.setBranchMergeControl(this.subagentOrchestrator);
 
     // request_plan 规划控制面（决策边界刀 2）：清单面与执行面分别缝在
     // modelToolsDefs 装配点与 ToolRegistry 按名转发点（stop_branch 同构）。
@@ -588,6 +598,9 @@ export class CodingAgent {
       // outcome 里：paused / stopped），卡片/ trace 按 outcome 分好 ⏸ 与 ⏹。
       onDone: (a) => { publish(a, a.status === 'paused' || a.status === 'cancelled' ? 'branch_aborted' : 'done'); ui?.onDone?.(a); },
       onError: (a) => { publish(a, a.status === 'paused' || a.status === 'cancelled' ? 'branch_aborted' : 'error'); ui?.onError?.(a); },
+      // B-P3a-4：结算后合并改变了支账——只走 UI 通道，不伪造一条新的
+      // 结算事件（事件日志里这次委派仍只有一条 done/error）。
+      onMergeState: (a) => { ui?.onMergeState?.(a); },
     };
   }
 

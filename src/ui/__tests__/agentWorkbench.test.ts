@@ -114,6 +114,32 @@ describe('工作台开/关/寻址（§3）', () => {
     expect(row.textContent).toContain('用时 06:29');
   });
 
+  it('B-P3a-4：支账待合并 / 已合并在工作台只说事实，合并后刷新', () => {
+    const wb = agentWorkbench()!;
+    wb.sync([activity({
+      callId: 'call-merge',
+      lifecycle: 'done',
+      status: 'done',
+      success: true,
+      changeSet: { files: 2, created: 1, modified: 1 },
+    })], { sessionId: 's1' });
+    wb.open('call-merge');
+    const pending = document.querySelector('#agent-view .flag-merge-pending');
+    expect(pending?.textContent).toContain('2 个文件待合并');
+
+    // 合并成功后宿主推一拍：账归零 → 同一张卡换成「已全部合并」。
+    wb.sync([activity({
+      callId: 'call-merge',
+      lifecycle: 'done',
+      status: 'done',
+      success: true,
+      sequence: 2,
+      changeSet: { files: 0, created: 0, modified: 0 },
+    })], { sessionId: 's1' });
+    expect(document.querySelector('#agent-view .flag-merge-pending')).toBeNull();
+    expect(document.querySelector('#agent-view .flag-merge-done')?.textContent).toContain('已全部合并');
+  });
+
   it('老存档没有 startedAt 时整行隐藏——不造假时刻', () => {
     const wb = agentWorkbench()!;
     wb.sync([activity({ callId: 'call-1', startedAt: undefined })], { sessionId: 's1' });

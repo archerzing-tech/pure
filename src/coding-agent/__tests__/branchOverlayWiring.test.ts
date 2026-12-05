@@ -4,7 +4,7 @@
 
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { lastWriterOf, resetWriteOwnership } from '../../engine/FileWriteOwnership';
-import { SubagentOrchestrator } from '../SubagentOrchestrator';
+import { SubagentOrchestrator, type SubagentActivity, type SubagentProgress } from '../SubagentOrchestrator';
 import { Tags } from '../ToolRegistry';
 import type { SubagentDefinition, SubagentResult } from '../types';
 import type {
@@ -18,6 +18,7 @@ import type {
 } from '../../shared/types';
 import type { BranchRawRead } from '../../shared/branchOverlayPort';
 import type { BranchOverlaySummary } from '../branchWriteLedger';
+import type { BranchMergeCommitPort } from '../../shared/branchMergeCommit';
 
 const BUDGET: BudgetConfig = {
   maxTurns: 5,
@@ -116,6 +117,8 @@ function orchestrator(opts: {
   seen: string[];
   overlay: boolean;
   capture?: { prompt: string };
+  commitPort?: BranchMergeCommitPort;
+  progress?: SubagentProgress;
 }): SubagentOrchestrator {
   const host = hostAdapter(opts.tree, opts.seen);
   const orch = new SubagentOrchestrator({
@@ -123,9 +126,11 @@ function orchestrator(opts: {
     parentTools: host,
     parentToolsDefsProvider: () => host.getTools(),
     defaultBudget: BUDGET,
+    ...(opts.progress ? { progress: opts.progress } : {}),
     branchOverlay: opts.overlay,
     branchRawFile: rawPort(opts.tree),
     branchKeyOf: (pathArg) => pathArg.replace(/^\.\//, ''),
+    ...(opts.commitPort ? { branchCommit: opts.commitPort } : {}),
   });
   orch.register(subagentDef('test_writer'));
   return orch;
@@ -156,6 +161,53 @@ describe('支级 overlay 的编排器接线（B-P3a-2b）', () => {
     // 之后的写会被判成盲写（没读过对方这一版），而树其实没变过。
     expect(lastWriterOf('new.ts')).toBeUndefined();
     expect(orch.branchSummary('call_test_writer')?.files).toBe(1);
+  });
+
+  it('结算后 merge_branch 把账落进会话树，并收回已清的账', async () => {
+    const tree = new Map<string, string>();
+    const seen: string[] = [];
+    const port: BranchMergeCommitPort = {
+      readCurrent: async (path) => tree.get(path) ?? null,
+      atomicWrite: async (path, content) => { tree.set(path, content); },
+      atomicRemove: async (path) => { tree.delete(path); },
+    };
+    const activityUpdates: SubagentActivity[] = [];
+    const orch = orchestrator({
+      tree,
+      seen,
+      overlay: true,
+      commitPort: port,
+      progress: {
+        onDone: (a) => activityUpdates.push(a),
+        onMergeState: (a) => activityUpdates.push(a),
+      },
+    });
+
+    const delegation = await orch.execute(delegationCall('test_writer'));
+    expect(delegation.success).toBe(true);
+    expect(tree.has('new.ts')).toBe(false);
+    // B-P3a-4：结算事件就带支账摘要（卡片的「待合并」事实源）。
+    expect(activityUpdates.at(-1)?.changeSet).toMatchObject({ files: 1, notMerged: true });
+
+    const merged = await orch.executeMerge({
+      id: 'merge_1',
+      index: 0,
+      function: { name: 'merge_branch', arguments: JSON.stringify({ call_id: 'call_test_writer' }) },
+    });
+    expect(merged.success).toBe(true);
+    expect(tree.get('new.ts')).toBe('export const a = 1;\n');
+    // B-P3a-4：合并成功后同一张卡收到一次刷新，账已归零。
+    expect(activityUpdates.at(-1)?.changeSet).toMatchObject({ files: 0 });
+    expect(activityUpdates.at(-1)?.sequence).toBeGreaterThan(activityUpdates.at(-2)?.sequence ?? 0);
+    // 账已清空：再合一次不再有账（诚实错误，而不是重复写一遍）。
+    expect(orch.branchSummary('call_test_writer')).toBeUndefined();
+    const again = await orch.executeMerge({
+      id: 'merge_2',
+      index: 0,
+      function: { name: 'merge_branch', arguments: JSON.stringify({ call_id: 'call_test_writer' }) },
+    });
+    expect(again.success).toBe(false);
+    expect(String(again.error)).toContain('No branch account');
   });
 
   it('开关缺席（默认）：与今天逐字节一致，写透落树且无 ChangeSet', async () => {

@@ -274,6 +274,12 @@ export interface PureConfig {
    */
   detachDelegations?: boolean;
   /**
+   * 支级写账 overlay（B-P3a-2b）：默认关 = 子代理的写照旧落工作区。打开后
+   * 编辑只进支账，模型用 merge_branch 显式请求才落盘；命令仍看工作区版本。
+   * 与 CLI 的 PURE_BRANCH_OVERLAY=1 是同一个开关的两面。
+   */
+  branchOverlay?: boolean;
+  /**
    * Offline basemap tile cache size cap in MB (Settings → General). The Rust
    * fetch_map_tile evicts the oldest tiles past this byte budget.
    */
@@ -404,6 +410,7 @@ export function defaults(): PureConfig {
     taskMode: 'auto',
     autoContinue: true,
     autoContinueMaxRounds: DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
+    branchOverlay: false,
     /** Engine-level anti-stall guard: when the model ends a turn with plain
      *  text while plan stages remain, re-enter THINK with a continue directive
      *  (bounded at 3 per turn). Independent of autoContinue — the guard keeps

@@ -29,6 +29,7 @@ import { DynamicInsertionCoordinator } from './coding-agent/DynamicInsertionCoor
 import { steerFrameText } from './shared/insertionMessaging';
 import { steerDeliversTo } from './shared/steerTargeting';
 import { branchPathKey, type BranchRawFilePort } from './shared/branchOverlayPort';
+import { asBranchMergeCommitPort } from './shared/branchMergeCommit';
 import { compileExternalSubagents, isExternalSubagentManifest } from './harness/externalSubagents';
 import { compilePersonaOverlays } from './harness/personaOverlays';
 import { loadOverlayText, overlayGuardPaths, parseOverlayGuardMeta } from './harness/overlayGuard';
@@ -760,6 +761,11 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     for (const line of externalRoles.errors) {
       process.stderr.write(`  ${yellow('[external-subagents]')} ${dim(line)}\n`);
     }
+    // B-P3a-3：合并需要原子写端口（临时文件 + rename）。Node 适配器已实现；
+    // 探不到就不 spread，merge_branch 诚实拒绝。
+    const branchCommitPort = process.env.PURE_BRANCH_OVERLAY === '1'
+      ? asBranchMergeCommitPort(tools.getDelegate())
+      : undefined;
     const orchestrator = new SubagentOrchestrator({
       llm: adapter,
       parentTools: tools,
@@ -798,6 +804,7 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
             branchOverlay: true,
             branchRawFile: tools.getDelegate() as unknown as BranchRawFilePort,
             branchKeyOf: (pathArg: string) => branchPathKey(projectPath, pathArg),
+            ...(branchCommitPort ? { branchCommit: branchCommitPort } : {}),
           }
         : {}),
       // B3.2：模型 steer_branch 与用户插话共用同一条队列；用户条目（有原话）
@@ -815,6 +822,8 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
       cliSubagentNames.add(def.name);
     }
     tools.setSubagentExecutor(orchestrator);
+    // merge_branch 的执行面也在编排器（它持有支账）；权限闸仍由注册表先跑。
+    tools.setBranchMergeControl(orchestrator);
     // Model-visible tools = public tools + subagent tools, so the parent LLM
     // can actually delegate (getTools() alone filters subagents out).
     // stop_branch 条件追加：有在飞委派支时才可见（分支控制工具）。

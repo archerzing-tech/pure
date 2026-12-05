@@ -89,6 +89,9 @@ export interface SessionAgentActivity {
   /** 分支级继续（第 2 期第三刀）：本次委派命中 checkpoint = 续跑，卡片带
    *  续跑徽标；随快照落盘，恢复后仍可辨认。 */
   resumed?: boolean;
+  /** B-P3a-4：支级写账摘要（只有 overlay 开过的支才有）。`files > 0` = 这些
+   *  路径还在支账里、没进会话树；合并成功后宿主会再推一拍，归零 = 已合完。 */
+  changeSet?: { files: number; created: number; modified: number };
   /** 第 2 期第四刀：见过的最新自愈重试轮次（lifecycle 回到 started 后仍保留
    *  ——轨道卡据此亮灯，告诉用户"它在自己纠错"而不是卡住）。 */
   attempt?: number;

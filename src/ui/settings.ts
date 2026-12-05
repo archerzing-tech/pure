@@ -1006,6 +1006,7 @@ export class SettingsPanel {
       '#cfg-streaming-render',
       '#cfg-auto-continue',
       '#cfg-auto-continue-rounds',
+      '#cfg-branch-overlay',
       // GitHub 加速的自定义前缀（节点下拉自带 change 监听，上面的开关语义要一起更新可见性）。
       '#cfg-github-mirror-custom',
       '#cfg-permission-mode', '#cfg-perm-read', '#cfg-perm-write', '#cfg-perm-cmd', '#cfg-perm-git',
@@ -2599,6 +2600,8 @@ export class SettingsPanel {
     if (autoContinueEl) autoContinueEl.checked = cfg.autoContinue;
     const autoContinueRoundsEl = document.getElementById('cfg-auto-continue-rounds') as HTMLInputElement | null;
     if (autoContinueRoundsEl) autoContinueRoundsEl.value = String(cfg.autoContinueMaxRounds ?? DEFAULT_AUTO_CONTINUE_MAX_ROUNDS);
+    const branchOverlayEl = document.getElementById('cfg-branch-overlay') as HTMLInputElement | null;
+    if (branchOverlayEl) branchOverlayEl.checked = cfg.branchOverlay === true;
     this.updateAutoContinueVisibility();
     this.renderGithubAccelForm(cfg);
     const mapTileCacheMbEl = document.getElementById('cfg-map-tile-cache-mb') as HTMLInputElement | null;
@@ -4722,6 +4725,7 @@ export class SettingsPanel {
       // auto-continue toggle). Clamp to 1..50 so a typed value can't zero out
       // the chain or spin it forever.
       autoContinueMaxRounds: Math.min(50, Math.max(1, parseInt((document.getElementById('cfg-auto-continue-rounds') as HTMLInputElement | null)?.value ?? '', 10) || DEFAULT_AUTO_CONTINUE_MAX_ROUNDS)),
+      branchOverlay: (document.getElementById('cfg-branch-overlay') as HTMLInputElement | null)?.checked ?? false,
       mapTileCacheMB: Math.min(2000, Math.max(10, parseInt((document.getElementById('cfg-map-tile-cache-mb') as HTMLInputElement | null)?.value ?? '', 10) || DEFAULT_MAP_TILE_CACHE_MB)),
       mapTileKey: (document.getElementById('cfg-map-tianditu-key') as HTMLInputElement | null)?.value.trim().slice(0, 128) ?? '',
       // The composer's mode selector lives outside this form — carry its value

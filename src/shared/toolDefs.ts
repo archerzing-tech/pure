@@ -11,6 +11,9 @@
 
 import type { ToolDefinition } from './types';
 
+/** 支级合并工具名：父模型显式请求才把支账落进会话树，子代理永远不能自合。 */
+export const MERGE_BRANCH_TOOL_NAME = 'merge_branch';
+
 // No widening annotation on purpose: the `as const` keeps every `name` a
 // literal, so the Record<BuiltinToolName, …> tables in ToolRegistry (TOOL_TAGS)
 // and below (TOOL_METADATA_TABLE) FAIL TO COMPILE when a def lacks its entry —
@@ -463,6 +466,18 @@ export const BUILT_IN_TOOL_DEFS = [
       },
     },
   },
+  {
+    name: MERGE_BRANCH_TOOL_NAME,
+    description: 'Merge a delegated branch\'s held edits into the session tree. Only the parent may call this — never from a subagent. Pass the call_id from the delegation receipt; omit paths to merge everything the branch changed, or pass a subset. This is a WRITE action (permission-gated) and all-or-nothing: if any path conflicts or cannot be written, NOTHING is merged and the branch account stays intact. Do not call it while the branch is still running. A branch whose edits were never merged stays unmerged until the session ends; use the change set summary in the delegation result to decide.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        call_id: { type: 'string', description: 'The delegation call_id (from the acceptance receipt or the subagent result) whose branch account should be merged' },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Optional subset of branch paths to merge; omitted means all pending paths' },
+      },
+      required: ['call_id'],
+    },
+  },
 ] as const satisfies readonly ToolDefinition[];
 
 /** Side-effect / write classification per tool (same table the CLI and GUI
@@ -491,6 +506,9 @@ export const PUBLIC_TOOL_NAMES = new Set([
   // 语义卡索引工具——展现是 push 型输出语法不是工具，所以它跟 discover_tools
   // 一样常驻可见、注册表自持执行。
   'presentation_guide',
+  // B-P3a-3：模型显式合并支账的写工具。不进 CORE——只有 overlay 开过、
+  // 真有支账的会话才需要它，常驻会让没有支的工作流白付一个写工具的预算。
+  MERGE_BRANCH_TOOL_NAME,
 ]);
 
 /**
@@ -615,6 +633,8 @@ const TOOL_METADATA_TABLE = {
   // the write from anyone reading the metadata instead of gating on it.
   diagnose_network: { sideEffects: false, isWrite: false },
   switch_package_source: { sideEffects: true, isWrite: true },
+  // 合并把支账的字节真正落进会话树：写分类必须为真（写锁/快照/权限闸都靠它）。
+  [MERGE_BRANCH_TOOL_NAME]: { sideEffects: true, isWrite: true },
   // `generate_image` is not in the defs array (it is advertised conditionally
   // from IMAGE_GEN_TOOL_DEF), but adapters still look up its metadata, so the
   // key union extends the def names by exactly that one name — anything else

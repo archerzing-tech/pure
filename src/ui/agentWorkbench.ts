@@ -444,6 +444,17 @@ function createAgentWorkbench(): AgentWorkbenchHandle {
       f.textContent = `${t('agent.workbench.status.retrying', '自愈重试')} #${cur.attempt}`;
       taskFlags.appendChild(f);
     }
+    // B-P3a-4：支账事实只在这里展示（卡片契约仍是名字/id，不堆状态文字）。
+    // 合并成功后宿主会再推一拍，`files` 归零即换成「已全部合并」。
+    if (cur.changeSet) {
+      const pending = cur.changeSet.files;
+      const f = document.createElement('span');
+      f.className = `agent-wb-flag ${pending > 0 ? 'flag-merge-pending' : 'flag-merge-done'}`;
+      f.textContent = pending > 0
+        ? t('agent.workbench.pendingMerge', '{n} 个文件待合并（尚未写入会话树）').replace('{n}', String(pending))
+        : t('agent.workbench.merged', '支账已全部合并');
+      taskFlags.appendChild(f);
+    }
     if (cur.error) {
       const f = document.createElement('div');
       f.className = 'agent-wb-error';

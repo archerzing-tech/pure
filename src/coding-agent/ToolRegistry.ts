@@ -12,7 +12,7 @@ import type { WorkspaceSnapshotPort } from '../shared/workspaceSnapshot';
 import type { PermissionManager } from './PermissionManager';
 import { REQUEST_PLAN_TOOL_NAME, REQUEST_PLAN_TIMEOUT_MS, type PlanControl } from './planControlTool';
 import { ASK_USER_TOOL_NAME, ASK_USER_TIMEOUT_MS, type UserInteractionPort } from './interactionTool';
-import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES, isPublicToolName } from '../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES, MERGE_BRANCH_TOOL_NAME, isPublicToolName } from '../shared/toolDefs';
 import { isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { safeParseArgs } from '../shared/format';
 import { formatErrorLine, buildToolErrorEntry } from '../shared/errorLog';
@@ -113,6 +113,9 @@ const TOOL_TAGS: Record<BuiltinToolName, { tags: string[]; riskLevel?: 'low' | '
   // 的低摩擦纪律（杀自己起的 dev server 比每回确认卡更贵）。
   task_list: { tags: [Tags.READ], riskLevel: 'low' },
   task_kill: { tags: [Tags.EXTERNAL], riskLevel: 'low' },
+  // B-P3a-3：合并支账是写动作，必须过写闸（PLAN/DONT_ASK 也要拦得住），
+  // 且子代理没有执行通路——编排器在 overlay 包装里直接拒绝自合。
+  [MERGE_BRANCH_TOOL_NAME]: { tags: [Tags.WRITE, Tags.DESTRUCTIVE], riskLevel: 'medium' },
 };
 
 export const BUILT_IN_TOOLS: readonly TaggedTool[] = Object.freeze(
@@ -139,6 +142,10 @@ export class ToolRegistry implements ToolAdapter {
   // ask_user 的宿主编排面（只桌面端注入）：清单面在 CodingAgent 装配点，
   // 执行面在这里按名转发（与 request_plan 同构）。
   private userInteraction?: UserInteractionPort;
+  /** 支级合并控制面（编排器持有支账）：执行面在权限闸之后按名转发。 */
+  private branchMergeControl?: {
+    executeMerge(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult>;
+  };
   private mcpExecutor?: ToolAdapter;
   private externalToolsExecutor?: ToolAdapter;
   /** 外部脚本执行器拥有的工具名；null = 未声明（旧接线，按标签放行）。 */
@@ -178,6 +185,11 @@ export class ToolRegistry implements ToolAdapter {
   /** Set the ask_user interaction port (desktop only). */
   setUserInteraction(port: UserInteractionPort): void {
     this.userInteraction = port;
+  }
+
+  /** Set the branch-merge control plane (B-P3a-3). The gate still runs first. */
+  setBranchMergeControl(control: { executeMerge(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> }): void {
+    this.branchMergeControl = control;
   }
 
   /** Set the executor for MCP (Tags.MCP) tools. */
@@ -567,6 +579,21 @@ export class ToolRegistry implements ToolAdapter {
       }
     }
 
+    // merge_branch 必须过完上面的写闸才转发（设计稿 §3.5.6）。编排器持有
+    // 支账与提交端口；控制面缺席时返回诚实错误，不悄悄落到文件适配器上。
+    if (toolCall.function.name === MERGE_BRANCH_TOOL_NAME) {
+      if (!this.branchMergeControl) {
+        return {
+          id: toolCall.id,
+          toolName: toolCall.function.name,
+          error: 'merge_branch is unavailable: no branch-merge control plane was installed by this host.',
+          success: false,
+          duration: 0,
+        };
+      }
+      return this.branchMergeControl.executeMerge(toolCall, signal);
+    }
+
     // discover_tools 是注册表自持的索引工具：搜索与激活都发生在注册表里，
     // 不下沉任何执行器（delegate 适配器的清单里没有它的实现）。放在权限闸
     // 之后——它带 READ/low，所有模式静默放行，不影响写闸语义。
@@ -652,6 +679,13 @@ export function buildWritePreview(
     return {
       path: typeof args.name === 'string' ? args.name : undefined,
       contentPreview: typeof args.action === 'string' ? args.action : undefined,
+    };
+  }
+  if (toolName === MERGE_BRANCH_TOOL_NAME) {
+    const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+    return {
+      path: `branch ${String(args.call_id ?? '(missing call_id)')}`,
+      contentPreview: paths.length ? `paths: ${paths.join(', ')}` : 'all pending branch edits (see the branch change set in the delegation result)',
     };
   }
   if (toolName !== 'write_file' && toolName !== 'edit_file' && toolName !== 'replace_files') return undefined;

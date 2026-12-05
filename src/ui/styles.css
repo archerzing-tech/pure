@@ -1131,6 +1131,9 @@ body.window-maximized .win-resize-zone { display: none; }
 }
 .agent-wb-flag.flag-resumed { color: var(--accent); border-color: var(--accent); }
 .agent-wb-flag.flag-retry { color: var(--danger); border-color: var(--danger); }
+/* B-P3a-4：支账待合并（暖色提醒，不是错误）/ 已全部合并（安静收尾）。 */
+.agent-wb-flag.flag-merge-pending { color: var(--warning); border-color: var(--warning); }
+.agent-wb-flag.flag-merge-done { color: var(--success, #2f8f5b); border-color: var(--success, #2f8f5b); }
 
 /* 起止时间行（2026-11-16 用户定案：时间从 rail 移进工作台）——类比 id chip
    的清瘦语法，等宽字体让时刻对齐好读。 */

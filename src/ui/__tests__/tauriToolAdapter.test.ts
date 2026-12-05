@@ -22,6 +22,7 @@ import { beforeEach } from 'bun:test';
 import { resetNetGuardForTests } from '../../shared/netGuard';
 import { resetMirrorHealth } from '../../shared/githubAccel';
 import { quota, resetSearchCookieJar } from '../../tools/impl/webSearch';
+import { asBranchMergeCommitPort } from '../../shared/branchMergeCommit';
 
 describe('formatCommandOutput', () => {
   it('joins plain stdout lines', () => {
@@ -1696,6 +1697,37 @@ describe('netLedger 接线（P0b runRouted 入账）', () => {
     const dests = src.match(/destFromUrl\(/g)?.length ?? 0;
     expect(calls).toBeGreaterThan(0);
     expect(dests).toBe(calls);
+  });
+});
+
+describe('TauriToolAdapter 合并原子写端口（B-P3a-3）', () => {
+  it('三个端口方法经 IPC 转发到注入的原子命令，且被宿主端口探测识别', async () => {
+    const seen: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const invoke = async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+      seen.push({ command, args });
+      return command === 'read_file_current' ? 'old\n' : undefined;
+    };
+    const adapter = new TauriToolAdapter('/ws', '', '', '', invoke);
+
+    expect(await adapter.readCurrent('a.ts')).toBe('old\n');
+    await adapter.atomicWrite('a.ts', 'new\n');
+    await adapter.atomicRemove('a.ts');
+
+    expect(seen.map((entry) => entry.command)).toEqual([
+      'read_file_current',
+      'write_file_atomic',
+      'remove_file_atomic',
+    ]);
+    expect(seen[0].args).toMatchObject({ workspace: '/ws', path: 'a.ts' });
+    expect(seen[1].args).toMatchObject({ workspace: '/ws', path: 'a.ts', content: 'new\n' });
+    // CodingAgent 用这个探测决定是否把端口传给编排器：Tauri 侧现在必须有。
+    expect(asBranchMergeCommitPort(adapter)).toBeDefined();
+  });
+
+  it('read_file_current 回 null = 文件不存在', async () => {
+    const invoke = async (command: string): Promise<unknown> => (command === 'read_file_current' ? null : undefined);
+    const adapter = new TauriToolAdapter('/ws', '', '', '', invoke);
+    expect(await adapter.readCurrent('missing.ts')).toBeNull();
   });
 });
 

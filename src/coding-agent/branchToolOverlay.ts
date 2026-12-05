@@ -20,6 +20,7 @@ import { editStringNotFoundError, findEditMatch } from '../shared/editMatch';
 import { formatEditHunk, formatNumberedLines, lineRangeAt, stripLineNumberGutter } from '../shared/lineGutter';
 import { formatSymbolOutline } from '../shared/symbolOutline';
 import { safeParseArgs } from '../shared/format';
+import { MERGE_BRANCH_TOOL_NAME } from '../shared/toolDefs';
 import { BRANCH_OVERLAY_LIMITS, type BranchWriteLedger } from './branchWriteLedger';
 
 /** 每一条 overlay 结果都带的事实：命令仍看会话树，别让它以为测试看见了改动。 */
@@ -71,6 +72,13 @@ export class BranchToolOverlay implements ToolAdapter {
       case 'write_file': return this.writeFile(toolCall);
       case 'edit_file': return this.editFile(toolCall);
       case 'replace_files': return this.replaceFiles(toolCall);
+      // 子代理不能自合（设计稿 §3.5.6）：父侧没结算前它的账还在动，
+      // 自合等于绕过「合不合由父模型/用户决定」。诚实拒绝，并告诉它怎么交账。
+      case MERGE_BRANCH_TOOL_NAME:
+        return this.fail(
+          toolCall,
+          'merge_branch cannot be called from inside a delegated branch — only the parent decides what merges. Put the changed paths and what you verified into your final result; the parent will merge them.',
+        );
       // execute_command 仍落会话树（设计稿 §3.7 的唯一分叉点），一律交给宿主。
       default: return this.host.execute(toolCall, signal);
     }

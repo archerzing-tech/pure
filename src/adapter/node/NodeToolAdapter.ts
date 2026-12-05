@@ -400,6 +400,41 @@ export class NodeToolAdapter implements ToolAdapter {
     return { ok: true, content: decodeTextBytes(bytes) };
   }
 
+  // ── 支级合并的落盘端口（B-P3a-3）────────────────────────────────────
+  // 契约在 shared/branchMergeCommit.ts：同目录临时文件 + rename，失败清理
+  // 临时文件。绝不直接覆盖——写到一半进程死掉会留下半份文件。
+
+  /** 主树此刻的内容；null = 不存在（create 的前像、回滚的删除依据）。 */
+  async readCurrent(pathArg: string): Promise<string | null> {
+    const path = await this.resolve(pathArg);
+    try {
+      return await readFile(path, 'utf8');
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async atomicWrite(pathArg: string, content: string): Promise<void> {
+    const path = await this.resolve(pathArg);
+    const dir = dirname(path);
+    await mkdir(dir, { recursive: true });
+    const tmp = join(dir, `.${basename(path)}.pure-merge-${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`);
+    try {
+      await writeFile(tmp, content, 'utf8');
+      await rename(tmp, path);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  /** 删除（create 的回滚）；文件已不存在视为幂等成功。 */
+  async atomicRemove(pathArg: string): Promise<void> {
+    const path = await this.resolve(pathArg);
+    await rm(path, { force: true });
+  }
+
   async execute(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
     const start = Date.now();
     const args = safeParseArgs(toolCall.function.arguments);

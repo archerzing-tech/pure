@@ -1,7 +1,7 @@
 // src/adapter/node/__tests__/NodeToolAdapter.test.ts
 
 import { describe, expect, it, beforeAll, afterAll, beforeEach } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeToolAdapter, detectLocalTimeLine, detectNetworkSummary, detectRuntimeVersions, encodePowerShellCommand, expandTilde, extendedProbePath, powershellFileLaunchArgs, powershellNeedsFileLaunch, powershellWrappedCommand, tokenizeFindQuery } from '../NodeToolAdapter';
@@ -299,6 +299,40 @@ describe('NodeToolAdapter readBranchFile（B-P3a-2b 原始读口）', () => {
       expect(result.reason).toBe('unreadable');
       expect(result.error).toContain('directory');
     }
+  });
+});
+
+describe('NodeToolAdapter 合并原子写端口（B-P3a-3）', () => {
+  let workspace: string;
+  let adapter: NodeToolAdapter;
+
+  beforeAll(() => {
+    workspace = mkdtempSync(join(tmpdir(), 'pure-merge-port-'));
+    adapter = new NodeToolAdapter({ workspace });
+  });
+  afterAll(() => safeRm(workspace));
+
+  it('readCurrent：存在回原文，不存在回 null', async () => {
+    writeFileSync(join(workspace, 'existing.ts'), 'old\n');
+    expect(await adapter.readCurrent('existing.ts')).toBe('old\n');
+    expect(await adapter.readCurrent('missing.ts')).toBeNull();
+  });
+
+  it('atomicWrite 覆盖已有文件且不残留临时文件', async () => {
+    writeFileSync(join(workspace, 'a.ts'), 'old-content');
+    await adapter.atomicWrite('a.ts', 'new-content');
+    expect(readFileSync(join(workspace, 'a.ts'), 'utf8')).toBe('new-content');
+    const leftovers = readdirSync(workspace).filter((name) => name.includes('.pure-merge-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('atomicWrite 为嵌套新路径建目录，atomicRemove 幂等', async () => {
+    await adapter.atomicWrite('nested/created.ts', 'body');
+    expect(readFileSync(join(workspace, 'nested/created.ts'), 'utf8')).toBe('body');
+    await adapter.atomicRemove('nested/created.ts');
+    expect(existsSync(join(workspace, 'nested/created.ts'))).toBe(false);
+    // 回滚可能重复删：已不存在视为成功。
+    await adapter.atomicRemove('nested/created.ts');
   });
 });
 

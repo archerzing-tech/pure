@@ -60,6 +60,8 @@ import { failureHistoryFromMemories } from '../engine/FailurePolicy';
 import { ContextEngine, estimateTokens, type ContextCompactionResult, type ContextRehydrationConfig } from '../harness/ContextEngine';
 import { isGitMutationCommand, Tags, BUILT_IN_TOOLS } from '../coding-agent/ToolRegistry';
 import { IMAGE_GEN_TOOL_DEF } from '../shared/toolDefs';
+import type { BranchRawFilePort } from '../shared/branchOverlayPort';
+import type { BranchMergeCommitPort } from '../shared/branchMergeCommit';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, type DynamicCapabilityHooks, type DynamicMcpConnectionResult } from '../shared/dynamicCapabilityTools';
 import { extractPathTokens, markParallelPlanSteps, normalizePlanPath, parsePlanJsonWithMeta, renderLiveContext } from '../coding-agent/Planner';
 import { resetActiveWorkOrderRegister, resolveWorkOrderRegister, setActiveWorkOrderRegister, type WorkOrderRegister } from '../character';
@@ -1514,7 +1516,7 @@ function mapPermissionMode(mode: PureConfig['permissionMode'] | undefined): Perm
 function toolCategory(tool: string): 'read' | 'write' | 'cmd' | 'git' | 'other' {
   if (tool.startsWith('git_')) return 'git';
   if (tool === 'execute_command') return 'cmd';
-  if (tool === 'write_file' || tool === 'edit_file' || tool === 'create_directory' || tool === 'replace_files') return 'write';
+  if (tool === 'write_file' || tool === 'edit_file' || tool === 'create_directory' || tool === 'replace_files' || tool === 'merge_branch') return 'write';
   // Web tools (DuckDuckGo search + plain HTTP fetch) are pure reads: they
   // never mutate state, never execute code, and the Rust backend restricts
   // web_fetch to text/html + text/plain content types and strips
@@ -1816,7 +1818,9 @@ export function extractSummarizerFor(config: PureConfig): SummarizeForExtract | 
       .then((res) => res.content);
 }
 
-function createToolAdapter(workspace: string, config: PureConfig, sessionId = '', capabilityHooks?: DynamicCapabilityHooks): ToolAdapter {
+// 返回类型带上两个支级端口：包装层必须逐个透传，否则 CodingAgent 在
+// getDelegate() 上探测不到它们（桌面端 overlay/合并会静默失效）。
+function createToolAdapter(workspace: string, config: PureConfig, sessionId = '', capabilityHooks?: DynamicCapabilityHooks): ToolAdapter & BranchRawFilePort & BranchMergeCommitPort {
   const inner = new TauriToolAdapter(workspace, config.tavilyApiKey, config.serperApiKey, config.city, undefined, sessionId, effectiveProxyUrl(config.proxy), imageGenContextFor(config), config.searxngUrl, capabilityHooks, config.sandboxCommands === true, config.githubMirror, config.customGithubMirror ?? '', extractSummarizerFor(config));
   // A tool is available only when the settings toggle allows it. The caller
   // supplies either the selected user workspace or the session's application
@@ -1831,6 +1835,13 @@ function createToolAdapter(workspace: string, config: PureConfig, sessionId = ''
     getTools: () => inner.getTools().filter((t) => available(t.name)),
     getMetadata: (name) => (available(name) ? inner.getMetadata(name) : undefined),
     getSnapshotPort: () => inner.getSnapshotPort(),
+    // 支级 overlay 的两个端口必须透传：CodingAgent 从 getDelegate() 上探测
+    // 它们（账本基线读取、合并原子写），这层包装漏一个，桌面端开 overlay
+    // 就会在第一次读/第一次合并时炸。
+    readBranchFile: (pathArg, maxBytes) => inner.readBranchFile(pathArg, maxBytes),
+    readCurrent: (pathArg) => inner.readCurrent(pathArg),
+    atomicWrite: (pathArg, content) => inner.atomicWrite(pathArg, content),
+    atomicRemove: (pathArg) => inner.atomicRemove(pathArg),
     execute: async (toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> => {
       const name = toolCall.function.name;
       // 禁用原因分流，错误文案必须说真话（2026-10-31 用户铁律：设置放行了
@@ -5180,6 +5191,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         this.updateAgentActivity(a);
         this.logDelegationSettled(a);
       },
+      // B-P3a-4：merge_branch 改变了支账——同一张卡从「待合并」刷新为剩余数/已合完。
+      onMergeState: (a) => {
+        if (gen !== this.generation) return;
+        this.updateAgentActivity(a);
+      },
     };
     // The plan-card snapshot belongs to this turn only; a follow-up simple
     // task must not re-attach a stale card from a previous complex plan.
@@ -6418,6 +6434,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 后台委派（2026-11-18 档二）：默认开，config.detachDelegations ===
         // false 时退回同步委派（kill switch，不必回退版本）。
         detachDelegations: config.detachDelegations !== false,
+        // B-P3a-2b：支级写账开关的桌面端口（CLI 侧是 PURE_BRANCH_OVERLAY=1）。
+        // 默认关 = 写透；开了以后编辑只进支账，模型用 merge_branch 才落盘。
+        branchOverlay: config.branchOverlay === true,
         // 下层 AGENTS.md 的引擎侧通路：模型真读了哪个文件，那个目录的规则
         // 就进下一轮（请求文本里的路径提示仍是提前量）。conventionsDelivered
         // 是会话级「已进转录」账，跨轮复用后长会话不重复注入同一份规则。

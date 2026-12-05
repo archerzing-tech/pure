@@ -1,6 +1,6 @@
 # 支级隔离与合并契约 × relay 运行中追加阶段：独立设计稿（2026-12）
 
-> 状态：设计稿（**B-P3a-1/2a 与 2b 的原始读口已落，2026-12-04**；B-P3a-2b 的 overlay 包装/结算、B-P3a-3/4、B-P3b 未开工）。已落：`src/shared/branchChangeSet.ts` + 20 例（三路表全部分支、stale 防护、全有或全无、不改入参），`src/coding-agent/branchWriteLedger.ts` + 16 例（基线/上限/摘要，无接线），`src/shared/branchOverlayPort.ts` + 11 例与两面读口（CLI node:fs / GUI read_file 分块 + 拼接）。这些层都不碰会话树。本文只回答「该不该做、做什么」，结论是三拆——**B-P3a 支级写账 + 三路合并契约（推荐先做，纯函数层可测，零行为变化）**、**B-P3b 只有要跑命令的支才开 worktree（条件触发，等真机判例）**、**B-P3c relay 运行中追加阶段（不推荐做，`depends_on` 已覆盖）**。没有 B-P3a 的契约与测试之前，不写任何 `merge_branch` 工具。
+> 状态：设计稿（**B-P3a-1/2a 已落 2026-12-04；B-P3a-2b 的原始读口、读写工具 overlay 包装、结算摘要与 GUI 开关已落；B-P3a-3 的 `merge_branch` 出口（权限闸 + 子代理自合拒绝 + 全有或全无 + 临时写/回滚 + CLI Node 与 GUI Tauri 两面原子写端口）已落 2026-12-05；B-P3a-4 的未合并事实披露（工作台「N 个文件待合并 / 支账已全部合并」，合并后刷新）同日已落；B-P3b/c 未开工**）。已落：`src/shared/branchChangeSet.ts` + 20 例（三路表全部分支、stale 防护、全有或全无、不改入参），`src/coding-agent/branchWriteLedger.ts` + 16 例（基线/上限/摘要；合并成功后按路径划账、账空回收），`src/shared/branchOverlayPort.ts` + 11 例与两面读口（CLI node:fs / GUI read_file 分块 + 拼接），`src/coding-agent/branchToolOverlay.ts`（读/写/替换落账、命令仍看树），`src/shared/branchMergeCommit.ts` + 7 例（prepare → commit → 倒序回滚）与 `src/coding-agent/branchMergeOutlet.ts` + 7 例（call_id 归属、在飞拒绝、部分合并划账）；活动投影带 `changeSet`，合并成功后再推一拍（`onMergeState`）刷新同一张卡。这些层都不碰会话树。本文只回答「该不该做、做什么」，结论是三拆——**B-P3a 支级写账 + 三路合并契约（推荐先做，纯函数层可测，零行为变化）**、**B-P3b 只有要跑命令的支才开 worktree（条件触发，等真机判例）**、**B-P3c relay 运行中追加阶段（不推荐做，`depends_on` 已覆盖）**。契约与测试就位后才落 `merge_branch`：工具、权限闸、执行面与回滚都在 §3.5 约束内，子代理自合在 overlay 工具面直接拒绝。
 > 判据：隔离与合并都属于**物理不变量 + 契约**（[decision-boundary-2026-11.md](decision-boundary-2026-11.md) §四）。「这支的改动要不要落进主树」是模型决策；「怎么落、冲突怎么拦、主树永远不留半成品」是宿主手脚；「指定哪一支要隔离成目录」也只能是模型的显式声明，宿主保物理上限。
 > 依赖：[compaction-cache-orchestration-design-2026-12.md](compaction-cache-orchestration-design-2026-12.md) B-P3 行、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md) §三、[multi-agent-self-evolving-architecture.md](multi-agent-self-evolving-architecture.md) 防缠三原则。取数：读本仓库 v4.11.8 源码（会话级 worktree 4.1/4.4、`FileLockManager`、`FileWriteOwnership`、`relayPipeline`）；没有支级 worktree 的真机判例，本文不把「未验证的收益」写成事实。
 
@@ -93,11 +93,11 @@ export function planMerge(
 - **上限是拒绝、不是截断**：单文件 256KB / 单支 5MB / 200 文件（`BRANCH_OVERLAY_LIMITS`，暂定值），超限一个字节都不收，错误里明说「会话树没被碰过」；基线本身超过 256KB 的路径记 `oversized`，改写时给上限理由，不假装读过。
 - **账里没有「被丢掉」的改动**：`toChangeSet().truncated` 恒 false——超限拒绝而不是静默截断。
 
-**接线缺口（B-P3a-2b，未开工，不能拿本账直接上线）**：
+**接线现状（2026-12-05）**：
 
-1. 读/写工具的 overlay 包装：子代理由引擎拿到的是同一份工具适配器（`ToolRegistry` 的 `subagentExecutor` 与 `parentTools`），要在 `runDelegation` 给每支包一层 `ToolAdapter`（`read_file` 从账里读、`write_file`/`edit_file`/`replace_files` 落账），`execute_command` 仍落会话树。
+1. **读/写工具的 overlay 包装（已落）**：`coding-agent/branchToolOverlay.ts` 在 `runDelegation` 给每支包一层 `ToolAdapter`——`read_file` 先读账，`write_file`/`edit_file`/`replace_files` 落账，`execute_command` 仍交给宿主看会话树；结算体附 `changeSet` 摘要（`notMerged: true`）。开关两面：CLI `PURE_BRANCH_OVERLAY=1`、GUI 设置页 `branchOverlay`（缺省关 = 写透）。
 2. **原始文件端口（已落 2026-12-04）**：基线与「支读自己的写」必须拿字节，不能拿带行号的展示文本。`shared/branchOverlayPort.ts` 把「分块 200 行 + 截断对半拆读 + 拼接」写成纯流程：CLI `NodeToolAdapter.readBranchFile` 走 `node:fs`（二进制嗅探、超限拒绝），GUI `TauriToolAdapter.readBranchFile` 先 `path_info` 拿存在/大小，再用 `read_file` 的显式范围 + `lineNumbers:false` 分块拼回。单行 >2000 字符、块本身超预算、二进制/目录都诚实拒绝，不拼半截基线。
-3. **结算出口**：没有 B-P3a-3 的 `merge_branch` 时，支的写只活在账里、永不落会话树——上线前必须同时有合并出口，或者用显式开关（缺省写透）过渡；否则子代理的产出会静默消失。
+3. **结算出口（已落 2026-12-05）**：`merge_branch(call_id[, paths])` 由父模型显式调用，过 `PermissionManager` 写闸后交给 `BranchMergeOutlet`：在飞/排队支拒绝、未知 `call_id` 列出仍有账的 id、conflict/stale 零写；落盘走 `commitMergePlan`（同目录临时文件 + rename，失败按 prepare 读到的原内容倒序回滚），成功后已合路径从账里划掉、账空收回。宿主端口两面同名实现：Node `readCurrent`/`atomicWrite`/`atomicRemove`（`node:fs`），Tauri `read_file_current`/`write_file_atomic`/`remove_file_atomic`（Windows 走 `MoveFileExW(REPLACE_EXISTING)`）。没有端口的主机诚实拒绝，不退化直写；子代理在 overlay 工具面被直接拒绝自合。
 
 ### 3.2 基线从哪来
 
@@ -127,7 +127,7 @@ export function planMerge(
 | 这支的改动要不要合进会话树 | **模型**：结算体附 `ChangeSet` 摘要（路径数、新增/改/删、冲突预判），模型用 `merge_branch(call_id)` 显式请求；不请求就不合（支账保留到会话结束） |
 | 合哪些路径 | **模型**：可传 `paths` 子集；宿主按子集做三路判定 |
 | 怎么落盘、冲突怎么拦、回滚 | **宿主**：`planMerge` + 临时写 + 回滚；冲突作为诚实错误返回（文件 + 两边摘要），不猜、不自动合并 |
-| 丢弃支账 | **模型**（`discard_branch` 或会话结束清理），破坏性动作要用户可见 |
+| 不合并 / 丢弃支账 | 不调 `merge_branch` 即不合；账随会话结束消失（本轮没有 `discard_branch` 工具） |
 | 上限 / 并发 / 非 git 回退 | **宿主**（物理不变量） |
 
 披露：结算体里只写事实——`change set: 3 files (2 modified, 1 created), not merged`；不写「建议合并」。
@@ -183,9 +183,9 @@ export function planMerge(
 |---|---|---|
 | B-P3a-1（已落 2026-12-04） | `shared/branchChangeSet.ts` 纯函数 + 单测（无接线，20 例） | 三路表全部分支（clean/conflict/delete-vs-modify/stale/empty、同名新建、二进制相等）；不读时钟、不读磁盘、不改入参 |
 | B-P3a-2a（已落 2026-12-04） | 支级写账的账本（基线/上限/摘要，无接线，16 例） | 基线只拍第一次读到的版本；声明与基线不自洽时拒绝；单文件 256KB / 单支 5MB / 200 文件超限拒绝且明说会话树没被碰；账里无静默截断 |
-| B-P3a-2b（读口已落 2026-12-04；包装/结算/合并出口未开工） | 接线：读写工具的 overlay 包装 + 结算摘要；原始读口已落（`shared/branchOverlayPort.ts` + 两面实现） | 支写不落会话树；无支时零开销；`FileLockManager`/`FileWriteOwnership` 行为不变；既有委派用例零回归；上线前必须有 B-P3a-3 的合并出口或显式回退开关 |
-| B-P3a-3 | `merge_branch` 工具（显式请求 + 权限闸 + 全有或全无） | 两支写同一文件：先合 clean、后合 conflict 且主树逐字节不变；running 支上调用 → 诚实错误；合并失败回滚 |
-| B-P3a-4 | 披露与 UI（结算摘要、未合并事实） | 结算体/活动卡都只说事实；模型侧走 `ToolResult`/内部消息，不靠 rail 暗示 |
+| B-P3a-2b（已落 2026-12-05） | 接线：读写工具的 overlay 包装 + 结算摘要 + GUI overlay 开关；原始读口（`shared/branchOverlayPort.ts` + 两面实现） | 支写不落会话树；无支时零开销；`FileLockManager`/`FileWriteOwnership` 行为不变；既有委派用例零回归；开关缺省关 = 写透 |
+| B-P3a-3（已落 2026-12-05） | `merge_branch` 工具（显式请求 + 权限闸 + 全有或全无 + 临时写/回滚）与两面原子写端口 | 两支写同一文件：先合 clean、后合 conflict 且主树逐字节不变；running/排队支上调用 → 诚实错误；中途写失败倒序回滚；子代理自合被拒；Node 与 Tauri 端口各自通过单测 |
+| B-P3a-4（已落 2026-12-05） | 披露与 UI（结算摘要、未合并事实）：工作台卡显示「N 个文件待合并 / 支账已全部合并」，合并后刷新 | 结算体/活动卡都只说事实；模型侧走 `ToolResult`/内部消息；rail 四行卡契约不动 |
 | B-P3b-1 | 委派 `isolate` 声明 + worktree 创建/上限/合并/清理 | 真 git 仓库：两支各自目录、命令互不可见；非 git 拒绝；并发上限排队；`mergeWorktreeBack` 冲突 abort |
 | B-P3c | 不做 | 不加工具；`depends_on` 行为零变化 |
 

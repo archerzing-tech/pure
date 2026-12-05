@@ -194,18 +194,59 @@ export class BranchWriteLedger {
 
   /** 交给 `planMerge` 的账（B-P3a-3 才消费；这里只保证哈希口径同源）。 */
   toChangeSet(epoch = 0): BranchChangeSet {
+    return {
+      callId: this.callId,
+      epoch,
+      changes: this.mergeInput().changes,
+      // truncated 恒 false：超限是拒绝写，不是静默截断——账里没有「被丢掉」的改动。
+      truncated: false,
+    };
+  }
+
+  /** 合并出口要的三方输入：账内改动、支读到的基线版本、支写下的版本。 */
+  mergeInput(): {
+    changes: BranchChange[];
+    base: Map<string, string>;
+    branch: Map<string, string | null>;
+  } {
     const changes: BranchChange[] = [];
+    const base = new Map<string, string>();
+    const branch = new Map<string, string | null>();
     for (const [path, entry] of this.entries) {
-      const base = this.bases.get(path) ?? null;
+      const baseContent = this.bases.get(path) ?? null;
+      if (baseContent !== null) base.set(path, baseContent);
+      branch.set(path, entry.content);
       changes.push({
         path,
+        // 账本只有 create/modify（overlay 不支持删文件）；delete 由 planMerge 的
+        // 三路判定产生，不由账本伪造。
         kind: entry.kind,
-        baseHash: hashChangeContent(base ?? ''),
+        baseHash: hashChangeContent(baseContent ?? ''),
         branchHash: hashChangeContent(entry.content),
       });
     }
     changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    // truncated 恒 false：超限是拒绝写，不是静默截断——账里没有「被丢掉」的改动。
-    return { callId: this.callId, epoch, changes, truncated: false };
+    return { changes, base, branch };
+  }
+
+  /** 账里还有几笔未合并的写。 */
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /**
+   * 合并成功后把已落盘的路径从账里划掉：留下的才是「还没合」的。
+   * 基线一并删除——这笔改动已经结算，之后同路径再写应当重新拍基线。
+   */
+  consume(paths: readonly string[]): BranchOverlaySummary {
+    for (const pathArg of paths) {
+      const key = this.keyOf(pathArg);
+      const entry = this.entries.get(key);
+      if (!entry) continue;
+      this.totalBytes -= byteLength(entry.content);
+      this.entries.delete(key);
+      this.bases.delete(key);
+    }
+    return this.summary();
   }
 }

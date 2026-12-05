@@ -1184,6 +1184,25 @@ export class TauriToolAdapter implements ToolAdapter {
     }, maxBytes);
   }
 
+  // ── 支级合并的落盘端口（B-P3a-3）─────────────────────────────────
+  // 契约在 shared/branchMergeCommit.ts：Rust 侧写同目录临时文件再 rename
+  // 覆盖（Windows 走 MoveFileExW），失败清理临时文件；这里只过桥，不自己
+  // 拼临时文件——渲染层没有原子 rename 可用。
+
+  /** 主树此刻的内容；null = 文件不存在。 */
+  async readCurrent(pathArg: string): Promise<string | null> {
+    const result = await this.call('read_file_current', { workspace: this.workspace, path: pathArg });
+    return result === null || result === undefined ? null : String(result);
+  }
+
+  async atomicWrite(pathArg: string, content: string): Promise<void> {
+    await this.call('write_file_atomic', { workspace: this.workspace, path: pathArg, content });
+  }
+
+  async atomicRemove(pathArg: string): Promise<void> {
+    await this.call('remove_file_atomic', { workspace: this.workspace, path: pathArg });
+  }
+
   /**
    * S2 单请求改写：下载在网络类错误上失败后，若该 URL 有字节一致的官方/机构
    * 镜像端点（codeload / npmmirror …，sourceRewrite 的 t0/t1），把整次下载换到

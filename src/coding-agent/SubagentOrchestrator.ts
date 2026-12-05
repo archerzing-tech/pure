@@ -39,7 +39,9 @@ import { Tags } from './ToolRegistry';
 import { createDefaultVerifier, type Verifier } from './Verifier';
 import { BranchWriteLedger, type BranchOverlaySummary } from './branchWriteLedger';
 import { BranchToolOverlay } from './branchToolOverlay';
+import { BranchMergeOutlet } from './branchMergeOutlet';
 import type { BranchRawFilePort } from '../shared/branchOverlayPort';
+import type { BranchMergeCommitPort } from '../shared/branchMergeCommit';
 import { appendTrace } from '../evolution/trace';
 
 /** Terminal outcome of a subagent, used by the UI to color the badge and by
@@ -156,10 +158,14 @@ export interface SubagentActivity {
   tokensUsed?: number;
   /** Truncated summary of the delegated task (args.prompt/task) for the card header. */
   inputSnippet?: string;
-  /** 分支级继续（第 2 期第三刀）：这一次委派命中了上一条 checkpoint（同参
-   * 重派 → 稳定 sessionId），子引擎走的是 continue 而不是从头 run。血缘/
-   * 续跑徽标的唯一事实来源，随 onStart / onDone 事件一起走。 */
+    /** 分支级继续（第 2 期第三刀）：这一次委派命中了上一条 checkpoint（同参
+   *  重派 → 稳定 sessionId），子引擎走的是 continue 而不是从头 run。血缘/
+   *  续跑徽标的唯一事实来源，随 onStart / onDone 事件一起走。 */
   resumed?: boolean;
+  /** B-P3a-4：支账摘要（只在 overlay 开关打开的支上有）。结算是最终写下的
+   *  事实：`files > 0` = 这些路径还没进会话树；合并成功后会再推一拍更新，
+   *  `files` 归零即「已全部合并」。 */
+  changeSet?: BranchOverlaySummary;
   /** 第 3 期刀 3：命中存档时的断点轮数（随 resumed 一起走，不命中不带），
    *  供宿主出「从第 N 轮接上」的对话流回执——与 probeResumeCheckpoint 同一
    *  事实来源，预检/实际/回执三方不许分叉。 */
@@ -187,6 +193,9 @@ export interface SubagentProgress {
   onTool?: (a: SubagentActivity) => void;
   onDone?: (a: SubagentActivity) => void;
   onError?: (a: SubagentActivity) => void;
+  /** B-P3a-4：结算后的支账变了（`merge_branch` 把部分/全部路径合进了会话树）。
+   *  不是运行事件：同一 callId 的卡从「N 个待合并」改为剩余数或已合完。 */
+  onMergeState?: (a: SubagentActivity) => void;
 }
 
 /** Pure cap: derive a subagent's budget from the parent's so a single subagent
@@ -391,6 +400,9 @@ export interface SubagentOrchestratorConfig {
   branchRawFile?: BranchRawFilePort;
   /** 路径 → 账本键（工作区相对、正斜杠）；缺席按模型给的路径原样记。 */
   branchKeyOf?: (pathArg: string) => string;
+  /** 合并落盘端口（B-P3a-3）：宿主的原子写实现。缺席 = 这个宿主不能合并，
+   *  `merge_branch` 返回诚实错误而不是退化到直接写文件。 */
+  branchCommit?: BranchMergeCommitPort;
   /** Skill 索引注入（2026-11-12，对齐 Anthropic Agent Skills 渐进披露）——
    *  宿主提供与主对话 assemble 同源的 skills 列表（app skills + hub skills），
    *  spawn 时实时解析一次：同回合刚装的 skill（loadAppSkills 的 30s TTL 窗口
@@ -424,9 +436,14 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
    *  从批准前到结算保持同一个。 */
   private readonly queuedAgentIds = new Map<string, string>();
   /** 支级写账（B-P3a-2b）：callId → 账本。设计稿要求保留到会话结束
-   *  （合并出口 B-P3a-3 还要在这里取账）；本轮没有合并工具，账本随编排器
-   *  生命周期。 */
+   *  （合并出口 B-P3a-3 还要在这里取账）；合并成功的路径会从账里划掉，
+   *  账空了就收回。 */
   private readonly branchLedgers = new Map<string, BranchWriteLedger>();
+  /** merge_branch 的执行面：账本查找/在飞判定/划账/原子写端口都从这里取。 */
+  private readonly branchMergeOutlet: BranchMergeOutlet;
+  /** B-P3a-4：每支最近一拍活动快照。合并发生在结算之后，要把「账已变」
+   *  推回同一张卡，得有一份 agentName/agentId/sequence 的底稿。 */
+  private readonly lastActivities = new Map<string, SubagentActivity>();
 
   /** 这一支的写账摘要（B-P3a-2b；未来 merge_branch 在这里取账）。 */
   branchSummary(callId: string): BranchOverlaySummary | undefined {
@@ -479,6 +496,50 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
 
   constructor(config: SubagentOrchestratorConfig) {
     this.config = config;
+    this.branchMergeOutlet = new BranchMergeOutlet({
+      port: config.branchCommit,
+      ledger: (callId) => this.branchLedgers.get(callId),
+      isRunning: (callId) => this.isBranchLive(callId),
+      listCallIds: () => [...this.branchLedgers.keys()],
+      dropLedger: (callId) => { this.branchLedgers.delete(callId); },
+      onMerged: (callId, remaining) => this.noteBranchMerged(callId, remaining),
+    });
+  }
+
+  /** merge_branch 的执行面（B-P3a-3）：ToolRegistry 在权限闸之后按名转发。
+   *  在飞/排队判定含后台支与同参重派别名——账本还在动的时候不能合。 */
+  async executeMerge(toolCall: ToolCall, _signal?: AbortSignal): Promise<ToolResult> {
+    return this.branchMergeOutlet.executeMerge(toolCall);
+  }
+
+  /** B-P3a-4：合并后把支账的新状态推回活动卡（stale 的「待合并」不能留在
+   *  屏幕上）。sequence 必须大于上一拍，否则宿主的 mergeAgentActivity 会丢。 */
+  private noteBranchMerged(callId: string, remaining: BranchOverlaySummary): void {
+    const last = this.lastActivities.get(callId);
+    if (!last) return;
+    const update: SubagentActivity = {
+      ...last,
+      changeSet: remaining,
+      sequence: (last.sequence ?? 0) + 1,
+      lastUpdatedAt: Date.now(),
+    };
+    if (remaining.files === 0) this.lastActivities.delete(callId);
+    else this.lastActivities.set(callId, update);
+    try {
+      this.config.progress?.onMergeState?.(update);
+    } catch {
+      // 宿主 UI 失败不阻断合并结果。
+    }
+  }
+
+  /** 这一支是否还没结算（在飞 / 排队起飞 / 后台在跑）。 */
+  private isBranchLive(callId: string): boolean {
+    const entry = this.branches.get(callId);
+    if (entry) {
+      const state = entry.machine.state();
+      if (state === 'delegating' || state === 'running' || state === 'pausing') return true;
+    }
+    return this.isTakeoffPending(callId);
   }
 
   register(def: SubagentDefinition): void {
@@ -1106,8 +1167,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       extra: Partial<SubagentActivity> = {},
     ): void => {
       if (!cb) return;
+      const payload = { ...activity(), ...extra };
+      // B-P3a-4：留最近一拍，合并成功后靠它把账的新状态推回同一张卡。
+      this.lastActivities.set(toolCall.id, payload);
       try {
-        cb({ ...activity(), ...extra });
+        cb(payload);
       } catch {
         // Host UI failed to render — ignore so the subagent keeps working.
       }
@@ -1218,6 +1282,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       ? new BranchWriteLedger(toolCall.id, this.config.branchKeyOf)
       : undefined;
     if (ledger) this.branchLedgers.set(toolCall.id, ledger);
+    // B-P3a-4：结算体与活动卡共用同一份账摘要（只说事实，不写「建议合并」）。
+    const ledgerNote = (): Partial<SubagentActivity> => (ledger ? { changeSet: ledger.summary() } : {});
     const branchTools = ledger && this.config.branchRawFile && this.config.parentTools
       ? new BranchToolOverlay(this.config.parentTools, this.config.branchRawFile, ledger)
       : this.config.parentTools;
@@ -1486,7 +1552,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
           finalOutput = this.partialOutputFrom(event.payload) ?? finalOutput;
           await persist('subagent_completed', event.payload.messages, event.payload.turnCount ?? 0);
           machine.apply('complete');
-          emit(progress?.onDone, { success: true, output: finalOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+          emit(progress?.onDone, { success: true, output: finalOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
           return {
             id: toolCall.id,
             toolName: def.name,
@@ -1538,7 +1604,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               // "Error: undefined" 喂给父模型、触发失败策略、让汇总把
               // "已暂停/已取消"写成"分支挂了"。success:true + outcome 标识
               // 才是这套语义的正名；reason 留给模型，summary 留给界面。
-              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
               return {
                 id: toolCall.id,
                 toolName: def.name,
@@ -1567,7 +1633,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               // 界面的静音标识（灰卡 ⏸，不是红 ✗）；reason 对整轮暂停是
               // "恢复后同参重派即断点续跑"，对点名暂停是"别重派，等用户
               // 发话"。
-              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
               return {
                 id: toolCall.id,
                 toolName: def.name,
@@ -1603,7 +1669,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               // 取消≠失败（与用户叫停/暂停同一把尺子）：emit success 让卡片
               // 灰 ⏸ 而不是红 ✗；reason 仍如实告诉父模型这支被取消、可续跑。
               // 部分产出不入账（机制强制，同上两路）：不带 finalOutput。
-              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+              emit(progress?.onDone, { success: true, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
               return {
                 id: toolCall.id,
                 toolName: def.name,
@@ -1612,7 +1678,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
                 duration: done(0),
               };
             }
-            emit(progress?.onDone, { success: false, error: timeoutNote, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+            emit(progress?.onDone, { success: false, error: timeoutNote, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
             return {
               id: toolCall.id,
               toolName: def.name,
@@ -1631,7 +1697,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
             continue segmentLoop;
           }
           machine.apply('fail', { failCause: 'error' });
-          emit(progress?.onDone, { success: false, error: event.payload.reason, output: finalOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()] });
+          emit(progress?.onDone, { success: false, error: event.payload.reason, output: finalOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
           // A non-abort Interrupted (failure-policy stop, or the LAST slice's
           // budget exhaustion) is a REAL failure — report it as such to the
           // parent instead of falling through to the success result below
