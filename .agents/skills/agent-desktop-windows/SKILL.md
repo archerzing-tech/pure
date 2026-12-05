@@ -29,6 +29,26 @@ Use `$env:NAME = 'value'` for environment variables.
 Windows PowerShell 5.1 drops the double quotes in a JSON argument: pass `($json -replace '"','\"')` to `batch`, which has no stdin or file route.
 PowerShell appends a line ending to piped text, so `--stdin` keeps it; use `cmd /c "agent-desktop set-value '<ref>' --stdin < file.txt"` for exact text.
 
+## 找要操作的程序（Windows 11 商店应用）
+
+`agent-desktop launch` 只认绝对路径，或 System32 / Windows 目录下的裸名。记事本、
+画图这类系统应用在 Windows 11 上是 Store 包：`notepad.exe` 不在
+`C:\Windows\System32`，`C:\Program Files\WindowsApps` 默认也读不进去。
+不要用 `Get-ChildItem` 递归搜盘找路径，先试执行别名：
+
+```
+%LOCALAPPDATA%\Microsoft\WindowsApps\notepad.exe
+```
+
+一行 `Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\notepad.exe"` 确认存在，
+存在就直接 `launch` 这个绝对路径。别名不存在时改用
+`agent-desktop open-system-surface start-menu`，从开始菜单打开后用
+`desktop_list_apps` 取窗口，不要继续拼路径猜。
+
+`launch` 默认不要带 `--activate`：它要抢焦点、把窗口提到最前，headless 策略会
+直接拒绝（`POLICY_DENIED` / `focus_steal`），白跑一次还得再调一次。去掉这个
+参数就能启动；要用户看见窗口是另一件事，等用户明说再说。
+
 ## Platform behavior
 
 - A covered window can be driven headless; minimized controls report offscreen.
