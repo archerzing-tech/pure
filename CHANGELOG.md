@@ -4,6 +4,21 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.11.9
+
+**支级写账有了合并出口：子代理的改动可以显式合回会话树**
+
+此前 overlay 打开后，子代理的编辑只停在支账里，没有工具能把它们落进会话树；桌面端也缺原子写通道，开关只能靠 CLI 环境变量。这一版补齐 B-P3a 的合并链路与两面端口：
+
+- `merge_branch` 工具：父模型显式请求并按 `call_id` 取账，可传 `paths` 子集；写动作过权限闸，在飞/排队中的支拒绝合并，冲突/stale 一个字节都不写。
+- 落盘全有或全无：先读原内容，再写同目录临时文件 + rename，任一步失败倒序回滚；CLI（node:fs）与桌面端（Tauri IPC）各自实现端口，Windows 用 `MoveFileExW(REPLACE_EXISTING)` 覆盖已有文件。
+- 合并成功后已合路径从账里划掉、账空收回；子代理在 overlay 工具面被拒绝自合，只有父模型能请求。
+- 桌面端 Settings → General 新增 branch overlay 开关，与 `PURE_BRANCH_OVERLAY=1` 同义；工具适配器包装层补透传读口与原子写端口。
+- 未合并事实进入活动投影：Agent 工作台显示「N 个文件待合并 / 支账已全部合并」，合并后实时刷新。
+- 文档同步 B-P3a-2b/3/4 的状态行与分期表；补齐 4.11.9 的 Cargo/Tauri 版本号。
+
+验收：`bun run typecheck`、`bun run lint:conventions`、`cargo check`、原子端口单测与 `bun run build` 通过；全量 `bun test` 6145 pass / 4 skip / 1 例并发超时（`term_alias draft` 单跑 45ms 通过，属已知负载抖动）。
+
 ## v4.11.8
 
 **压缩改看命中而不是死守水位；委派能声明依赖并排队起飞**
