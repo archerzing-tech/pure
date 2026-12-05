@@ -820,6 +820,30 @@ function mcpProxyUrl(config: PureConfig | null): string {
   return base ? netRouteSurfacePair('mcp', base).proxyUrl : '';
 }
 
+/** MCP 工具的 tools/call 结果正文：content 里逐个 part 取 text（resource
+ *  part 取它内嵌的 text），拼不成正文才退回 JSON。只服务 UI 展示——模型
+ *  拿到的始终是原始结果对象，这里不改协议语义。 */
+export function mcpContentText(rawResult: object): string {
+  const parts = (rawResult as { content?: unknown }).content;
+  if (Array.isArray(parts)) {
+    const lines: string[] = [];
+    for (const part of parts) {
+      if (typeof part === 'string') { lines.push(part); continue; }
+      if (!part || typeof part !== 'object') continue;
+      const p = part as { text?: unknown; resource?: { text?: unknown } };
+      if (typeof p.text === 'string') lines.push(p.text);
+      else if (typeof p.resource?.text === 'string') lines.push(p.resource.text);
+    }
+    const text = lines.join('\n').trim();
+    if (text) return text;
+  }
+  try {
+    return JSON.stringify(rawResult).slice(0, 4000);
+  } catch {
+    return '';
+  }
+}
+
 function buildModelIdentity(config: PureConfig | null): { provider: string; model: string } | undefined {
   const provider = config?.provider?.trim();
   if (!provider) return undefined;
@@ -8407,7 +8431,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 // "[object Object]" from the object-stringify fallback.
                 : 'output' in rawResult
                   ? String((rawResult as { output?: unknown }).output ?? '')
-                  : String(rawResult ?? '')
+                  // MCP 的 tools/call 结果是 { content: [{type:'text', text}] }，
+                  // 既没有 summary 也没有 output；落到 String(object) 就只剩
+                  // "[object Object]"，桌面类工具的证据（快照、版本、错误说明）
+                  // 在工具行里全丢。这里按 content 取正文，取不到再序列化。
+                  : 'content' in rawResult
+                    ? mcpContentText(rawResult)
+                    : String(rawResult ?? '')
               : String(rawResult ?? '');
             // 消化笔记登记（2026-10-15）：大结果记 tool+体量，供工具间隔卡与
             // 首字卡点名「正在消化 read_file 的结果」；小结果不值得点名，

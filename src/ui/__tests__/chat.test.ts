@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { parseToolCallBuffer, shouldCopyAssistantBubbleTarget, copyAssistantBubbleText, bindUserBubbleSelectAll, renderUserImageAttachments, pickHistoryMessages, mergeTranscriptWithTurn, BASE_SYSTEM_PROMPT, shouldCancelForEscape, sanitizeInterruptedReason, isConfirmationReply, isLightShapedTurn } from '../chat';
+import { parseToolCallBuffer, shouldCopyAssistantBubbleTarget, copyAssistantBubbleText, bindUserBubbleSelectAll, renderUserImageAttachments, pickHistoryMessages, mergeTranscriptWithTurn, BASE_SYSTEM_PROMPT, shouldCancelForEscape, sanitizeInterruptedReason, isConfirmationReply, isLightShapedTurn, mcpContentText } from '../chat';
 import { turnShape } from '../../coding-agent/turnRoute';
 import { limitStoredMessages, MAX_PERSISTED_MESSAGES } from '../store';
 import type { Message, LLMAdapter, LLMResponse } from '../../shared/types';
@@ -3092,5 +3092,25 @@ describe('交付修复轮思考升档', () => {
     expect(body).toContain('let repairLlm: LLMAdapter | undefined;');
     expect(body).toContain('catch (err)');
     expect(body).toContain('沿用主适配器');
+  });
+});
+
+describe('mcpContentText：MCP 工具结果的可读正文', () => {
+  it('取 content 里的 text part，多段用换行拼接', () => {
+    expect(mcpContentText({ content: [{ type: 'text', text: '第一段' }, { type: 'text', text: '第二段' }] })).toBe('第一段\n第二段');
+  });
+
+  it('resource part 取它内嵌的 text', () => {
+    expect(mcpContentText({ content: [{ type: 'resource', resource: { uri: 'file:///a', text: '资源正文' } }] })).toBe('资源正文');
+  });
+
+  it('没有 content 时退回 JSON，而不是 [object Object]', () => {
+    const out = mcpContentText({ version: '1.4.0', ok: true });
+    expect(out).toBe('{"version":"1.4.0","ok":true}');
+    expect(out).not.toBe('[object Object]');
+  });
+
+  it('content 里没有可用文本时同样退回 JSON', () => {
+    expect(mcpContentText({ content: [{ type: 'image', data: 'AAA' }] })).toBe('{"content":[{"type":"image","data":"AAA"}]}');
   });
 });
