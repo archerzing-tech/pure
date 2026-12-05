@@ -782,6 +782,7 @@
                 </div>
 
                 <!-- ── Installed app skills: ~/.pure/skills + <workspace>/.agents/skills ── -->
+                <input id="app-skills-search" class="setting-input list-search" hidden type="text" data-i18n-placeholder="skills.installed.searchPlaceholder" placeholder="搜索技能（名称/描述）" autocomplete="off" spellcheck="false" />
                 <div class="settings-section">
                   <div class="setting-row">
                     <div class="setting-info">
@@ -791,6 +792,7 @@
                   </div>
                   <div id="skills-dir-rows"></div>
                   <div id="app-skills-list"></div>
+                  <div id="app-skills-search-empty" class="mcp-server-empty hidden"></div>
                 </div>
 
                 <!-- ── Skill Hub: install third-party skills from open-source
@@ -1015,8 +1017,10 @@
               <div class="settings-page" data-page="mcp">
                 <h2 class="settings-page-title" data-i18n="mcp.title">MCP Servers</h2>
                 <p class="settings-page-desc" data-i18n="mcp.desc">Connect to Model Context Protocol servers for extended tools</p>
+                <input id="mcp-search" class="setting-input list-search" hidden type="text" data-i18n-placeholder="mcp.searchPlaceholder" placeholder="搜索 MCP（名称/命令/工具）" autocomplete="off" spellcheck="false" />
                 <div class="settings-section">
                   <div id="mcp-server-list"></div>
+                  <div id="mcp-search-empty" class="mcp-server-empty hidden"></div>
                   <p class="setting-hint mcp-probe-hint" data-i18n="mcp.tools.probeHint">「查看工具」会临时启动一次服务器进程、取完列表就关掉；第一次跑 npx 之类的命令可能要多等一会儿。</p>
                   <div id="mcp-add-form" class="mcp-add-form hidden">
                     <div class="mcp-form-row">

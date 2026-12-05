@@ -524,6 +524,12 @@ export class SettingsPanel {
 
     const renderInstalled = () => this.renderInstalledHubSkills();
 
+    // 列表简易搜索：MCP 卡片与已安装技能卡片按当前关键字收起来。
+    const mcpSearchEl = document.getElementById('mcp-search') as HTMLInputElement | null;
+    mcpSearchEl?.addEventListener('input', () => this.applyMcpSearch());
+    const skillSearchEl = document.getElementById('app-skills-search') as HTMLInputElement | null;
+    skillSearchEl?.addEventListener('input', () => this.applySkillsSearch());
+
     // Filter the browsed skill cards by name/description as the user types.
     const hubFilterEl = document.getElementById('hub-filter') as HTMLInputElement | null;
     hubFilterEl?.addEventListener('input', () => {
@@ -2795,6 +2801,30 @@ export class SettingsPanel {
     // Login states come from the token store (async); the first render of a
     // panel open triggers one fetch, later renders reuse the cached verdict.
     if (!this.mcpLoginStatesLoaded) void this.refreshMcpLoginStates();
+
+    // 搜索框里的关键字在重建 innerHTML 后要重新落一遍，否则探测/删除一次
+    // 就会把收起来的卡片全部放出来。
+    this.applyMcpSearch();
+  }
+
+  /** MCP 列表的简易搜索：只翻 hidden，不重建 DOM（重建会丢探测结果）。
+   *  匹配整张卡片的文本，所以除名称和命令外，探到过的工具名也能搜到。 */
+  private applyMcpSearch(): void {
+    const input = document.getElementById('mcp-search') as HTMLInputElement | null;
+    const list = document.getElementById('mcp-server-list');
+    if (!input || !list) return;
+    const query = input.value.trim().toLowerCase();
+    let visible = 0;
+    list.querySelectorAll<HTMLElement>('.mcp-server-card').forEach((card) => {
+      const match = !query || (card.textContent ?? '').toLowerCase().includes(query);
+      card.hidden = !match;
+      if (match) visible += 1;
+    });
+    const empty = document.getElementById('mcp-search-empty');
+    if (empty) {
+      empty.textContent = t('mcp.searchEmpty');
+      empty.hidden = visible > 0 || query === '';
+    }
   }
 
   /** Second row of an MCP server card: probe button → probing state → tool
@@ -3090,6 +3120,7 @@ export class SettingsPanel {
       dirsEl.innerHTML = '';
       listEl.innerHTML = `<div class="mcp-server-empty" data-i18n="skills.installed.browserEmpty">浏览器模式下读不到本机技能目录，用桌面版就能看到</div>`;
       applyTranslations();
+      this.applySkillsSearch();
       return;
     }
 
@@ -3136,6 +3167,7 @@ export class SettingsPanel {
     if (entries.length === 0) {
       listEl.innerHTML = `<div class="mcp-server-empty" data-i18n="skills.installed.empty">这里还没有技能。把含 SKILL.md 的文件夹放进下面的目录，或者在聊天里让助手用 install_agent_skill 装一个。</div>`;
       applyTranslations();
+      this.applySkillsSearch();
       return;
     }
     const sourceBadge = (source?: string) => source === 'project'
@@ -3170,6 +3202,27 @@ export class SettingsPanel {
       });
     });
     applyTranslations();
+    this.applySkillsSearch();
+  }
+
+  /** 已安装技能列表的简易搜索：同 MCP，只翻 hidden。匹配整张卡片的文本，
+   *  所以名称、描述里的词都能命中。 */
+  private applySkillsSearch(): void {
+    const input = document.getElementById('app-skills-search') as HTMLInputElement | null;
+    const list = document.getElementById('app-skills-list');
+    if (!input || !list) return;
+    const query = input.value.trim().toLowerCase();
+    let visible = 0;
+    list.querySelectorAll<HTMLElement>('.app-skill-card').forEach((card) => {
+      const match = !query || (card.textContent ?? '').toLowerCase().includes(query);
+      card.hidden = !match;
+      if (match) visible += 1;
+    });
+    const empty = document.getElementById('app-skills-search-empty');
+    if (empty) {
+      empty.textContent = t('skills.installed.searchEmpty');
+      empty.hidden = visible > 0 || query === '';
+    }
   }
 
   // ── Skills page: AGENTS.md conventions diagnostics ──

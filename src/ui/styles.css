@@ -6037,6 +6037,34 @@ textarea.ask-user-input {
   color: var(--danger, #e5484d);
 }
 
+/* ── 列表简易搜索（MCP / 已安装技能）──
+   只翻 hidden，不重建列表：重建会丢探到的工具列表。
+   卡片自带 display:flex，会盖掉 UA 的 [hidden]{display:none}，必须显式写。 */
+/* 用元素 + 类提高特异性：全局 .setting-input 在文件后面（width/flex 都是 220px），
+   同特异性的后写规则会把它盖回来。 */
+input.list-search {
+  display: block;
+  width: 100%;
+  /* 全局 .setting-input 是给横向 setting-row 写的 width/flex-basis 220px，
+     放进纵向 flex 里 basis 会变成 220px 高（这里就踩过一次）——所以它只能
+     单独摆在列表卡片外面，宽度也在这里显式收回。 */
+  flex: 0 0 auto;
+  max-width: 420px;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0 0 12px;
+}
+/* 暂时不在 UI 上露出来（2026-12-05 用户要求先隐藏），代码留着；
+   上面的 display:block 会盖掉 UA 的 [hidden]{display:none}，所以显式写。 */
+input.list-search[hidden] {
+  display: none;
+}
+.mcp-server-card[hidden],
+.app-skill-card[hidden],
+.mcp-server-empty[hidden] {
+  display: none;
+}
+
 /* ── MCP Server List ── */
 #mcp-server-list {
   min-height: 60px;
