@@ -6058,10 +6058,15 @@ textarea.ask-user-input {
 
 .mcp-server-card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 10px;
   min-height: 68px;
-  padding: 13px 14px;
+  /* 列表有 max-height（420px），flex 子项默认会被压扁：卡片高度算到 124px，
+     内容（探到的 75 个工具芯片）却要 209px，多出来的部分溢出到下一张卡身上，
+     看起来就是两张卡叠在一起。卡片必须按内容撑高，让列表自己滚动。 */
+  flex-shrink: 0;
+  padding: 16px 20px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   background: var(--bg);
@@ -6125,6 +6130,9 @@ textarea.ask-user-input {
   cursor: pointer;
   color: var(--text-tertiary);
   padding: 4px;
+  /* 卡片改成按内容撑高后，X 跟名称行对齐才不显得悬在半空。 */
+  margin-top: -2px;
+  flex-shrink: 0;
   border-radius: 4px;
   display: flex;
   transition: all var(--transition);
@@ -6138,7 +6146,7 @@ textarea.ask-user-input {
 /* ── MCP per-server tool probe (查看工具) ── */
 
 .mcp-server-tools {
-  margin-top: 6px;
+  margin-top: 10px;
   min-width: 0;
 }
 
