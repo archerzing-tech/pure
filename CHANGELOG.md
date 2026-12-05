@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.12.1
+
+**Windows 上的 MCP 从「能配不能跑」修到全链路可用**
+
+这一版把 agent-desktop 真机测出来的 MCP 问题按根因修完：设置页「查看工具」报 `spawn bunx: program not found`，同一行配置在 CLI 里却能跑——CLI 走 shell、shell 补 PATHEXT，Rust 的 CreateProcess 不补。现在 spawn 前先用同一份注入 PATH 按 PATHEXT 解析，命中 `.cmd/.bat` 走 `cmd /C`，并跳过 nvm 目录里那只无扩展名的 unix 脚本；`augmented_mcp_path` 也改成按平台取分隔符（Windows 用 `;`，旧实现恒用 `:` 让整串被当成一个目录，注入的运行时目录全部失效）。内置 web-search 在 Windows 上改用 `npx`（bun 1.4.3 的 bunx 垫片解析不了 `#!/usr/bin/env -S`），只迁「仍是旧默认」的那条命令，用户改过的不动，config 版本 18。
+
+工具结果不再是一句 `[object Object]`：MCP 的 `tools/call` 返回 `{content:[…]}`，取文本的链条按 `content[].text` 拼正文，拼不出来才退回 JSON。
+
+界面两处：MCP 卡片改为按内容撑高（列表有 420px 上限且是 flex 列，卡片默认会被压扁，探到 75 个工具的服务器高度算到 124px、内容要 209px，多出的部分直接画到下一张卡上），内边距一并放宽；左栏对话大纲刻度尺的出场门槛从两屏提到三屏（严格大于）。另给 MCP / 已安装技能列表加了按文本过滤的搜索，入口这一版先隐藏，逻辑与文案已就位。
+
+验收：`bun run typecheck`、`bun test src/ui/__tests__/transcriptOutline.test.ts`（13 pass）、`bun test src/ui/__tests__/configMigration.test.ts`（29 pass）、`cargo test mcp::resolve_tests`（4 pass）通过；重建 Windows release 包后真机复核：设置页 web-search 3 个工具、agent-desktop 75 个工具，卡片无溢出/重叠，`~/.pure/config.json` 由 v17 迁到 v18。
+
 ## v4.12.0
 
 **要跑测试的支有了自己的 git 工作树**
