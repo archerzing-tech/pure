@@ -5,7 +5,7 @@
 // 请求被一个陈旧的地址（如阿里百炼）劫持。
 
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { loadConfig, invalidateConfigCache, STORAGE_KEY, type PureConfig } from '../config';
+import { loadConfig, invalidateConfigCache, STORAGE_KEY, type PureConfig, upgradeWebSearchCommand, defaultWebSearchCommand } from '../config';
 
 const mem: Record<string, string> = {};
 
@@ -48,7 +48,7 @@ describe('config v10 migration — legacy global Base URL', () => {
     const cfg = loadConfig()!;
     expect(cfg.baseURL).toBe('');
     expect(cfg.providerOverrides).toEqual({});
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('moves a non-default global Base URL to the active built-in override', () => {
@@ -61,7 +61,7 @@ describe('config v10 migration — legacy global Base URL', () => {
     const cfg = loadConfig()!;
     expect(cfg.baseURL).toBe('');
     expect(cfg.providerOverrides.glm?.baseURL).toBe('https://my-gateway.example.com/v1');
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('never overwrites an existing override during migration', () => {
@@ -85,7 +85,7 @@ describe('config v10 migration — legacy global Base URL', () => {
     const cfg = loadConfig()!;
     expect(cfg.baseURL).toBe('');
     expect(cfg.providerOverrides).toEqual({});
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('persists the migrated config back to storage (idempotent re-read)', () => {
@@ -95,13 +95,13 @@ describe('config v10 migration — legacy global Base URL', () => {
     });
     loadConfig();
     const persisted = JSON.parse(mem[STORAGE_KEY]!) as PureConfig;
-    expect(persisted.configVersion).toBe(17);
+    expect(persisted.configVersion).toBe(18);
     expect(persisted.baseURL).toBe('');
     expect(persisted.providerOverrides.qwen?.baseURL).toBe('https://gateway.example.com/v1');
     // A second read must not re-migrate or change anything.
     invalidateConfigCache();
     const again = loadConfig()!;
-    expect(again.configVersion).toBe(17);
+    expect(again.configVersion).toBe(18);
     expect(again.baseURL).toBe('');
     expect(again.providerOverrides.qwen?.baseURL).toBe('https://gateway.example.com/v1');
   });
@@ -117,7 +117,7 @@ describe('config v10 migration — legacy global Base URL', () => {
     mem[STORAGE_KEY] = JSON.stringify(v13);
     const cfg = loadConfig()!;
     expect(cfg.providerOverrides.qwen?.baseURL).toBe('https://mirror.example.com/v1');
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     // v14: long-task auto-continue becomes default-on for existing configs.
     expect(cfg.autoContinue).toBe(true);
     // Migrated → persisted; a re-read is stable and does NOT re-flip an
@@ -129,7 +129,7 @@ describe('config v10 migration — legacy global Base URL', () => {
     invalidateConfigCache();
     const explicitOff = loadConfig()!;
     expect(explicitOff.autoContinue).toBe(false);
-    expect(explicitOff.configVersion).toBe(17);
+    expect(explicitOff.configVersion).toBe(18);
   });
 
   it('chains older migrations (v1 → v11) without breaking the final state', () => {
@@ -141,7 +141,7 @@ describe('config v10 migration — legacy global Base URL', () => {
       toolBrowser: false, // pre-v2 decorative false must be restored
     });
     const cfg = loadConfig()!;
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     expect(cfg.toolBrowser).toBe(true); // v2 restored the real gate
     expect(cfg.baseURL).toBe(''); // v10 scrubbed the global field
     expect(cfg.providerOverrides.glm?.baseURL).toBe('https://gateway.example.com/v1');
@@ -164,7 +164,7 @@ describe('config v11 migration — scrub registry-default override leftovers', (
     });
     const cfg = loadConfig()!;
     expect(cfg.providerOverrides).toEqual({});
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('removes a cross-provider default (DashScope URL sitting on DeepSeek)', () => {
@@ -258,7 +258,7 @@ describe('config v12 migration — DeepSeek is ONE provider', () => {
     // v16 (2026-09-21) turns the command sandbox off ONCE — the flag never
     // had a Settings toggle, so the persisted `true` was gatherForm
     // backfill, not a deliberate choice.
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     expect(cfg.sandboxCommands).toBe(false);
     // Deliberate opt-outs for the OTHER flipped defaults stay byte-identical
     // (v14 flipped auto-continue once, v15 flipped auto-allow once) — v16
@@ -275,7 +275,7 @@ describe('config v12 migration — DeepSeek is ONE provider', () => {
     const cfg = loadConfig()!;
     // v17（2026-10-31）只翻旧默认 githubMirror 'direct' → 'auto'；fixture 里
     // 没有 githubMirror（并入默认即 'auto'），所以其余一字不动。
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     expect(cfg.githubMirror).toBe('auto');
     // Even a hand-edited sandbox opt-in (the flag's only entry point) is
     // preserved as-is.
@@ -284,11 +284,11 @@ describe('config v12 migration — DeepSeek is ONE provider', () => {
     expect(cfg.permissionMode).toBe('confirm');
   });
 
-  it('stays put when the config is already at v17', () => {
-    const raw = JSON.stringify({ configVersion: 17, provider: 'glm', model: 'glm-5.2', autoContinue: false, permissionMode: 'confirm', autoPermWrite: false, autoPermCmd: false, sandboxCommands: true, githubMirror: 'direct' });
+  it('stays put when the config is already at v18', () => {
+    const raw = JSON.stringify({ configVersion: 18, provider: 'glm', model: 'glm-5.2', autoContinue: false, permissionMode: 'confirm', autoPermWrite: false, autoPermCmd: false, sandboxCommands: true, githubMirror: 'direct' });
     mem[STORAGE_KEY] = raw;
     const cfg = loadConfig()!;
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     // Already at the newest schema → no rewrite; even the explicit accel-off
     // choice saved after the migration is preserved.
     expect(cfg.githubMirror).toBe('direct');
@@ -312,7 +312,7 @@ describe('config v15 migration — authorization prompts off by default', () => 
     expect(cfg.permissionMode).toBe('auto');
     expect(cfg.autoPermWrite).toBe(true);
     expect(cfg.autoPermCmd).toBe(true);
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('never downgrades an explicit stronger choice (restricted stays)', () => {
@@ -321,7 +321,7 @@ describe('config v15 migration — authorization prompts off by default', () => 
     seedConfig({ provider: 'deepseek-openai', permissionMode: 'restricted' });
     const cfg = loadConfig()!;
     expect(cfg.permissionMode).toBe('restricted');
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
   });
 
   it('does not re-flip a deliberate opt-out saved after the migration', () => {
@@ -338,7 +338,7 @@ describe('config v15 migration — authorization prompts off by default', () => 
     expect(optOut.permissionMode).toBe('confirm');
     expect(optOut.autoPermWrite).toBe(false);
     expect(optOut.autoPermCmd).toBe(false);
-    expect(optOut.configVersion).toBe(17);
+    expect(optOut.configVersion).toBe(18);
   });
 });
 
@@ -350,7 +350,7 @@ describe('config v17 migration — GitHub 加速默认智能 auto', () => {
     seedConfig({ provider: 'glm', githubMirror: 'direct' });
     const cfg = loadConfig()!;
     expect(cfg.githubMirror).toBe('auto');
-    expect(cfg.configVersion).toBe(17);
+    expect(cfg.configVersion).toBe(18);
     // 迁移落盘后用户显式关（direct）→ configVersion 已 17 → 不再翻。
     mem[STORAGE_KEY] = JSON.stringify({ ...JSON.parse(mem[STORAGE_KEY]!), githubMirror: 'direct' });
     invalidateConfigCache();
@@ -389,5 +389,32 @@ describe('phaseModels — 9.2 按阶段模型路由的加载清洗', () => {
 
     seedConfig({ provider: 'glm', phaseModels: {} });
     expect(loadConfig()!.phaseModels).toBeUndefined();
+  });
+});
+
+describe('web-search 内置命令的平台默认值（v18 迁移）', () => {
+  // bun 1.4.3 的 bunx 垫片在 Windows 上跑不动 @sthbryan/web-search-mcp
+  // （包 bin 的 `#!/usr/bin/env -S` shebang），npx 能起——默认值必须分平台。
+  const legacy = { name: 'web-search', transport: 'stdio' as const, command: ['bunx', '-y', '@sthbryan/web-search-mcp'] };
+
+  it('Windows 上把仍是旧默认的 bunx 换成 npx', () => {
+    const [out] = upgradeWebSearchCommand([legacy], true);
+    expect(out.command).toEqual(['npx', '-y', '@sthbryan/web-search-mcp']);
+  });
+
+  it('Windows 上用户改过的命令不动', () => {
+    const custom = { ...legacy, command: ['npx', '-y', '@other/web-search-mcp', '--port', '7070'] };
+    const [out] = upgradeWebSearchCommand([custom], true);
+    expect(out.command).toEqual(custom.command);
+  });
+
+  it('非 Windows 原样返回，不引入 npx 依赖', () => {
+    const [out] = upgradeWebSearchCommand([legacy], false);
+    expect(out.command).toEqual(legacy.command);
+  });
+
+  it('默认命令按平台取值', () => {
+    expect(defaultWebSearchCommand(true)[0]).toBe('npx');
+    expect(defaultWebSearchCommand(false)[0]).toBe('bunx');
   });
 });

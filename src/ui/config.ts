@@ -5,6 +5,7 @@
 // into the eager bundle — the panel itself is lazy-loaded on first open.
 
 import { isTauriRuntime, loadTauriCore } from '../shared/tauri';
+import { isWindowsPlatform } from '../shared/backgroundCommand';
 import { SECRET_KEY } from '../adapter/rust/RustLLMAdapter';
 import { DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from './autoContinue';
 import { customProviderFor, defaultModelFor, isProviderId, providerDef, providerOverrideFor, PROVIDERS, isLocalEndpoint, type CustomProvider, type ProviderId, type ProviderOverride } from '../shared/providers';
@@ -327,13 +328,42 @@ export const DEFAULT_MAP_TILE_CACHE_MB = 200;
  * server; the removal is persisted (the config v3 migration only re-adds it
  * once).
  */
+/**
+ * Launch command of the built-in web-search server. macOS/Linux keep `bunx`;
+ * Windows must use `npx`: bun 1.4.3 的 bunx 垫片在 Windows 上跑不动这个包
+ * （包 bin 的 `#!/usr/bin/env -S …` shebang 解析不了，直接报
+ * `interpreter executable "-S" not found`，子进程当场退出），npx 同一条
+ * 命令能起。平台差异必须在默认值里表达：命令数组是写进配置的，不能到
+ * spawn 时再猜。
+ */
+export function defaultWebSearchCommand(isWindows: boolean = isWindowsPlatform()): string[] {
+  return [isWindows ? 'npx' : 'bunx', '-y', '@sthbryan/web-search-mcp'];
+}
+
 export const DEFAULT_MCP_SERVERS: PureConfig['mcpServers'] = [
   {
     name: 'web-search',
     transport: 'stdio',
-    command: ['bunx', '-y', '@sthbryan/web-search-mcp'],
+    command: defaultWebSearchCommand(),
   },
 ];
+
+/** 把内置 web-search 的旧默认命令（bunx）换成当前平台该用的那条。
+ *  只动「命令仍是旧默认」的条目——用户改过命令的不碰。非 Windows 上
+ *  新旧默认相同，直接原样返回。 */
+export function upgradeWebSearchCommand(
+  servers: PureConfig['mcpServers'],
+  isWindows: boolean = isWindowsPlatform(),
+): PureConfig['mcpServers'] {
+  if (!isWindows) return servers;
+  const legacy = 'bunx -y @sthbryan/web-search-mcp';
+  const next = defaultWebSearchCommand(true);
+  return servers.map((s) =>
+    s.name === 'web-search' && Array.isArray(s.command) && s.command.join(' ') === legacy
+      ? { ...s, command: next }
+      : s,
+  );
+}
 
 /** True when `name` is one of the built-in (non user-added) MCP servers. */
 export function isDefaultMcpServer(name: string): boolean {
@@ -1017,6 +1047,14 @@ export function loadConfig(): PureConfig | null {  if (configCache !== undefined
       if ((parsed.configVersion ?? 1) < 17) {
         if (cfg.githubMirror === 'direct') cfg.githubMirror = 'auto';
         cfg.configVersion = 17;
+        needsPersist = true;
+      }
+      // Config v18: 内置 web-search 在 Windows 上换 npx（见
+      // defaultWebSearchCommand 的注释）。旧配置里是 bunx，探针一律
+      // 报「MCP server closed stdout」——迁移把「仍是旧默认」的那条换掉。
+      if ((parsed.configVersion ?? 1) < 18) {
+        cfg.mcpServers = upgradeWebSearchCommand(cfg.mcpServers ?? []);
+        cfg.configVersion = 18;
         needsPersist = true;
       }
       if (isTauriRuntime() && cfg.apiKey) {
