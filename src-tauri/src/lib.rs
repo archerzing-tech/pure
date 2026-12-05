@@ -1177,7 +1177,11 @@ fn augmented_mcp_path(existing: Option<&str>) -> String {
     // Dedupe while preserving priority order (first occurrence wins).
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
-    dirs.join(":")
+    // 分隔符必须按平台：Windows 的 PATH 用 ';'。旧实现恒用 ':'，整串在
+    // Windows 上被当成**一个**目录——注入的 bun/npm 目录全部失效，只剩尾部
+    // 继承来的那份还能查（MCP 裸命令名解析与设置页探针都靠它，出问题时
+    // 表现是「CLI 能跑的命令在 GUI 里找不到」）。
+    dirs.join(if cfg!(windows) { ";" } else { ":" })
 }
 
 /// Hard deadline for one stdio MCP round trip. This is a wedge-guard, not a
