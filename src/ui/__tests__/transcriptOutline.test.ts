@@ -1,5 +1,5 @@
 // src/ui/__tests__/transcriptOutline.test.ts
-// 左栏对话大纲刻度尺（transcriptOutline.ts）：两屏闸、刻度纵轴映射与去重、
+// 左栏对话大纲刻度尺（transcriptOutline.ts）：三屏闸、刻度纵轴映射与去重、
 // 滑块几何是纯函数；接线用例在 happy-dom 里桩掉盒子尺寸，锁「点刻度 → 该轮
 // 偏移的 scrollTop」这条主链路。
 
@@ -26,10 +26,10 @@ beforeEach(() => {
 });
 
 describe('shouldShowOutline', () => {
-  it('stays hidden until the transcript is longer than two screens', () => {
+  it('stays hidden until the transcript is longer than three screens', () => {
     expect(shouldShowOutline(900, 800)).toBe(false);
-    expect(shouldShowOutline(1600, 800)).toBe(false);
-    expect(shouldShowOutline(1601, 800)).toBe(true);
+    expect(shouldShowOutline(2400, 800)).toBe(false);
+    expect(shouldShowOutline(2401, 800)).toBe(true);
   });
 
   it('treats a zero-height transcript (landing / squeezed view) as hidden', () => {

@@ -1,7 +1,7 @@
 // src/ui/transcriptOutline.ts
 // 对话大纲刻度尺（2026-11-19 用户提案，替代右下角双向箭头）。
 //
-// 诉求：会话超过两屏后，在对话内容左侧的空白栏长出一把「尺子」，按关键节点
+// 诉求：会话超过三屏后，在对话内容左侧的空白栏长出一把「尺子」，按关键节点
 // 打点；点节点直达该轮锚点，点尺子两端回开头 / 最新；跳转途中中间内容不渲染。
 //
 // 为什么这把尺子能做得这么轻：跳转就是一次 `scrollTop` 赋值，而 #chat 上的
@@ -20,8 +20,10 @@ import { t } from '../shared/i18n';
 import { forceScrollToBottom, isElementPinnedToBottom } from './scrollPin';
 import { isWindowResizing } from './windowResizeGate';
 
-/** 内容不足两屏不出现——短会话里这把尺子是纯噪音。 */
-export const OUTLINE_MIN_SCREENS = 2;
+/** 内容不足三屏不出现——短会话里这把尺子是纯噪音。
+ *  2026-12-05 由两屏提到三屏：两屏的门槛在常见窗口高度下刚好是「刚聊过几轮」
+ *  ，尺子还没东西可指就先占一排刻度位，反而成了噪音。 */
+export const OUTLINE_MIN_SCREENS = 3;
 /** 相邻刻度在轨道上靠得比这还近就合并：一个像素一条线，看不成尺子。 */
 export const OUTLINE_MARK_MIN_GAP_PX = 5;
 /** 点刻度时目标轮顶部留出的上下文（像素）。 */
