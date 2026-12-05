@@ -40,6 +40,7 @@ import { createDefaultVerifier, type Verifier } from './Verifier';
 import { BranchWriteLedger, type BranchOverlaySummary } from './branchWriteLedger';
 import { BranchToolOverlay } from './branchToolOverlay';
 import { BranchMergeOutlet } from './branchMergeOutlet';
+import { WorktreeScopedTools, type BranchWorktreePort } from './branchWorktree';
 import type { BranchRawFilePort } from '../shared/branchOverlayPort';
 import type { BranchMergeCommitPort } from '../shared/branchMergeCommit';
 import { appendTrace } from '../evolution/trace';
@@ -97,6 +98,29 @@ function withBudgetSchema(inputSchema: Record<string, unknown>): Record<string, 
   const existing = props && typeof props === 'object' && !Array.isArray(props) ? props : {};
   if ('budget' in existing) return inputSchema;
   return { ...inputSchema, properties: { ...existing, budget: BUDGET_INPUT_SCHEMA } };
+}
+
+/** 支级隔离声明（B-P3b-1）：只有宿主真能给工作树时才注入——否则这个参数
+ *  就是一个只会失败的把手。缺省是 overlay（或写透），不改变既有语义。 */
+const ISOLATE_INPUT_SCHEMA: Record<string, unknown> = {
+  type: 'string',
+  enum: ['overlay', 'worktree'],
+  description: "支的隔离方式。缺省 'overlay'：编辑只进支账，命令仍看会话树（测试看不到自己的改动）。'worktree'：这一支在独立的 git worktree 里跑，读/写/命令都看到自己的改动——需要跑测试或构建且必须看见自己改动时用；要求 git 工作区，支级工作树最多 2 个并发，超限会诚实拒绝。",
+};
+
+function withIsolateSchema(inputSchema: Record<string, unknown>): Record<string, unknown> {
+  const props = inputSchema.properties;
+  const existing = props && typeof props === 'object' && !Array.isArray(props) ? props : {};
+  if ('isolate' in existing) return inputSchema;
+  return { ...inputSchema, properties: { ...existing, isolate: ISOLATE_INPUT_SCHEMA } };
+}
+
+/** 隔离声明的受理前校验（与 budget 同口径：不合法就不接，不先给收执再失败）。 */
+export function parseIsolateDecl(raw: unknown): { kind: 'overlay' | 'worktree' } | { error: string } {
+  if (raw === undefined || raw === null) return { kind: 'overlay' };
+  if (raw === 'overlay') return { kind: 'overlay' };
+  if (raw === 'worktree') return { kind: 'worktree' };
+  return { error: `isolate 只能是 'worktree' 或 'overlay'（收到 ${JSON.stringify(raw)}）——这次委派没有派出。` };
 }
 
 /**
@@ -398,6 +422,9 @@ export interface SubagentOrchestratorConfig {
   branchOverlay?: boolean;
   /** 原始读口（CLI NodeToolAdapter / GUI TauriToolAdapter）。缺席时开关无效。 */
   branchRawFile?: BranchRawFilePort;
+  /** B-P3b-1 支级 worktree：宿主能建真目录并交出绑定到它的工具面时才有。
+   *  缺席 = 委派 schema 不出现 `isolate`，模型看不到一个做不到的把手。 */
+  branchWorktree?: BranchWorktreePort;
   /** 路径 → 账本键（工作区相对、正斜杠）；缺席按模型给的路径原样记。 */
   branchKeyOf?: (pathArg: string) => string;
   /** 合并落盘端口（B-P3a-3）：宿主的原子写实现。缺席 = 这个宿主不能合并，
@@ -500,8 +527,12 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       port: config.branchCommit,
       ledger: (callId) => this.branchLedgers.get(callId),
       isRunning: (callId) => this.isBranchLive(callId),
-      listCallIds: () => [...this.branchLedgers.keys()],
+      // 两类支都可能在等合并：文本账（overlay）与支级 worktree。
+      listCallIds: () => [...this.branchLedgers.keys(), ...(config.branchWorktree?.callIds() ?? [])],
       dropLedger: (callId) => { this.branchLedgers.delete(callId); },
+      ...(config.branchWorktree
+        ? { worktree: { has: (callId: string) => config.branchWorktree!.has(callId), merge: (callId: string) => config.branchWorktree!.merge(callId) } }
+        : {}),
       onMerged: (callId, remaining) => this.noteBranchMerged(callId, remaining),
     });
   }
@@ -618,8 +649,12 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         // 保留参数集中注入（克隆——定义是共享单例，不能被 schema 扩展污染）：
         //  - relay（北极星第 5 步）：同一条消息里声明串行依赖链，协调器按
         //    拓扑序交接；
-        //  - detach（2026-11-18 档二）：后台执行开关，默认 true。
-        input_schema: withBudgetSchema(withDetachSchema(withRelaySchema(def.input_schema))),
+        //  - detach（2026-11-18 档二）：后台执行开关，默认 true；
+        //  - isolate（B-P3b）：宿主真能给支级 worktree 时才出现。
+        input_schema: (() => {
+          const base = withBudgetSchema(withDetachSchema(withRelaySchema(def.input_schema)));
+          return this.config.branchWorktree ? withIsolateSchema(base) : base;
+        })(),
       });
     }
     return tools;
@@ -674,7 +709,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // 控制参数不参与断点键（2026-12-02）：budget/detach 改的是这一支怎么跑，
     // 不是它跑什么。让它们进哈希，同一任务换预算或换前后台就找不到原存档，
     // 续跑会静默从头跑——比「断点键碰撞」更糟。任务正文变了仍旧换代。
-    const { budget: _budget, detach: _detach, ...taskArgs } = args;
+    const { budget: _budget, detach: _detach, isolate: _isolate, ...taskArgs } = args;
     return `sub_${sanitized}_${toolName}_${SubagentOrchestrator.stableHash([toolName, JSON.stringify(taskArgs)])}`;
   }
 
@@ -801,6 +836,21 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         duration: 0,
       };
     }
+    // B-P3b：隔离声明与预算同口径，在受理之前校验。宿主没有工作树端口时
+    // 模型根本看不到 isolate，但旧委派复放/程序化调用仍可能带它——诚实拒。
+    const isolate = parseIsolateDecl(args.isolate);
+    if ('error' in isolate) {
+      return { id: toolCall.id, toolName: def.name, error: isolate.error, success: false, duration: 0 };
+    }
+    if (isolate.kind === 'worktree' && !this.config.branchWorktree) {
+      return {
+        id: toolCall.id,
+        toolName: def.name,
+        error: "isolate: 'worktree' is unavailable on this host: no branch-worktree port (git worktree create/merge) is installed. Re-delegate without isolate, or run the commands on the session tree.",
+        success: false,
+        duration: 0,
+      };
+    }
     const sessionId = this.config.stateStore
       ? SubagentOrchestrator.stableSessionId(this.config.parentSessionId, def.name, args)
       : undefined;
@@ -824,6 +874,15 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       // 永远不 reject：依赖被杀或被停也只意味着「不必再等」，之后照常跑，
       // 它自己会拿不到依赖产出并如实报错。
       await this.waitForTakeoffDeps(pendingDeps, parentSignal);
+    }
+    // 支级 worktree 在受理前建：建不出来（非 git / 超上限 / git 报错）就
+    // 当场返回诚实错误，不给一张「已受理」再在后台失败。排队支不走这里，
+    // 它们在真起飞时由 runDelegation 建（prepare 幂等）。
+    if (isolate.kind === 'worktree' && this.config.branchWorktree) {
+      const prepared = await this.config.branchWorktree.prepare(toolCall.id);
+      if (!prepared.ok) {
+        return { id: toolCall.id, toolName: def.name, error: prepared.error, success: false, duration: 0 };
+      }
     }
     if (!this.shouldDetach(args)) {
       return this.noteUndeliveredSteer(toolCall, def, await this.runDelegation(toolCall, parentSignal));
@@ -1093,6 +1152,26 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     const delegationBudget = budgetPlan.budget;
     const budgetNote = budgetPlan.notes.join('；');
 
+    // B-P3b-1：声明了 worktree 的支在独立 git 工作树里跑（读/写/命令都看
+    // 自己那一份）。prepare 幂等——受理前已经建好时这里只是取回；排队起飞
+    // 的支在这一刻才建，建不出来就如实结算，不默默退回 overlay。
+    const isolateDecl = parseIsolateDecl(args.isolate);
+    let worktreeRecord: { workspace: string; branch: string } | undefined;
+    if (!('error' in isolateDecl) && isolateDecl.kind === 'worktree' && this.config.branchWorktree) {
+      const prepared = await this.config.branchWorktree.prepare(toolCall.id);
+      if (!prepared.ok) {
+        this.emitDenied(toolCall, prepared.error);
+        return {
+          id: toolCall.id,
+          toolName: def.name,
+          error: prepared.error,
+          success: false,
+          duration: done(0),
+        };
+      }
+      worktreeRecord = prepared.worktree;
+    }
+
     // 生命周期账本 + abort 把手（第 2 期分支中断）：每个受理的委派一支账。
     // machine 是 status/lifecycle 的唯一写手（结算处统一 describe()），branch
     // controller 并进 combinedSignal——abortBranch 只点这一支的火。
@@ -1278,15 +1357,27 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     // 支级 overlay（B-P3a-2b）：开关 + 原始读口都在才生效；任一缺席 = 写透，
     // 既有委派用例零回归。开关打开后，子代理的读/写编辑落支账（命令仍看树；
     // 那个唯一分叉点必须在工具说明/envFacts 里明写）。
-    const ledger = this.config.branchOverlay && this.config.branchRawFile && this.config.parentTools
+    // 支级 worktree 与文本账互斥：工作树里的编辑是真文件，再叠一层「只进账」
+    // 的 overlay 会让支读自己的写绕过工作树，两个真相源。
+    const ledger = !worktreeRecord && this.config.branchOverlay && this.config.branchRawFile && this.config.parentTools
       ? new BranchWriteLedger(toolCall.id, this.config.branchKeyOf)
       : undefined;
     if (ledger) this.branchLedgers.set(toolCall.id, ledger);
     // B-P3a-4：结算体与活动卡共用同一份账摘要（只说事实，不写「建议合并」）。
-    const ledgerNote = (): Partial<SubagentActivity> => (ledger ? { changeSet: ledger.summary() } : {});
-    const branchTools = ledger && this.config.branchRawFile && this.config.parentTools
-      ? new BranchToolOverlay(this.config.parentTools, this.config.branchRawFile, ledger)
-      : this.config.parentTools;
+    // B-P3b 的 worktree 支用 git 状态计数代替文本账摘要（同一张卡的同一个字段）。
+    const worktreeSummary = worktreeRecord && this.config.branchWorktree
+      ? await this.config.branchWorktree.summary(toolCall.id)
+      : undefined;
+    const ledgerNote = (): Partial<SubagentActivity> => (
+      ledger ? { changeSet: ledger.summary() } : worktreeSummary ? { changeSet: worktreeSummary } : {}
+    );
+    const branchTools = worktreeRecord
+      ? (this.config.parentTools
+          ? new WorktreeScopedTools(this.config.branchWorktree!.tools(toolCall.id), this.config.parentTools)
+          : this.config.branchWorktree!.tools(toolCall.id))
+      : ledger && this.config.branchRawFile && this.config.parentTools
+        ? new BranchToolOverlay(this.config.parentTools, this.config.branchRawFile, ledger)
+        : this.config.parentTools;
 
     const baseCtx = {
       llm: this.config.llm,
@@ -1322,6 +1413,13 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
           })
         : undefined,
     };
+
+    // B-P3b：worktree 支的结算必须说清「这些改动不在会话树里」。只写事实，
+    // 不写「建议合并」；不声不响地留在目录里等于让模型以为已经生效。
+    const worktreeFact = worktreeRecord
+      ? `\n\n[branch worktree] This branch ran in an isolated git worktree (branch ${worktreeRecord.branch}), not in the session tree. Its work is unmerged: merge it with merge_branch(call_id="${toolCall.id}") when you want it in the main tree; otherwise it stays in ${worktreeRecord.workspace} (retained, not deleted).`
+      : '';
+    const withWorktreeFact = (text: string): string => `${text}${worktreeFact}`;
 
     // 部分产出的账跨 try 存活（四问题①，2026-10-12）：失败结算体（timeout/
     // stalled/真失败）要带回中断前已生成的内容，catch 出口也够得着它——
@@ -1373,7 +1471,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       // 面说清，否则它会以为跑过的测试/构建看见了自己刚写的代码。
       const branchOverlayNote = ledger
         ? '\n\n[branch overlay] Your file edits (write_file/edit_file/replace_files) are recorded in this branch\'s account, NOT merged into the session tree. read_file shows your own edits, but execute_command, tests and builds still see the session tree\'s versions — do not assume a command saw your edit until the parent asks for it to be merged.'
-        : '';
+        : worktreeRecord
+          ? `\n\n[branch worktree] You are running in an isolated git worktree at ${worktreeRecord.workspace} (branch ${worktreeRecord.branch}). read_file/write_file/edit_file and execute_command all act INSIDE that worktree, so tests and builds see your own edits. The session tree and other branches do NOT see this work: nothing is merged until the parent asks. Do not touch paths outside the worktree; report the paths you changed and what you verified in your final result.`
+          : '';
       const systemPrompt = `${activeCharacterCore()}${skillBlock ? `\n\n${skillBlock}` : ''}\n\n${applyPersonaOverlay(def.createSystemPrompt(args), overlay)}${subagentReportNote(def.name)}${branchOverlayNote}${memoryBlock}${activeWorkOrderNote()}`;
       const userPrompt = typeof args.prompt === 'string'
         ? args.prompt
@@ -1552,7 +1652,8 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
           finalOutput = this.partialOutputFrom(event.payload) ?? finalOutput;
           await persist('subagent_completed', event.payload.messages, event.payload.turnCount ?? 0);
           machine.apply('complete');
-          emit(progress?.onDone, { success: true, output: finalOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
+          const settledOutput = worktreeFact ? (finalOutput ? withWorktreeFact(finalOutput) : worktreeFact.trim()) : finalOutput;
+          emit(progress?.onDone, { success: true, output: settledOutput, ...machine.describe(), durationMs: done(0), tokensUsed, toolTrace: [...toolTrace.values()], ...ledgerNote() });
           return {
             id: toolCall.id,
             toolName: def.name,
@@ -1561,15 +1662,16 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
               agentId,
               agentName: def.name,
               success: true,
-              output: finalOutput,
+              output: settledOutput,
               resumed: resumedFromCheckpoint,
               duration: done(0),
               tokensUsed,
               usage,
               memoryInjected,
               // B-P3a-2b 结算附摘要：支写还在账里、没有落会话树，模型看到的
-              // 是「这支改了什么」，不是「已经合了」。
-              ...(ledger ? { changeSet: ledger.summary() } : {}),
+              // 是「这支改了什么」，不是「已经合了」。B-P3b 的 worktree 支用
+              // git 状态计数填同一个字段。
+              ...(ledger ? { changeSet: ledger.summary() } : worktreeSummary ? { changeSet: worktreeSummary } : {}),
               // B-P1：钳制回告随正常完成的结果一起回给模型（未钳制则无此字段）。
               ...(budgetNote ? { budget: budgetNote } : {}),
             },

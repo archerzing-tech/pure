@@ -4,6 +4,20 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.12.0
+
+**要跑测试的支有了自己的 git 工作树**
+
+4.11.9 给的是「编辑隔离」：overlay 里的支写只进支账，但支跑 `execute_command`（测试/构建）时看见的仍是会话树——它无法验证自己的改动。这一版补上 B-P3b-1：委派可以显式声明 `isolate: 'worktree'`，宿主在 `~/.pure/worktrees` 下给这一支建真实 git 工作树（分支 `pure/branch-*`），读、写、命令都在里面执行；默认仍是 overlay，不开这个开关的会话一切照旧。
+
+- 委派 schema 新增 `isolate: 'overlay' | 'worktree'`：只有宿主提供了工作树端口时才出现；非法值在受理之前就被拒，不会先给收执再失败。
+- 建树走注入的 git argv 原语（不经 shell）：非 git 工作区、超过 2 个并发支级工作树、git 报错都诚实拒绝，绝不静默退回写透。
+- 工具面按「工作树适配器认识的工具」分流：读/写/编辑/命令/git 在工作树里跑，MCP 与动态能力工具仍交给宿主原适配器。
+- 结算体与活动卡都带上未合并事实（`[branch worktree]`、文件计数），`merge_branch` 对工作树支走整支 git 合并（可传 `paths` 的只有文本账支）；合并成功后工作树与分支按 `mergeWorktreeBack` 的规则清理，未合并的保留在磁盘上并如实披露。
+- 版本号 4.12.0（桌面端 Cargo/Tauri 同步）。
+
+验收：`bun run typecheck`、支级 worktree 单测（建树/上限/幂等/工具面路由/合并/脏主树拒绝）与编排器接线测试通过；另用临时真 git 仓库跑了一遍真实路径（真 `NodeToolAdapter` + 真编排器）：工作树内写入与 `cat` 可见、会话树零字节改动、`merge_branch` 后文件落到主分支且工作树/分支被清理，16 项检查全过。
+
 ## v4.11.9
 
 **支级写账有了合并出口：子代理的改动可以显式合回会话树**

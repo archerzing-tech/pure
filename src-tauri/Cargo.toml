@@ -1,6 +1,6 @@
 [package]
 name = "pure"
-version = "4.11.9"
+version = "4.12.0"
 edition = "2021"
 
 [lib]

@@ -17,6 +17,7 @@ import { safeParseArgs } from '../shared/format';
 import { planMerge } from '../shared/branchChangeSet';
 import { commitMergePlan, type BranchMergeCommitPort } from '../shared/branchMergeCommit';
 import type { BranchOverlaySummary, BranchWriteLedger } from './branchWriteLedger';
+import type { BranchWorktreeMerge } from './branchWorktree';
 
 export interface BranchMergeOutletDeps {
   /** 宿主的原子写端口；缺席 = 这个宿主不能落盘，合并诚实拒绝。 */
@@ -28,6 +29,12 @@ export interface BranchMergeOutletDeps {
   listCallIds(): string[];
   /** 账清空后收回账本，避免「合完了还能再合一次」。 */
   dropLedger(callId: string): void;
+  /** B-P3b：支级 worktree 的合并出口（git 分支合并，不走原子写文本账）。
+   *  缺席 = 这个宿主不支持支级 worktree，那个人 isolate 声明根本不会出现。 */
+  worktree?: {
+    has(callId: string): boolean;
+    merge(callId: string): Promise<BranchWorktreeMerge>;
+  };
   /** B-P3a-4：合并成功后把剩余账摘要推回宿主（活动卡从「待合并」变为剩余数
    *  或已合完）。失败/零写不推——账没变，卡也不该变。 */
   onMerged?(callId: string, remaining: BranchOverlaySummary): void;
@@ -45,6 +52,29 @@ export class BranchMergeOutlet {
 
     if (!callId) {
       return fail(`call_id is required — copy it EXACTLY from your delegation call or from the changeSet note in the subagent result. Branch accounts this session: ${this.accountList()}.`);
+    }
+    // 支级 worktree（B-P3b）：它的出口是 git 分支合并，不需要原子写端口，
+    // 也没有按路径的子集——整条分支一起合。
+    if (this.deps.worktree?.has(callId)) {
+      if (this.deps.isRunning(callId)) {
+        return fail(`Branch ${callId} is still running (or queued to take off), so its worktree is still moving — merging now could bring in a half-finished state. Wait until it settles, then merge.`);
+      }
+      if (Array.isArray(args.paths) && args.paths.length > 0) {
+        return fail(`Branch ${callId} is an isolated git worktree: it merges as a whole branch, not by path. Call merge_branch with only call_id to merge everything it changed.`);
+      }
+      const merged = await this.deps.worktree.merge(callId);
+      if (!merged.ok) return fail(merged.error);
+      const cleanup = merged.worktreeRemoved
+        ? (merged.branchDeleted ? 'The worktree and its branch were cleaned up.' : 'The worktree was removed; its branch is still there.')
+        : 'The worktree is still on disk (cleanup is best-effort); the work is already on the main branch.';
+      return {
+        ...base,
+        success: true,
+        result: `Merged branch worktree ${callId} into the session tree's branch (git merge).`
+          + (merged.autoCommitted ? ' Uncommitted edits were committed first so nothing was left behind.' : '')
+          + ` ${cleanup}`,
+        duration: Date.now() - startedAt,
+      };
     }
     if (!this.deps.port) {
       return fail('merge_branch is unavailable: this host has no atomic write port (temporary file + rename), so a merge could leave the session tree half-written. Do the work on the main line instead.');

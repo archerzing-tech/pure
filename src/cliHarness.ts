@@ -11,13 +11,16 @@ import { NodeToolAdapter } from './adapter/node/NodeToolAdapter';
 import { FSStore } from './adapter/storage/FSStore';
 import { SQLiteStore } from './adapter/storage/SQLiteStore';
 import { ToolRegistry, Tags, BUILT_IN_TOOLS, setCustomPresentationCardsLoader } from './coding-agent/ToolRegistry';
+import { BranchWorktreeManager } from './coding-agent/branchWorktree';
+import type { GitRunner } from './shared/worktreeBinding';
+import type { ToolRuntime } from './tools/runtime';
 import { MCPClient } from './harness/mcp/MCPClient';
 import { CliCapabilityToolAdapter, withConnectTimeout } from './harness/cliCapabilityTools';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from './shared/dynamicCapabilityTools';
 import { compileExternalTools, createExternalToolsCommandExecutor, type ExternalToolExec } from './harness/externalTools';
 import { QUARANTINE_MARKER_FILE } from './harness/toolQuarantine';
 import type { TaggedTool } from './coding-agent/types';
-import { loadConfig, saveConfig, type PureConfig } from './cliConfig';
+import { HOME, loadConfig, saveConfig, type PureConfig } from './cliConfig';
 import { createCliErrorLogSink } from './cliErrorLog';
 import { BUILT_IN_SUBAGENTS, CODING_AGENT_ROLES, SubagentOrchestrator, type SubagentProgress } from './coding-agent/SubagentOrchestrator';
 import { SteerBus } from './coding-agent/steerBus';
@@ -766,6 +769,26 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     const branchCommitPort = process.env.PURE_BRANCH_OVERLAY === '1'
       ? asBranchMergeCommitPort(tools.getDelegate())
       : undefined;
+    // B-P3b-1 支级 worktree：git 走 delegate 的 argv 原语（不经 shell），
+    // 工作树里的工具面是一份绑定到那个目录的 NodeToolAdapter。只有开了支级
+    // 写账（PURE_BRANCH_OVERLAY=1）的会话才给 isolate 面——与 overlay 同一
+    // 个实验开关，不让默认路径多出行为变化。
+    const branchWorktree = process.env.PURE_BRANCH_OVERLAY === '1'
+      ? new BranchWorktreeManager({
+          git: (async (gitArgs: string[], cwd: string) => {
+            const runtime = tools.getDelegate() as unknown as ToolRuntime;
+            const result = await runtime.runArgv(['git', ...gitArgs], { cwd });
+            if (result.exitCode !== 0) {
+              throw new Error(result.stderr.trim() || result.stdout.trim() || `git exited with ${result.exitCode}`);
+            }
+            return result.stdout;
+          }) as GitRunner,
+          pureHome: join(HOME, '.pure'),
+          workspace: projectPath,
+          sessionId,
+          toolsFor: (workspace) => new NodeToolAdapter({ workspace, sessionId: `${sessionId}-branch` }),
+        })
+      : undefined;
     const orchestrator = new SubagentOrchestrator({
       llm: adapter,
       parentTools: tools,
@@ -805,6 +828,7 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
             branchRawFile: tools.getDelegate() as unknown as BranchRawFilePort,
             branchKeyOf: (pathArg: string) => branchPathKey(projectPath, pathArg),
             ...(branchCommitPort ? { branchCommit: branchCommitPort } : {}),
+            ...(branchWorktree ? { branchWorktree } : {}),
           }
         : {}),
       // B3.2：模型 steer_branch 与用户插话共用同一条队列；用户条目（有原话）

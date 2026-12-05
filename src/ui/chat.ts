@@ -62,6 +62,8 @@ import { isGitMutationCommand, Tags, BUILT_IN_TOOLS } from '../coding-agent/Tool
 import { IMAGE_GEN_TOOL_DEF } from '../shared/toolDefs';
 import type { BranchRawFilePort } from '../shared/branchOverlayPort';
 import type { BranchMergeCommitPort } from '../shared/branchMergeCommit';
+import { BranchWorktreeManager } from '../coding-agent/branchWorktree';
+import { tauriGitRunner } from './workspace';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, type DynamicCapabilityHooks, type DynamicMcpConnectionResult } from '../shared/dynamicCapabilityTools';
 import { extractPathTokens, markParallelPlanSteps, normalizePlanPath, parsePlanJsonWithMeta, renderLiveContext } from '../coding-agent/Planner';
 import { resetActiveWorkOrderRegister, resolveWorkOrderRegister, setActiveWorkOrderRegister, type WorkOrderRegister } from '../character';
@@ -6063,6 +6065,18 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       this.turnPhaseLlm = phaseAdapters.get('REFLECT');
       this.turnLlmFor = llmFor;
       const toolAdapter = this.getOrCreateSessionToolAdapter(effectiveWorkspace, config, sendSessionId);
+      // B-P3b-1 支级 worktree（桌面端口）：与支级写账同一个开关——只有开了
+      // overlay 的会话才给 isolate 面。git 走 workspace.ts 那条 execute_command
+      // 通路，工作树里的工具面是一份绑定到那个目录的适配器（读/写/命令都在里面）。
+      const branchWorktree = effectiveWorkspace && config.branchOverlay === true
+        ? new BranchWorktreeManager({
+            git: tauriGitRunner(),
+            pureHome: await join(await homeDir(), '.pure'),
+            workspace: effectiveWorkspace,
+            sessionId: sendSessionId,
+            toolsFor: (workspace) => createToolAdapter(workspace, config, `${sendSessionId}-branch`),
+          })
+        : undefined;
       this.snapshotPort = toolAdapter.getSnapshotPort?.();
       this.onSnapshotChanged?.(!!this.snapshotPort?.getLatestWriteBatch());
 
@@ -6437,6 +6451,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // B-P3a-2b：支级写账开关的桌面端口（CLI 侧是 PURE_BRANCH_OVERLAY=1）。
         // 默认关 = 写透；开了以后编辑只进支账，模型用 merge_branch 才落盘。
         branchOverlay: config.branchOverlay === true,
+        // B-P3b-1：支级 git worktree（模型用 isolate:'worktree' 请求）。
+        ...(branchWorktree ? { branchWorktree } : {}),
         // 下层 AGENTS.md 的引擎侧通路：模型真读了哪个文件，那个目录的规则
         // 就进下一轮（请求文本里的路径提示仍是提前量）。conventionsDelivered
         // 是会话级「已进转录」账，跨轮复用后长会话不重复注入同一份规则。

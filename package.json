@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.11.9",
+  "version": "4.12.0",
   "private": true,
   "type": "module",
   "scripts": {

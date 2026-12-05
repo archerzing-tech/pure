@@ -1,6 +1,6 @@
 # 支级隔离与合并契约 × relay 运行中追加阶段：独立设计稿（2026-12）
 
-> 状态：设计稿（**B-P3a-1/2a 已落 2026-12-04；B-P3a-2b 的原始读口、读写工具 overlay 包装、结算摘要与 GUI 开关已落；B-P3a-3 的 `merge_branch` 出口（权限闸 + 子代理自合拒绝 + 全有或全无 + 临时写/回滚 + CLI Node 与 GUI Tauri 两面原子写端口）已落 2026-12-05；B-P3a-4 的未合并事实披露（工作台「N 个文件待合并 / 支账已全部合并」，合并后刷新）同日已落；B-P3b/c 未开工**）。已落：`src/shared/branchChangeSet.ts` + 20 例（三路表全部分支、stale 防护、全有或全无、不改入参），`src/coding-agent/branchWriteLedger.ts` + 16 例（基线/上限/摘要；合并成功后按路径划账、账空回收），`src/shared/branchOverlayPort.ts` + 11 例与两面读口（CLI node:fs / GUI read_file 分块 + 拼接），`src/coding-agent/branchToolOverlay.ts`（读/写/替换落账、命令仍看树），`src/shared/branchMergeCommit.ts` + 7 例（prepare → commit → 倒序回滚）与 `src/coding-agent/branchMergeOutlet.ts` + 7 例（call_id 归属、在飞拒绝、部分合并划账）；活动投影带 `changeSet`，合并成功后再推一拍（`onMergeState`）刷新同一张卡。这些层都不碰会话树。本文只回答「该不该做、做什么」，结论是三拆——**B-P3a 支级写账 + 三路合并契约（推荐先做，纯函数层可测，零行为变化）**、**B-P3b 只有要跑命令的支才开 worktree（条件触发，等真机判例）**、**B-P3c relay 运行中追加阶段（不推荐做，`depends_on` 已覆盖）**。契约与测试就位后才落 `merge_branch`：工具、权限闸、执行面与回滚都在 §3.5 约束内，子代理自合在 overlay 工具面直接拒绝。
+> 状态：设计稿（**B-P3a-1/2a 已落 2026-12-04；B-P3a-2b 的原始读口、读写工具 overlay 包装、结算摘要与 GUI 开关已落；B-P3a-3 的 `merge_branch` 出口（权限闸 + 子代理自合拒绝 + 全有或全无 + 临时写/回滚 + CLI Node 与 GUI Tauri 两面原子写端口）已落 2026-12-05；B-P3a-4 的未合并事实披露（工作台「N 个文件待合并 / 支账已全部合并」，合并后刷新）同日已落；B-P3b-1 的支级 git worktree（`isolate: 'worktree'`、上限 2、整支合并、未合并保留）已落 2026-12-05；B-P3c 不做**）。已落：`src/shared/branchChangeSet.ts` + 20 例（三路表全部分支、stale 防护、全有或全无、不改入参），`src/coding-agent/branchWriteLedger.ts` + 16 例（基线/上限/摘要；合并成功后按路径划账、账空回收），`src/shared/branchOverlayPort.ts` + 11 例与两面读口（CLI node:fs / GUI read_file 分块 + 拼接），`src/coding-agent/branchToolOverlay.ts`（读/写/替换落账、命令仍看树），`src/shared/branchMergeCommit.ts` + 7 例（prepare → commit → 倒序回滚）与 `src/coding-agent/branchMergeOutlet.ts` + 7 例（call_id 归属、在飞拒绝、部分合并划账）；活动投影带 `changeSet`，合并成功后再推一拍（`onMergeState`）刷新同一张卡。这些层都不碰会话树。本文只回答「该不该做、做什么」，结论是三拆——**B-P3a 支级写账 + 三路合并契约（推荐先做，纯函数层可测，零行为变化）**、**B-P3b 只有要跑命令的支才开 worktree（条件触发，等真机判例）**、**B-P3c relay 运行中追加阶段（不推荐做，`depends_on` 已覆盖）**。契约与测试就位后才落 `merge_branch`：工具、权限闸、执行面与回滚都在 §3.5 约束内，子代理自合在 overlay 工具面直接拒绝。
 > 判据：隔离与合并都属于**物理不变量 + 契约**（[decision-boundary-2026-11.md](decision-boundary-2026-11.md) §四）。「这支的改动要不要落进主树」是模型决策；「怎么落、冲突怎么拦、主树永远不留半成品」是宿主手脚；「指定哪一支要隔离成目录」也只能是模型的显式声明，宿主保物理上限。
 > 依赖：[compaction-cache-orchestration-design-2026-12.md](compaction-cache-orchestration-design-2026-12.md) B-P3 行、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md) §三、[multi-agent-self-evolving-architecture.md](multi-agent-self-evolving-architecture.md) 防缠三原则。取数：读本仓库 v4.11.8 源码（会话级 worktree 4.1/4.4、`FileLockManager`、`FileWriteOwnership`、`relayPipeline`）；没有支级 worktree 的真机判例，本文不把「未验证的收益」写成事实。
 
@@ -162,6 +162,8 @@ export function planMerge(
 
 ## 四、B-P3b：需要跑命令的支才开 worktree
 
+**落地形状（B-P3b-1，2026-12-05）**：`src/coding-agent/branchWorktree.ts` 的 `BranchWorktreeManager` 负责建树/交工具面/合并/保留；编排器只加一条 `isolate` 声明与「结算带未合并事实」。宿主端口缺席时 `isolate` 根本不进 schema（存在旧委派复放带它，则受理前诚实拒绝）。超上限选「诚实拒绝」而不是排队（设计稿允许二选一：排队要改受理通道，收益不如一个说得清的错误）；工作树未合并时**不自动删**，`unmerged()` 如实交出清单，会话结束不静默销毁。git 全走注入的 argv 原语（CLI 用 `NodeToolAdapter.runArgv`，GUI 用 `workspace.ts` 那条 execute_command 通路），不经 shell。
+
 - 触发：委派参数显式 `isolate: 'worktree'`（缺省 `'overlay'`）；宿主只在它是 git 仓库时接受，非 git 诚实报错。
 - 命名：沿用会话级约定——目录 `~/.pure/worktrees/<repo-slug>/<sessionId>/<callId>`，分支 `pure/branch-<session>-<callId>`；`describeWorktree` 读回 `mainBranch`。
 - 上限：**并发 2 个支级 worktree**（会话级 worktree 不计入）；超限时排队（沿用 `queued` 语义）或诚实拒绝，不顶掉在飞支。
@@ -186,7 +188,7 @@ export function planMerge(
 | B-P3a-2b（已落 2026-12-05） | 接线：读写工具的 overlay 包装 + 结算摘要 + GUI overlay 开关；原始读口（`shared/branchOverlayPort.ts` + 两面实现） | 支写不落会话树；无支时零开销；`FileLockManager`/`FileWriteOwnership` 行为不变；既有委派用例零回归；开关缺省关 = 写透 |
 | B-P3a-3（已落 2026-12-05） | `merge_branch` 工具（显式请求 + 权限闸 + 全有或全无 + 临时写/回滚）与两面原子写端口 | 两支写同一文件：先合 clean、后合 conflict 且主树逐字节不变；running/排队支上调用 → 诚实错误；中途写失败倒序回滚；子代理自合被拒；Node 与 Tauri 端口各自通过单测 |
 | B-P3a-4（已落 2026-12-05） | 披露与 UI（结算摘要、未合并事实）：工作台卡显示「N 个文件待合并 / 支账已全部合并」，合并后刷新 | 结算体/活动卡都只说事实；模型侧走 `ToolResult`/内部消息；rail 四行卡契约不动 |
-| B-P3b-1 | 委派 `isolate` 声明 + worktree 创建/上限/合并/清理 | 真 git 仓库：两支各自目录、命令互不可见；非 git 拒绝；并发上限排队；`mergeWorktreeBack` 冲突 abort |
+| B-P3b-1（已落 2026-12-05） | 委派 `isolate` 声明 + worktree 创建/上限/合并/清理（`coding-agent/branchWorktree.ts`，8 例 + 编排器接线 7 例） | 真 git 仓库（临时仓库真实路径验证）：工作树内写与命令互见、会话树零字节改动；非 git 拒绝；并发上限 2 诚实拒绝；`mergeWorktreeBack` 冲突 abort，脏主树拒绝合并且记录保留 |
 | B-P3c | 不做 | 不加工具；`depends_on` 行为零变化 |
 
 回滚：B-P3a 默认**不合**（没有 `merge_branch` 请求就没有行为变化）；overlay 账本只活在进程内，不落存档；B-P3b 由 `isolate` 声明控制，缺省 overlay。

@@ -42,9 +42,41 @@ export type SessionWorkspaceDecision =
 /** Branch prefix that marks an auto-created session worktree (see header). */
 export const SESSION_WORKTREE_BRANCH_PREFIX = 'pure/session-';
 
+/** 支级 worktree 的分支前缀（B-P3b）：`pure/branch-<session>-<callId>`。
+ *  与会话级前缀分开，退出流程才能区分「会话的树」与「某一支的树」。 */
+export const BRANCH_WORKTREE_BRANCH_PREFIX = 'pure/branch-';
+
 /** The durable directory that hosts every session worktree. */
 export function pureWorktreeArea(pureHome: string): string {
   return `${trimSlashes(pureHome)}/worktrees`;
+}
+
+/**
+ * 仓库目录名（带短哈希消歧）：两个不同仓库同名时 worktree 区不会混在一起。
+ * 导出给支级 worktree 复用同一命名口径——两种 worktree 住在同一片区域，
+ * 目录规则分叉等于给自己埋清理时的暗雷。
+ */
+export function repoWorktreeSlug(repoRoot: string): string {
+  return `${sanitizeSegment(repoRoot.split(/[\\/]/).pop() || 'repo')}-${hashPath(normalizePath(repoRoot))}`;
+}
+
+/**
+ * 支级 worktree 的落点与分支（B-P3b）：目录 `.../<repo-slug>/<sessionId>/<callId>`，
+ * 分支 `pure/branch-<sessionId>-<callId>`。与会话级 worktree 同区但多一层
+ * callId——会话的树和某一支的树可以同时存在，清理责任各自承担（设计稿 §8.3）。
+ */
+export function branchWorktreeLocation(
+  pureHome: string,
+  repoRoot: string,
+  sessionId: string,
+  callId: string,
+): { workspace: string; branch: string } {
+  const sessionSeg = sanitizeSegment(sessionId);
+  const callSeg = sanitizeSegment(callId);
+  return {
+    workspace: `${pureWorktreeArea(pureHome)}/${repoWorktreeSlug(repoRoot)}/${sessionSeg}/${callSeg}`,
+    branch: `${BRANCH_WORKTREE_BRANCH_PREFIX}${sessionSeg}-${callSeg}`.replace(/_+/g, '-').toLowerCase(),
+  };
 }
 
 export async function resolveSessionWorkspace(
@@ -83,7 +115,7 @@ export async function resolveSessionWorkspace(
   // (~/work/a and ~/other/work/a never merge their worktree areas).
   // Split on BOTH separators: repoRoot is native by now (backslashes on
   // Windows), and taking the basename must not degrade to the whole path.
-  const repoSlug = `${sanitizeSegment(repoRoot.split(/[\\/]/).pop() || 'repo')}-${hashPath(repoNorm)}`;
+  const repoSlug = repoWorktreeSlug(repoRoot);
   const worktreePath = `${pureWorktreeArea(request.pureHome)}/${repoSlug}/${sessionId}`;
   // Branch is hyphenated + lowercased for hygiene: the GUI's `session_<ts>_<n>`
   // ids read as `pure/session-<ts>-<n>` (the id's own leading "session" is
