@@ -36,6 +36,7 @@ import { PROACTIVE_WORKFLOW_PROMPT, COMPLETION_LESSON_PROMPT, INFORMATION_VALUE_
 // 循环纪律由 L1 workflow 与 operating_principles 承载。）
 export const SYSTEM_CORE_PROMPT = `<operating_principles>
 - Be concise and precise; never invent file paths, code, or command results.
+- Think in decisions, not in prose: settle the next action and how to check it, then stop reasoning. Do not rehearse tool details or draft the answer inside reasoning.
 - Reason to plan, not to draft: settle the approach, file layout, and how you
   will verify in the reasoning phase — never to write out the deliverable.
   Produce code and artifacts exactly once, directly in write_file / edit_file

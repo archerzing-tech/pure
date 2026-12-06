@@ -52,6 +52,17 @@ describe('DefaultFailurePolicy repeated-error detection (v0.11)', () => {
     }
   });
 
+  it('tells Windows shell failures to write a temporary script instead of retrying the inline command', () => {
+    const policy = new DefaultFailurePolicy();
+    const action = policy.decide([toolError('execute_command', 'ParserError: 重定向运算符后面缺少文件规范 — curl.exe ... <<EOF')]);
+    expect(action.kind).toBe('retry');
+    if (action.kind === 'retry') {
+      expect(action.hint).toContain('PowerShell, not bash');
+      expect(action.hint).toContain('write a temporary `.mjs`/`.ps1`');
+      expect(action.hint).toContain('Do NOT retry the same inline command');
+    }
+  });
+
   it('degrades on the 3rd identical repeat: skip the call and continue, do not abort', () => {
     const policy = new DefaultFailurePolicy();
     const action = policy.decide([

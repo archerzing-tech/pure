@@ -39,6 +39,19 @@ function isEditMismatch(failure: FailureRecord): boolean {
   return failure.toolName === 'edit_file' && /String not found in file|file may have changed|target no longer matches/i.test(failure.message);
 }
 
+// Windows shell recovery guidance (2026-12-06 三案例判例): a PowerShell parse
+// error is deterministic — retrying the same inline command (heredoc, `VAR=x cmd`,
+// `&&`, a curl alias) reproduces it verbatim. The fix is a different execution
+// shape, not another attempt. Wording mirrors execute_command's tool description
+// so the policy reinforces the tool contract even when the raw error is vague.
+const POWERSHELL_RECOVERY_HINT =
+  ' On Windows the shell is PowerShell, not bash: `curl` is an alias for Invoke-WebRequest and heredocs / `VAR=x cmd` / `&&` do not parse. Do NOT retry the same inline command — write a temporary `.mjs`/`.ps1` with write_file and run `node <file>` or `powershell -ExecutionPolicy Bypass -File <file>` instead.';
+
+function isPowerShellShellFailure(failure: FailureRecord): boolean {
+  if (failure.toolName !== 'execute_command') return false;
+  return /ParserError|PositionalParameterNotFound|TerminatorExpectedAtEndOfString|MissingFileSpecification|InvalidEndOfLine|Invoke-WebRequest|here-doc|heredoc|重定向运算符后面缺少文件规范|运算符是为将来使用而保留|不是此版本中的有效语句分隔符|无法将.*识别为/i.test(failure.message);
+}
+
 /**
  * Default escalating failure policy:
  * - 1-2 consecutive failures → retry with light hint
@@ -97,6 +110,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
       ? WEB_SEARCH_RECOVERY_HINT
       : '';
     const editHint = isEditMismatch(last) ? EDIT_MISMATCH_RECOVERY_HINT : '';
+    const shellHint = isPowerShellShellFailure(last) ? POWERSHELL_RECOVERY_HINT : '';
     // Failure class of the most recent failure (shared by the E1.2 gate below
     // and the class-level loop detection further down).
     const lastClass = classifyFailure(last.message);
@@ -219,7 +233,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
     if (repeats === FAILURE_LADDER.identicalReflectAt) {
       return {
         kind: 'reflect',
-        hint: `The same call${toolLabel} has now failed twice with the identical error: "${last.message}". Do NOT make this exact call again — it will fail the same way. Change approach now (different tool, different URL, or ask the user).${webHint}${TRAP_ESCAPE_HINT}`,
+        hint: `The same call${toolLabel} has now failed twice with the identical error: "${last.message}". Do NOT make this exact call again — it will fail the same way. Change approach now (different tool, different URL, or ask the user).${webHint}${shellHint}${TRAP_ESCAPE_HINT}`,
       };
     }
 
@@ -252,7 +266,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
       return {
         kind: 'retry',
         // 钳到 1：全混合轮（sameTypeCount=0）不该给模型看 "Attempt 0"。
-        hint: `Attempt ${Math.max(1, sameTypeCount)}: ${last.message}. ${isEditMismatch(last) ? 'Re-read the current file before making any further edit.' : 'Please retry with a simpler approach.'}${webHint}${editHint}${trapNote}`,
+        hint: `Attempt ${Math.max(1, sameTypeCount)}: ${last.message}. ${isEditMismatch(last) ? 'Re-read the current file before making any further edit.' : 'Please retry with a simpler approach.'}${webHint}${editHint}${shellHint}${trapNote}`,
       };
     }
 
@@ -264,7 +278,7 @@ export class DefaultFailurePolicy implements FailurePolicy {
       return {
         kind: 'reflect',
         hint: `${sameTypeCount} consecutive failures${toolHints ? ' involving ' + toolHints : ''}. ` +
-          `Last error: ${last.message}. Reflect deeply on what went wrong and try a fundamentally different approach.${webHint}${editHint}${TRAP_ESCAPE_HINT}`,
+          `Last error: ${last.message}. Reflect deeply on what went wrong and try a fundamentally different approach.${webHint}${editHint}${shellHint}${TRAP_ESCAPE_HINT}`,
       };
     }
 

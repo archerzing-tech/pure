@@ -38,7 +38,7 @@ import {
 import { BUILT_IN_TOOL_DEFS } from '../toolDefs';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from '../dynamicCapabilityTools';
 import { PRESENTATION_CARDS } from '../presentationLibrary';
-import { INCREMENTAL_BUILD_PROMPT, INFORMATION_VALUE_PRINCIPLE } from '../agentBehavior';
+import { INCREMENTAL_BUILD_PROMPT, INFORMATION_VALUE_PRINCIPLE, PROACTIVE_WORKFLOW_PROMPT } from '../agentBehavior';
 import { PromptAssembler, buildGuiCapabilities } from '../PromptAssembler';
 import { activeCharacterExpression } from '../../character';
 import { estimatePromptTokens } from '../providers';
@@ -51,6 +51,8 @@ describe('SYSTEM_CORE_PROMPT (L0)', () => {
     expect(SYSTEM_CORE_PROMPT).not.toContain('<agent_identity>');
     expect(SYSTEM_CORE_PROMPT).not.toContain('<runtime>');
     expect(SYSTEM_CORE_PROMPT).toContain('<operating_principles>');
+    expect(SYSTEM_CORE_PROMPT).toContain('Think in decisions, not in prose');
+    expect(SYSTEM_CORE_PROMPT).toContain('Do not rehearse tool details');
     // The reasoning phase plans the work — it is not a scratch draft of the
     // deliverable (drafting code in thinking doubled tokens and latency).
     expect(SYSTEM_CORE_PROMPT).toContain('Reason to plan, not to draft');
@@ -72,6 +74,13 @@ describe('SYSTEM_CORE_PROMPT (L0)', () => {
 });
 
 describe('L1 behavior contracts', () => {
+  it('caps failing routes and persists stage handovers on long builds', () => {
+    expect(PROACTIVE_WORKFLOW_PROMPT).toContain('Cap any single failing route at two attempts');
+    expect(PROACTIVE_WORKFLOW_PROMPT).toContain('on the third, switch to a materially different route');
+    expect(PROACTIVE_WORKFLOW_PROMPT).toContain('stage handover (done / verified / next)');
+    expect(PROACTIVE_WORKFLOW_PROMPT).toContain('do not create a new file just for the note');
+  });
+
   it('carries the mid-run insertion protocol as a thin pointer (2026-10-28 刀 3)', () => {
     // 框架改革刀 3（docs/framework-reform-2026-10.md）：6.5k 的逐场景长协议
     // 瘦成 632 字符薄指针——逐场景教导下放进四个标注块（随插话现场到达），
