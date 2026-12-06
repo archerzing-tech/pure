@@ -48,6 +48,15 @@ export interface PureConfig {
    *  再生效——窗口全部回落保守档 + 现状行告警。 */
   probeCapabilities?: boolean;
   /**
+   * 跨回合命令复用（2026-12-06 第 4 步灰度，默认关）：同一会话里上一回合
+   * 真跑过、之后没有任何改世界的动作，同参命令直接复用真实输出。误复用的
+   * 代价（拿旧输出当新证据）高于多跑一次，所以先只给显式打开的会话。
+   * 目前无面板开关：手改 config.json 打开（与 sandboxCommands 同一条约定，
+   * agent 语义写盘也是同源通道）；环境变量 PURE_CROSS_TURN_DEDUPE=1 对 CLI
+   * 与桌面端主进程同样生效。命中次数单独计入 stats.json 的 commandReuseHits。
+   */
+  crossTurnDedupe?: boolean;
+  /**
    * P1-2（2026-11-13 性能审计）：历史截图降级开关（默认开）。开时只有最近
    * 两条带图用户消息原图上传，更早的换缩略图，省掉每轮 MB 级的重复上传；
    * 关掉即完全回到旧行为（所有历史图全量重传）。
@@ -403,6 +412,7 @@ export function defaults(): PureConfig {
     density: 'comfortable',
     toolCardsExpanded: true,
     trimHistoricalImages: true,
+    crossTurnDedupe: false,
     // 性格内核（刀 1 收拢，刀 5 改活读）：这五个默认值 = **当前活跃内核**的确认倾向。
     // 「工匠慢线」在台上时，新装的默认就是逐步确认——但用户自己存过的值仍然优先
     // （defaults() 只在没有存储、或字段缺失时管用），内核不覆盖人的决定。

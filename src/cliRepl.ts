@@ -685,7 +685,10 @@ async function consumeTurn(
             break;
           }
           const status = toolResult.success ? green('✓') : red('✗');
-          process.stdout.write(`  ${purple(`🔧 ${event.payload.toolName}`)}: ${status} ${dim(`(${event.payload.duration}ms)`)}\n`);
+          // 跨回合复用标记（2026-12-06 第 4 步）：不是一次真执行，标出来——
+          // 灰度期间命中率要能从终端日志看出来。
+          const reuseTag = toolResult.reusedFrom === 'session' ? ` ${dim('⟳ 复用会话早前输出')}` : '';
+          process.stdout.write(`  ${purple(`🔧 ${event.payload.toolName}`)}: ${status} ${dim(`(${event.payload.duration}ms)`)}${reuseTag}\n`);
           // A failed tool used to be an opaque `✗` — the reason (missing path,
           // command stderr, …) was only visible to the model. Print it for the
           // terminal user too: sanitized, collapsed to one line, truncated.

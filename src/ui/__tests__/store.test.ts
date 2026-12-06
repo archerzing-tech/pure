@@ -60,6 +60,28 @@ describe('session stats persistence', () => {
     }
   });
 
+  it('round-trips the cross-turn command-reuse hit counter (2026-12-06 第 4 步)', () => {
+    // 复用命中与 commands 分开落盘：灰度期间要能回答「省了几次真实执行」，
+    // 加载路径的白名单漏掉这个字段等于埋点白做。
+    const previousStorage = (globalThis as any).localStorage;
+    const values = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    try {
+      const sessionId = `stats-reuse-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      saveSessionStats(sessionId, { turns: 2, commandReuseHits: 3, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      expect(loadSessionStats(sessionId).commandReuseHits).toBe(3);
+      // 旧档没有这个字段：归零而不是 undefined。
+      saveSessionStats(`${sessionId}-legacy`, { turns: 1, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      expect(loadSessionStats(`${sessionId}-legacy`).commandReuseHits).toBe(0);
+    } finally {
+      (globalThis as any).localStorage = previousStorage;
+    }
+  });
+
   it('round-trips first-token latency records', () => {
     const previousStorage = (globalThis as any).localStorage;
     const values = new Map<string, string>();

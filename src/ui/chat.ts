@@ -174,7 +174,7 @@ import type {
   SubagentActivityEvent,
   CommandReusePort,
 } from '../shared/types';
-import { commandReuseSessionIfEnabled } from '../shared/commandReuseLedger';
+import { createCommandReuseSession, crossTurnDedupeEnabled } from '../shared/commandReuseLedger';
 import { EventFanout } from '../shared/asyncQueue';
 import { judgeModelFor, phaseModelOverrides } from '../shared/phaseModels';
 import type { PermissionMode, PermissionRequestHandler, PermissionRequestInfo, PermissionDecision, Plan, PlanVerificationSpec, TaskMode, IntentAssessment } from '../coding-agent/types';
@@ -2480,7 +2480,7 @@ export class ChatController {
    *  CodingAgent，账本必须挂在 chat 实例上才能跨回合；灰度开关默认关闭，
    *  关着就是 undefined（引擎退回同回合短路）。内存态，重启即空——宁可少
    *  复用，不可拿上个进程的旧输出当新证据。 */
-  private commandReuse: CommandReusePort | undefined = commandReuseSessionIfEnabled();
+  private commandReuse: CommandReusePort | undefined = this.makeCommandReuse();
   // W1b-4：上次实际发出的 provider::model。装配时对比出「模型切换」事件；
   // 只在请求真正装配时推进（改配置没发话不触发）。
   private lastSentModelKey?: string;
@@ -3175,7 +3175,7 @@ export class ChatController {
     // 会话账本随会话走：切会话/新对话换新账。
     this.sessionLedger = createSessionLedger();
     // 命令复用账同属会话：换会话旧账必须丢弃（旧工作区的输出不代表新会话）。
-    this.commandReuse = commandReuseSessionIfEnabled();
+    this.commandReuse = this.makeCommandReuse();
     // 澄清句柄跟旧账一起作废——跨会话回收会把答案记到不相干的问题上。
     this.pendingClarification = null;
     this.sessionId = id;
@@ -3698,6 +3698,15 @@ export class ChatController {
     this.sessionStats.turns = next;
     if (persist) this.persistStats();
     else this.onStatsChanged?.(this.sessionStats);
+  }
+
+  /** 跨回合命令复用的灰度入口（2026-12-06 第 4 步）：renderer 里没有
+   *  process.env，所以桌面端走 config.json 的 crossTurnDedupe（手改即生效，
+   *  与 sandboxCommands 同一条约定）；CLI 走环境变量。两者都关时返回
+   *  undefined，引擎退回同回合短路，行为与从前逐字节一致。 */
+  private makeCommandReuse(): CommandReusePort | undefined {
+    if (crossTurnDedupeEnabled()) return createCommandReuseSession();
+    return loadConfig()?.crossTurnDedupe === true ? createCommandReuseSession() : undefined;
   }
 
   /** Record a tool execution into the session's activity history (capped). */
@@ -8655,11 +8664,18 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 callId: event.payload.toolCallId,
               });
             }
-            this.recordToolActivity(
-              toolName,
-              resultArgs,
-              event.payload.result.success,
-            );
+            // 账本复用的结果不是一次执行（2026-12-06 第 4 步）：不进 commands
+            // 历史，单独计数——stats 里「跑了几条命令」必须仍是真实执行的条数。
+            if (event.payload.result.reusedFrom === 'session') {
+              this.sessionStats.commandReuseHits = (this.sessionStats.commandReuseHits ?? 0) + 1;
+              this.persistStats();
+            } else {
+              this.recordToolActivity(
+                toolName,
+                resultArgs,
+                event.payload.result.success,
+              );
+            }
             // Collect written artifacts for the end-of-turn file cards: only
             // successful writes count (a failed write_file created nothing).
             if (event.payload.result.success && resultArgs) {
@@ -9808,7 +9824,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     // 的快照（persistSession 只看账非空），恢复后模型对着新对话答「按你
     // 刚才说的」——跨会话持久污染。
     this.sessionLedger = createSessionLedger();
-    this.commandReuse = commandReuseSessionIfEnabled();
+    this.commandReuse = this.makeCommandReuse();
     this.pendingClarification = null;
     // 押账的规划叙述同理：插入点属于旧会话的回合，不跨会话携带。
     this.pendingPlanNarration = null;

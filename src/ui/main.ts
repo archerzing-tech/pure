@@ -2963,6 +2963,11 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     ...(stats.commands.length
       ? stats.commands.map((c) => `- ${formatTs(c.ts)} — ${c.success ? '✓' : '✗'} \`${c.command}\``)
       : ['暂无记录']),
+    // 跨回合复用命中（2026-12-06 第 4 步）：单独一行，不复用条数自己就说
+    // 明多跑了多少次——与上面「真实执行」同屏对比才能判断省下的墙钟。
+    ...((stats.commandReuseHits ?? 0) > 0
+      ? [`- 账本复用命中 ${stats.commandReuseHits} 次（未真执行，不计入命令执行条数）`]
+      : []),
     '',
     // 分支账（第 2 期第四刀）：与统计面板同源的铺平分支事件，导出的报告
     // 自带「哪支被停、第几次重试、谁续了跑」。
@@ -3008,6 +3013,7 @@ function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: Sessi
   rows.push(['summary', 'cache_miss_tokens', '', String(miss)].map(csvField).join(','));
   rows.push(['summary', 'cache_hit_rate', '', total > 0 ? `${Math.round((hit / total) * 100)}%` : ''].map(csvField).join(','));
   rows.push(['summary', 'cost_usd', '', cost > 0 ? cost.toFixed(6) : ''].map(csvField).join(','));
+  rows.push(['summary', 'command_reuse_hits', '', String(stats.commandReuseHits ?? 0)].map(csvField).join(','));
 
   const pushRows = <T,>(
     category: string,

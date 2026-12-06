@@ -973,6 +973,10 @@ export interface SessionStats {
   fileReads: Array<{ path: string; ts: number }>;
   /** execute_command history. */
   commands: Array<{ command: string; ts: number; success: boolean }>;
+  /** 跨回合命令复用命中次数（2026-12-06 第 4 步）。独立计数、不进 `commands`：
+   *  复用的结果没有真执行，混进命令历史会让「跑了几条命令」失去口径。灰度
+   *  期间靠它与 commands.length 对比，判断省下的执行与是否误伤。 */
+  commandReuseHits?: number;
 }
 
 /** Normalize the spelling used as the identity key for a written file. */
@@ -1037,7 +1041,8 @@ export function groupFileWrites(
 function normalizeStats(stats: SessionStats): SessionStats {
   const turns = Number.isFinite(stats.turns) ? Math.max(0, Math.floor(stats.turns as number)) : 0;
   const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
-  return { ...stats, turns, compactions, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
+  const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
+  return { ...stats, turns, compactions, commandReuseHits, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
 }
 
 /** Update one file's activity without adding a duplicate sidebar row. */
@@ -1064,6 +1069,7 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     fileWrites: data.fileWrites ?? [],
     fileReads: data.fileReads ?? [],
     commands: data.commands ?? [],
+    commandReuseHits: data.commandReuseHits,
     // Latency records survive the load path like every other stat; entries
     // missing the ttft stamp still aggregate correctly (filtered by type).
     turnTimings: data.turnTimings ?? [],
