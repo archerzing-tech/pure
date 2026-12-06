@@ -1,0 +1,61 @@
+import { describe, it, expect } from 'bun:test';
+import {
+  createCommandReuseLedger, normalizeCommandReuseLedger, recordCommandRun,
+  lookupCommandRun, markCommandReused, clearCommandReuseLedger,
+  MAX_COMMAND_REUSE_ENTRIES, MAX_COMMAND_REUSE_TEXT,
+} from '../commandReuseLedger';
+
+const run = (args: string, text: string, worldGen = 0, at = 1) =>
+  recordCommandRun(createCommandReuseLedger(), { toolName: 'execute_command', argsJson: args, text, worldGen, at });
+
+describe('commandReuseLedger（跨回合命令复用账本）', () => {
+  it('同参同代命中，参数键顺序无关', () => {
+    const ledger = run('{"command":"bun test","cwd":"/a"}', 'ok');
+    expect(lookupCommandRun(ledger, 'execute_command', '{"cwd":"/a","command":"bun test"}', 0)?.text).toBe('ok');
+  });
+
+  it('代际不同或工具不同都 miss', () => {
+    const ledger = run('{"command":"bun test"}', 'ok');
+    expect(lookupCommandRun(ledger, 'execute_command', '{"command":"bun test"}', 1)).toBeUndefined();
+    expect(lookupCommandRun(ledger, 'read_file', '{"command":"bun test"}', 0)).toBeUndefined();
+  });
+
+  it('重写同 key 覆盖旧输出并重置命中数', () => {
+    let ledger = run('{"command":"bun test"}', 'old');
+    ledger = markCommandReused(ledger, 'execute_command', '{"command":"bun test"}', 0);
+    expect(ledger.entries[0].hits).toBe(1);
+    ledger = run('{"command":"bun test"}', 'new');
+    expect(ledger.entries).toHaveLength(1);
+    expect(ledger.entries[0].text).toBe('new');
+    expect(ledger.entries[0].hits).toBe(0);
+  });
+
+  it('正文截断、条目上限、换代清账', () => {
+    let ledger = createCommandReuseLedger();
+    ledger = recordCommandRun(ledger, { toolName: 'execute_command', argsJson: '{"command":"big"}', text: 'x'.repeat(MAX_COMMAND_REUSE_TEXT + 100), worldGen: 0, at: 1 });
+    expect(ledger.entries[0].text).toHaveLength(MAX_COMMAND_REUSE_TEXT);
+    for (let i = 0; i < MAX_COMMAND_REUSE_ENTRIES + 5; i++) {
+      ledger = recordCommandRun(ledger, { toolName: 'execute_command', argsJson: `{"command":"t${i}"}`, text: 'ok', worldGen: 0, at: i + 2 });
+    }
+    expect(ledger.entries.length).toBe(MAX_COMMAND_REUSE_ENTRIES);
+    expect(clearCommandReuseLedger(ledger, 1).entries).toHaveLength(0);
+  });
+
+  it('快照回放只接受本版结构并收敛超限字段', () => {
+    const good = run('{"command":"bun test"}', 'ok');
+    expect(normalizeCommandReuseLedger(good)).toEqual(good);
+    expect(normalizeCommandReuseLedger({ version: 99, entries: good.entries })).toEqual(createCommandReuseLedger());
+    const dirty = {
+      version: 1,
+      entries: [
+        { key: 'a', text: 'y'.repeat(MAX_COMMAND_REUSE_TEXT + 10), worldGen: 0, at: 1 },
+        { key: 'a', text: 'dup', worldGen: 0, at: 2 },
+        { key: 'b', text: 'z', worldGen: Number.NaN, at: 1 },
+      ],
+    };
+    const clean = normalizeCommandReuseLedger(dirty);
+    expect(clean.entries).toHaveLength(1);
+    expect(clean.entries[0].text).toHaveLength(MAX_COMMAND_REUSE_TEXT);
+    expect(normalizeCommandReuseLedger(null)).toEqual(createCommandReuseLedger());
+  });
+});
