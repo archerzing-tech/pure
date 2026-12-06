@@ -5678,6 +5678,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     // 中间过程本身上屏。>= THINK_DIGEST_CHARS 才记（小结果不值得点名）。
     const THINK_DIGEST_CHARS = 8_000;
     let digestNote: { tool: string; chars: number } | null = null;
+    // 大写入的等待因（2026-12-06 真机判例）：用户看到「正在消化 Write
+    // 的结果（1.1 万字符）」在同一任务里反复出现，误以为模型每次都在整篇
+    // 重写。两件事要分开：①「消化」只适用于读回来的结果，写出去的正文
+    // 是模型自己生成的，不是它在读；②同一条因只该开一次等待卡——之前
+    // 同一个 digestNote 留到回合结束，后面每个无因的等待都拖着它重播。
+    let writeNote: { tool: string; chars: number } | null = null;
     // Consecutive LLM retry/reflect/degrade notices this turn (FailurePolicy
     // decisions) — shown on the live thinking card so silent retries become
     // visible feedback.
@@ -5721,7 +5727,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         thinkingCard = openThinkingCard();
         setThinkingLabel(thinkingCard, digestNote
           ? `正在消化 ${digestNote.tool} 的结果（${formatDigestSize(digestNote.chars)}）…`
-          : '正在思考下一步…');
+          : writeNote
+            ? `刚写入 ${writeNote.tool}（${formatDigestSize(writeNote.chars)}），等模型继续下一步…`
+            : '正在思考下一步…');
+        // 一条因只开一次卡：留着它会让本回合后面每个无因的等待都重播同一句。
+        digestNote = null;
+        writeNote = null;
         // 模型刚在正文里预告过下一步（如「现在写生成脚本」）时回指原话：
         // 15s 后的长静默 hint 从泛化「等模型」变成「在等它说的这一步」，
         // 用户能对上账（tailAnnounceLine 注释里有完整动机）。
@@ -7962,9 +7973,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               const retryPrefix = event.payload.afterFailover
                 ? '首选链路不通，已换备用路连上，'
                 : '链路抖了一下，重试后已连上，';
-              setThinkingLabel(thinkingCard, digestNote
-                ? `${retryPrefix}还在消化 ${digestNote.tool} 的结果（${formatDigestSize(digestNote.chars)}），等它开口…`
-                : `${retryPrefix}等它开口…`);
+              setThinkingLabel(thinkingCard, `${retryPrefix}等它开口…`);
             }
             break;
           }
@@ -8490,7 +8499,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                     + (typeof callArgs?.newString === 'string' ? callArgs.newString.length : 0)
                   : 0;
               if (writtenChars >= THINK_DIGEST_CHARS) {
-                digestNote = { tool: toolDisplayName(toolName), chars: writtenChars };
+                writeNote = { tool: toolDisplayName(toolName), chars: writtenChars };
               }
             }
             // 附加：最小化工具结果摘要（不改现有 UI 文案）

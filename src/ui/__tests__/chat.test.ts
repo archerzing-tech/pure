@@ -2329,6 +2329,13 @@ describe('generate_image text-to-image wiring', () => {
     expect(src).toContain('const THINK_DIGEST_CHARS = 8_000;');
     expect(src).toContain('digestNote = { tool: toolDisplayName(toolName), chars: resultText.length };');
     expect(src).toContain('`正在消化 ${digestNote.tool} 的结果（${formatDigestSize(digestNote.chars)}）…`');
+    // 2026-12-06 真机判例：同一个任务里「正在消化 Write 的结果（1.1 万字符）」
+    // 反复出现。写入不是“消化”（那是模型自己生成的正文），且一条因只能
+    // 开一次卡——两种情况各自用一格记，标签用完即清。
+    expect(src).toContain('writeNote = { tool: toolDisplayName(toolName), chars: writtenChars };');
+    expect(src).toContain('`刚写入 ${writeNote.tool}（${formatDigestSize(writeNote.chars)}），等模型继续下一步…`');
+    expect(src).toContain('digestNote = null;');
+    expect(src).toContain('writeNote = null;');
   });
 
   it('keeps long silences legible: elapsed timer, retry surfacing, label reset', () => {
