@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.12.3
+
+**跨回合命令复用接线：重复的验证与测试重跑不再白烧一遍墙钟（灰度默认关闭）**
+
+此前只有「同一回合内」按成功命令短路，回合结束 `turnCommandRuns`/`turnWorldGen` 就丢——上一回合真跑过的 `bun test`、验证脚本换回合照样重跑，三案例里重复的 verifier 与测试正是这一层。这一版把账本与工作区代际提到会话级：宿主持有（GUI 挂在 chat 实例、CLI 在 harness 建一次），引擎经 `EngineContext.commandReuse` 查询、入账、换代，换代口径与同回合短路完全一致（成功的非只读工具、或新执行的成功命令都换代；失败 / background / deferred 不入账）。复用结果带 `reusedFrom:'session'` 标记，UI 与遥测能和真实执行分开看。
+
+灰度默认关闭，默认行为与 4.12.2 逐字节一致：CLI 用 `PURE_CROSS_TURN_DEDUPE=1`，桌面端改 `config.json` 的 `crossTurnDedupe: true`（无面板开关，沿用 `sandboxCommands` 的约定）。开启后复用的结果**不计入** `stats.json` 的 `commands`（「跑了几条命令」仍是真实执行条数），单独记 `commandReuseHits`；导出的 Markdown/CSV 与 CLI 工具行都标出命中。
+
+验收：`bun run typecheck`、`bun run lint:conventions`、`bun run build`（vite + CLI 打包）通过；账本与引擎跨回合用例（命中 / 写后失效 / 失败不入账 / background 不复用）与 store 落盘用例全绿。真机三案例复跑未做：需要真实凭据与桌面会话，数据出来前保持默认关闭。
+
 ## v4.12.2
 
 **三案例实测暴露的确定性缺陷收口，并把「图卡住」变成可量化的问题**
