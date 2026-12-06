@@ -199,6 +199,18 @@ const READ_FILE_TOOL: ToolDefinition = {
   input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
 };
 
+const EXECUTE_COMMAND_TOOL: ToolDefinition = {
+  name: 'execute_command',
+  description: 'Run a shell command',
+  input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+};
+
+const WRITE_FILE_TOOL: ToolDefinition = {
+  name: 'write_file',
+  description: 'Write a file',
+  input_schema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path'] },
+};
+
 const LIST_FILES_TOOL: ToolDefinition = {
   name: 'list_files',
   description: 'List directory contents',
@@ -2428,6 +2440,65 @@ describe('AgentLoopEngine', () => {
     for (const r of results) {
       expect(r.type === 'ToolResult' && r.payload.result.success).toBe(true);
       expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('[dedupe]');
+    }
+  });
+
+  // ═══ Same-turn repeated command short-circuit (2026-12-06) ═══
+  // 同一回合重复全量测试/重复跑同一条命令：只靠提示词纪律治不住，引擎层直接
+  // 复用上次真实输出；成功写入/非只读工具之后整表作废，改完重跑是真验证。
+
+  it('reuses a successful command an earlier round already ran when only reads happened since', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, READ_FILE_TOOL]);
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+        [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, READ_FILE_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-repeat-command', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    // test, read, test — the world was touched twice (test + read); the repeat
+    // reused the real output and carries the short-circuit note.
+    expect(adapter.executions).toHaveLength(2);
+    const results = events.filter(e => e.type === 'ToolResult');
+    expect(results).toHaveLength(3);
+    expect(String(results[2]!.payload.result.result)).toContain('executed execute_command');
+    expect(String(results[2]!.payload.result.result)).toContain('[repeat-command]');
+  });
+
+  it('re-runs the same command after a successful write — a post-change rerun is verification, not repetition', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+        [{ toolName: 'write_file', toolArgs: '{"path":"src/a.ts","content":"x"}' }],
+        [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-repeat-command-write', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    // test, write, test — the last one really ran (the write invalidated the
+    // cached output) and carries no short-circuit note.
+    expect(adapter.executions).toHaveLength(3);
+    const results = events.filter(e => e.type === 'ToolResult');
+    expect(results).toHaveLength(3);
+    for (const r of results) {
+      expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('[repeat-command]');
     }
   });
 

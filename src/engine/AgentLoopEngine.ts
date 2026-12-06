@@ -79,7 +79,33 @@ function callKey(name: string, argsJson: string): string {
   try { parsed = JSON.parse(argsJson || '{}'); } catch { parsed = argsJson; }
   return `${name}::${typeof parsed === 'string' ? parsed : stableStringify(parsed)}`;
 }
+/** 只读工具（同回合重复命令短路的判据）：它们不改变结果所描述的世界。
+ *  名单保守：不认识的工具一律按「会改世界」处理——宁可多跑一次，也不
+ *  拿旧输出当新证据（委派、MCP 副作用、shell 命令都走这条默认）。 */
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'diff_files', 'code_search', 'list_directory', 'glob',
+  'web_search', 'web_fetch', 'read_url', 'task_list', 'discover_tools',
+]);
+function isReadOnlyTool(name: string): boolean {
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
+  return READ_ONLY_TOOLS.has(base);
+}
+/** execute_command 的 background 调用是常驻服务（重启 dev server / 拉起 watcher
+ *  都是合法意图）：不参与同回合重复短路——复用上一支的受理结果等于把「重起」
+ *  当「已起」。 */
+function isBackgroundCommand(argsJson: string): boolean {
+  try {
+    const parsed = JSON.parse(argsJson || '{}') as { background?: unknown } | null;
+    return typeof parsed === 'object' && parsed !== null && parsed.background === true;
+  } catch {
+    return false;
+  }
+}
 const DEDUPE_NOTE = '[dedupe] This call is identical to the immediately preceding call (same tool, same arguments) — its result was REUSED instead of executing again. If you genuinely need fresh data, change the call or say why in your reply.';
+// 同回合重复命令短路（2026-12-06 用户判例：同一回合重复全量测试/重复跑同一条
+// 命令，只靠提示词纪律治不住）：成功跑过、且之后没有任何成功写入的同一条
+// 命令，再发一次就是重复校验——直接复用上次真实输出。
+const REPEAT_COMMAND_NOTE = '[repeat-command] This command already ran successfully earlier this turn and nothing has been written since — its real output was REUSED instead of running again. If you need a fresh run (time-dependent output, or the workspace changed outside the tools), say why in your reply.';
 
 /** 参数字符串是不是结构完整的 JSON——截断检测专用（刀 3）：parse 失败 +
  * finish_reason=截断 ⇒ 参数被输出上限砍半；parse 失败但非截断 ⇒ 模型真写
@@ -442,6 +468,14 @@ export class AgentLoopEngine {
     // identical calls dedupes; an identical call AFTER a different call runs
     // for real (e.g. re-reading a file the round itself just edited).
     let lastExecuted: { key: string; text: string; ok: boolean; outcome?: 'paused' | 'stopped' } | null = null;
+    // 同回合重复命令短路（2026-12-06）：同一条命令在本回合成功跑过、且期间没有
+    // 任何成功写入时，再发一次的结果不可能变——直接复用上次真实输出，不碰世界。
+    // 此前只有紧邻的同一调用会去重（lastExecuted）加一条提示词纪律；隔了几步的
+    // 全量测试重跑照样再跑一遍，同一回合两次 `bun test` 就是两倍 wall time。
+    // 工作区代在成功写入/非只读工具后 +1，整表随即作废：改完重跑是合法验证。
+    const turnCommandRuns = new Map<string, { text: string; worldGen: number }>();
+    const turnReusedCalls: Array<{ call: ToolCall; text: string }> = [];
+    let turnWorldGen = 0;
     // Survives THINK re-entries within one turn: caps how many times a stream
     // idle-timeout may be auto-resumed (see the THINK catch) so a pathological
     // stall can't loop forever.
@@ -1379,6 +1413,17 @@ export class AgentLoopEngine {
             sameRoundDups.push({ call, anchorId: runAnchorId });
             continue;
           }
+          // 同回合重复命令（隔了几步的那种）：本回合已成功跑过、且之后没有成功
+          // 写入——结果不会变，直接复用上次真实输出（注入注在后面）。
+          if (call.function.name === 'execute_command' && !isBackgroundCommand(call.function.arguments)) {
+            const prior = turnCommandRuns.get(key);
+            if (prior && prior.worldGen === turnWorldGen) {
+              turnReusedCalls.push({ call, text: prior.text });
+              runKey = key;
+              runAnchorId = null;
+              continue;
+            }
+          }
           runKey = key;
           runAnchorId = call.id;
           toExecute.push(call);
@@ -1524,6 +1569,32 @@ export class AgentLoopEngine {
             }
           }
         }
+        // 同回合重复命令记账（2026-12-06）：成功的 shell 执行连同写入代入表。
+        // 批里出现任何成功的非只读工具（写入/委派/MCP 副作用）时整表作废且本批
+        // 不记命令：批内真实先后顺序不可知，宁可不复用一次，也不拿改之前的输出
+        // 当改之后的证据。失败不记：重跑是合法的重试。
+        const batchChangedWorld = executedResults.some((tr) =>
+          !tr.engineRefusal && !tr.synthetic && tr.result.success === true
+          && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName));
+        if (batchChangedWorld) {
+          turnWorldGen += 1;
+          turnCommandRuns.clear();
+        } else {
+          for (const tr of executedResults) {
+            if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;
+            if (tr.toolName !== 'execute_command') continue;
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            if (!call || isBackgroundCommand(call.function.arguments)) continue;
+            const key = callKey(call.function.name, call.function.arguments);
+            // 新命令的执行本身就可能改世界（mkdir/install/git …）：换代后只
+            // 留这一条，旧命令的缓存不再代表当前工作区。
+            if (turnCommandRuns.get(key)?.worldGen !== turnWorldGen) {
+              turnWorldGen += 1;
+              turnCommandRuns.clear();
+            }
+            turnCommandRuns.set(key, { text: textOfResult(tr).slice(0, 8_000), worldGen: turnWorldGen });
+          }
+        }
         const executedByCallId = new Map(executedResults.map((tr) => [tr.toolCallId, tr]));
         // Assemble in the ORIGINAL call order so the UI maps results back to
         // the right cards; deduped calls reuse the executed result. Repeats of
@@ -1534,6 +1605,9 @@ export class AgentLoopEngine {
           // lastExecuted is immutable across the execution above — safe here.
           const snap = lastExecuted && lastExecuted.key === dup.key ? lastExecuted : null;
           reusedTextByCallId.set(dup.call.id, snap ? `${snap.text}\n\n${DEDUPE_NOTE}` : null);
+        }
+        for (const reuse of turnReusedCalls) {
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_COMMAND_NOTE}`);
         }
         for (const dup of sameRoundDups) {
           const anchor = executedByCallId.get(dup.anchorId);
