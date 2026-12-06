@@ -5,6 +5,7 @@
 
 import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
 import { recordFailureStatus, resetFailureStatus } from '../shared/failureStatus';
+import { callKey } from '../shared/commandKey';
 import { mergeTokenUsage } from '../shared/usage';
 import type { CompactionSchedule } from '../shared/cacheWindow';
 import { interruptedReasonFor } from '../shared/pauseSignal';
@@ -68,17 +69,6 @@ const LEARNED_BUDGET_RATIO = 0.85;
 const LEARNED_BUDGET_FLOOR = 4_096;
 // Stable key for a tool call (name + arguments with sorted object keys), used
 // by the consecutive-identical-call dedupe below.
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
-}
-function callKey(name: string, argsJson: string): string {
-  let parsed: unknown;
-  try { parsed = JSON.parse(argsJson || '{}'); } catch { parsed = argsJson; }
-  return `${name}::${typeof parsed === 'string' ? parsed : stableStringify(parsed)}`;
-}
 /** 只读工具（同回合重复命令短路的判据）：它们不改变结果所描述的世界。
  *  名单保守：不认识的工具一律按「会改世界」处理——宁可多跑一次，也不
  *  拿旧输出当新证据（委派、MCP 副作用、shell 命令都走这条默认）。 */
