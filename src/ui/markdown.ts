@@ -988,7 +988,25 @@ export function appendFollowupChips(container: HTMLElement, questions: string[])
   container.appendChild(row);
 }
 
+// 图示渲染耗时埋点（2026-12-06 三案例判例）：GUI 上「正在渲染图形…」体感卡住
+// 时，stats.json 里查不到任何渲染耗时。只记 loading→终态 的墙钟时间，不进 DOM、
+// 不改消息；小图不刷屏，慢图留一条可检索的 [perf] 行供复验时抓。
+const diagramRenderStart = new WeakMap<HTMLElement, number>();
+const DIAGRAM_PERF_MIN_MS = 50;
+
 function setDiagramState(slot: HTMLElement, state: DiagramState, message = '', opts: { retryable?: boolean } = {}): void {
+  if (state === 'loading') {
+    diagramRenderStart.set(slot, performance.now());
+  } else {
+    const started = diagramRenderStart.get(slot);
+    if (started !== undefined) {
+      diagramRenderStart.delete(slot);
+      const elapsed = Math.max(0, Math.round(performance.now() - started));
+      if (elapsed >= DIAGRAM_PERF_MIN_MS) {
+        console.debug(`[perf] diagram ${slot.getAttribute('data-diagram-kind') ?? '?'} ${state} ${elapsed}ms raw=${diagramRawOf(slot).length}`);
+      }
+    }
+  }
   slot.setAttribute('data-state', state);
   slot.setAttribute('aria-busy', String(state === 'loading'));
   if (state === 'error') recordFormValidation(slot.getAttribute('data-diagram-kind'), 'failed', message);
