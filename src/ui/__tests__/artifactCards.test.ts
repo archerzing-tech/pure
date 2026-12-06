@@ -270,4 +270,16 @@ describe('computeProjectDir', () => {
   it('ignores intermediate artifacts when locating the project directory', () => {
     expect(computeProjectDir([file('my-app/README.md'), file('my-app/notes_raw.txt')])).toBe('my-app');
   });
+
+  it('relativizes absolute artifact paths before taking the top-level folder', () => {
+    // 真机 2026-12-06 判例：模型把项目文件写成绝对路径后，盘符 D: 被当成
+    // 项目子目录，卡片显示 D:\tmp\walltest/D:。
+    const ws = 'D:\\tmp\\walltest';
+    expect(computeProjectDir([file('D:\\tmp\\walltest\\my-app\\index.html'), file('D:\\tmp\\walltest\\my-app\\app.js')], ws)).toBe('my-app');
+    expect(computeProjectDir([file('/tmp/proj/src/a.ts'), file('/tmp/proj/src/b.ts')], '/tmp/proj')).toBe('src');
+    // 文件直接在工作区根上：不是子目录项目。
+    expect(computeProjectDir([file('D:\\tmp\\walltest\\a.ts'), file('D:\\tmp\\walltest\\b.ts')], ws)).toBeNull();
+    // 工作区之外：不构成项目目录，退回工作区卡。
+    expect(computeProjectDir([file('D:\\elsewhere\\x\\a.ts'), file('D:\\elsewhere\\x\\b.ts')], ws)).toBeNull();
+  });
 });

@@ -215,12 +215,28 @@ function keptArtifacts(items: ArtifactItem[]): ArtifactItem[] {
  * and the directory card should point there, NOT at the workspace root. Returns
  * the relative subfolder (e.g. `my-app`) or `null` when files are spread across
  * the workspace root (caller falls back to the workspace path).
+ *
+ * `workspace` is the session workspace: artifacts often carry ABSOLUTE paths
+ * (`D:/tmp/proj/a.ts`, `/tmp/proj/a.ts`) because the model wrote them that
+ * way. Without relativizing first, the drive letter `D:` — or the root folder
+ * `tmp` — becomes the "project directory" and the card renders as
+ * `<workspace>/D:` (真机 2026-12-06 判例：项目目录卡显示 D:\tmp\walltest/D:).
  */
-export function computeProjectDir(items: ArtifactItem[]): string | null {
+export function computeProjectDir(items: ArtifactItem[], workspace?: string): string | null {
   const kept = keptArtifacts(items);
   if (kept.length === 0) return null;
+  const ws = (workspace ?? '').trim().replaceAll('\\', '/').replace(/\/+$/, '');
   const firstSegments = kept.map((item) => {
-    const p = item.path.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+    let p = item.path.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+    const absolute = p.startsWith('/') || /^[A-Za-z]:\//.test(p) || p.startsWith('~');
+    if (absolute) {
+      const resolved = resolvePathForOpen(item.path, workspace).replaceAll('\\', '/');
+      // 工作区之外的文件不构成项目目录：退回工作区卡，别把盘符当子目录。
+      if (!ws || !(resolved.toLowerCase() === ws.toLowerCase()
+        || resolved.toLowerCase().startsWith(`${ws.toLowerCase()}/`))) return '';
+      p = resolved.slice(ws.length).replace(/^\/+/, '');
+      if (!p) return ''; // 文件就在工作区根上
+    }
     const idx = p.indexOf('/');
     return idx >= 0 ? p.slice(0, idx) : ''; // '' means the file is at the workspace root
   });

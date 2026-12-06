@@ -985,7 +985,8 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
   it('needsCompaction fires on a stale body far below the budget, then stops', async () => {
     // 真机判例：4×12k 写入才 ~1.6 万 token，32k 窗口的 85% 触发线永远到不了。
     // 只按预算判断会让这条优化完全不发生，所以过期正文必须独立成为触发器。
-    const engine = new ContextEngine({ maxMessages: 100, maxTokens: 100_000, microcompaction: {} });
+    // 窗口 32k 是判例里的真实窗口：两段旧正文 ≈ 8k，正好够一次 10% 的收益。
+    const engine = new ContextEngine({ maxMessages: 100, maxTokens: 32_000, microcompaction: {} });
     const msgs = [
       ...writePair('a', 'a.ts', 12_000),
       ...writePair('b', 'b.ts', 12_000),
@@ -998,6 +999,23 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     // 最近一段保留，其余裁掉；清完不再触发，避免每回合白跑一轮压缩。
     expect(result.microcompactedWriteBodies).toBeGreaterThan(0);
     expect(engine.needsCompaction(result.messages)).toBe(false);
+  });
+
+  it('defers stale write body clearing while the window has ample headroom', async () => {
+    // 真机 2026-12-06 判例：1M 窗口的项目任务 43 轮压缩了 10 次——旧正文
+    // 每清一次就断掉整段前缀缓存（几十万 input 变 miss），而省下的只有几 k。
+    // 清理必须自己证明收益够大：不足窗口 10% 就先不动，交给后续驱逐。
+    const engine = new ContextEngine({ maxMessages: 100, maxTokens: 1_000_000, microcompaction: {} });
+    const msgs = [
+      ...writePair('a', 'a.ts', 12_000),
+      ...writePair('b', 'b.ts', 12_000),
+      ...writePair('c', 'c.ts', 12_000),
+    ];
+
+    expect(engine.needsCompaction(msgs)).toBe(false);
+    const result = await engine.compact(msgs);
+    expect(result.compacted).toBe(false);
+    expect(result.microcompactedWriteBodies).toBe(0);
   });
 
   it('does not re-clear an already-cleared body on a second pass', () => {
@@ -1188,19 +1206,20 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(schedule.trigger).toBe(0.95);
   });
 
-  it('stale write bodies still compact now, even inside a warm window', () => {
+  it('stale write bodies still compact now when the saving is worth a cache break', () => {
     const writeCall = (id: string) => ({
       role: 'assistant' as const,
       content: '',
       toolCalls: [{
         id,
         index: 0,
-        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(2_000) }) },
+        // 3.2 万字符一段 ≈ 1.07 万 token（4/3 密集系数）：一段旧正文就
+        // 超过 10 万窗口的 10% 门槛，值得断一次缓存。
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(32_000) }) },
       }],
     });
     const msgs: Message[] = [writeCall('a'), writeCall('b')];
-    // 窗口极大：完全没有预算压力，推迟的诱因只有热窗本身。
-    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: 1_000_000 });
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: 100_000 });
     for (let i = 0; i < 3; i++) {
       engine.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, msgs);
     }
@@ -1237,11 +1256,12 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
       toolCalls: [{
         id,
         index: 0,
-        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(2_000) }) },
+        // 3.2 万字符一段：在 10 万窗口里超过 10% 的清理门槛，值得断一次缓存。
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(32_000) }) },
       }],
     });
     const staleMsgs: Message[] = [writeCall('a'), writeCall('b')];
-    const stale = new ContextEngine({ maxMessages: 100_000, maxTokens: 1_000_000 });
+    const stale = new ContextEngine({ maxMessages: 100_000, maxTokens: 100_000 });
     for (let i = 0; i < 3; i++) {
       stale.observeRequestUsage({ promptTokens: 1_000, cacheHitTokens: 900, cacheMissTokens: 100 }, staleMsgs);
     }

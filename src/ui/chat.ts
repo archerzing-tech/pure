@@ -9188,7 +9188,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               const artifactRow = document.createElement('div');
               artifactRow.className = 'bubble-row artifact-row';
               this.appendToTranscript(artifactRow);
-              renderArtifactCards(artifactRow, cardItems, computeProjectDir(cardItems) ?? effectiveWorkspace, { userRequest: userText, workspace: effectiveWorkspace });
+              renderArtifactCards(artifactRow, cardItems, computeProjectDir(cardItems, effectiveWorkspace) ?? effectiveWorkspace, { userRequest: userText, workspace: effectiveWorkspace });
               this.projectDirectoryShown = true;
               deliveredThisTurn = true;
               this.scrollUi(chatEl);

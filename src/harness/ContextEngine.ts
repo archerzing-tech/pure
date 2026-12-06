@@ -492,6 +492,19 @@ export function hasStaleWriteBodies(messages: Message[], keepRecent: number, min
   return collectWriteBodies(messages, minChars).length > Math.max(0, keepRecent);
 }
 
+/** 过期写入正文每轮重发的固定成本（token 估算，4/3 密集 JSON 系数与
+ *  microcompactWriteBodies 同一口径）。清理一次会断掉前缀缓存，所以要先
+ *  知道能省多少，才能判断值不值得断。 */
+export function staleWriteBodyTokens(messages: Message[], keepRecent: number, minChars: number): number {
+  const candidates = collectWriteBodies(messages, minChars);
+  const protectedCount = Math.max(0, keepRecent);
+  let total = 0;
+  for (const candidate of candidates.slice(0, Math.max(0, candidates.length - protectedCount))) {
+    total += Math.ceil(estimateTextTokens(JSON.stringify(candidate.args)) * 4 / 3);
+  }
+  return total;
+}
+
 /**
  * L1b — 把过期的 write_file 正文参数换成占位符。
  *
@@ -821,11 +834,24 @@ export class ContextEngine {
   private hasStaleWritePressure(messages: Message[]): boolean {
     if (this.config.microcompaction === false) return false;
     const setting = this.config.microcompaction ?? {};
-    return hasStaleWriteBodies(
+    return this.staleWriteClearingWorthwhile(
       messages,
       Math.min(setting.keepRecent ?? MICROCOMPACT_KEEP_RECENT, WRITE_BODY_KEEP_RECENT),
       setting.minChars ?? MICROCOMPACT_MIN_CHARS,
     );
+  }
+
+  /** 清一批过期正文前，先确认省下来的 token 够不够赔一次缓存断点。
+   *  真机 2026-12-06 判例：1M 窗口的项目任务 43 轮压缩了 10 次——几乎每
+   *  写两个文件就清一次旧正文，每次省下几 k，赔掉整段前缀 miss。只有达到
+   *  窗口的 10%（下限 8000 token）才值得；没有 token 预算的计数窗口/测试
+   *  谈不上缓存经济，沿用旧判据。 */
+  private staleWriteClearingWorthwhile(messages: Message[], keepRecent: number, minChars: number): boolean {
+    if (!hasStaleWriteBodies(messages, keepRecent, minChars)) return false;
+    const max = this.config.maxTokens;
+    if (max === undefined) return true;
+    return this.scaleTokens(staleWriteBodyTokens(messages, keepRecent, minChars))
+      >= Math.max(8_000, Math.floor(max * 0.1));
   }
 
   /**
@@ -964,7 +990,7 @@ export class ContextEngine {
       ? Math.min(baseKeep, AGGRESSIVE_WRITE_BODY_KEEP_RECENT)
       : Math.min(baseKeep, WRITE_BODY_KEEP_RECENT);
     const staleWriteBodies = microSetting
-      ? hasStaleWriteBodies(messages, writeKeep, baseMin)
+      ? this.staleWriteClearingWorthwhile(messages, writeKeep, baseMin)
       : false;
     if (microSetting && (resultPressure || staleWriteBodies)) {
       // How far L1 must shed: reactive lands on the aggressive target (the
