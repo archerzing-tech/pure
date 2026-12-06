@@ -7542,8 +7542,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         messages: Message[],
         result: DeliveryVerificationResult,
         issues: string[],
+        projectBuild = false,
       ): Promise<{ completed: boolean; messages: Message[]; output: string }> => {
-        const closingPrompt = formatDeliveryClosingPrompt(result, issues);
+        const closingPrompt = formatDeliveryClosingPrompt(result, issues, projectBuild);
         const closingEvents = engineHost.continueTurn(systemPrompt, messages, closingPrompt, turnSignal, undefined, undefined, true);
         let closingSegment: AssistantSegment | null = null;
         let output = '';
@@ -8843,9 +8844,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 if (step.status !== 'skipped') {
                   this.recordTaskScript({ kind: 'verification', command: step.command, ok: step.status === 'passed' });
                 }
-                const icon = step.status === 'passed' ? '✅' : step.status === 'skipped' ? '⏭️' : '❌';
-                const dur = step.durationMs ? ` · ${(step.durationMs / 1000).toFixed(1)}s` : '';
-                this.addStatusBubble(`${icon} 交付验证 · ${step.label}（${step.command}）${dur}`, false, step.status === 'failed', step.status === 'passed' ? 'success' : undefined);
+                // 2026-12-06 用户定案：项目做完后不再显示「交付验证 · 项目构建
+                //（cargo build）· 45.6s」这类带耗时的逐条机械检查行——成功步骤
+                // 不留标签墙，通不通过由收尾陈述表达。失败必须可见：修复轮要
+                // 照着真实失败输出改，这里留一条不带耗时的行。
+                if (step.status !== 'failed') return;
+                this.addStatusBubble(`❌ 交付验证未通过 · ${step.label}（${step.command}）`, false, true);
                 this.scrollUi(chatEl);
               };
               deliveryResult = await runDeliveryVerification(codingAgent.toolRegistry, gateSpecs.specs, turnSignal, onDeliveryStep);
@@ -8900,7 +8904,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 裁决呈现交还模型：收尾轮说不说、说什么，就是用户看到的全部。
               let closingDone = false;
               if (deliveryResult && completionMessages && gen === this.generation && !event.payload.interrupted) {
-                const closing = await runDeliveryClosingRound(completionMessages, deliveryResult, qualityRepairIssues);
+                const closing = await runDeliveryClosingRound(completionMessages, deliveryResult, qualityRepairIssues, needsDeliveryGate);
                 if (gen !== this.generation || this.abortController?.signal.aborted) return;
                 if (closing.completed) {
                   closingDone = true;

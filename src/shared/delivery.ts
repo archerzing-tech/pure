@@ -759,7 +759,7 @@ export function formatDeliveryFixPrompt(result: DeliveryVerificationResult): str
  * presentation rule: what the user sees is the model's words, never a prefab
  * chip). Tool-less by contract — the verification already ran; this call only
  * produces the closing voice. */
-export function formatDeliveryClosingPrompt(result: DeliveryVerificationResult, extraIssues?: string[]): string {
+export function formatDeliveryClosingPrompt(result: DeliveryVerificationResult, extraIssues?: string[], projectBuild = false): string {
   const steps = safeDeliverySteps(result);
   const evidence = steps.length === 0
     ? '本工作区没有标准机械验证入口（静态页面或空工作区），按通过处理。'
@@ -767,5 +767,10 @@ export function formatDeliveryClosingPrompt(result: DeliveryVerificationResult, 
       .map((s) => `### ${s.label}（${s.command}）→ ${s.status === 'passed' ? '通过' : s.status === 'skipped' ? '跳过' : '失败'}${s.exitCode !== undefined ? `（exit ${s.exitCode}）` : ''}\n\`\`\`\n${s.output || '(无输出)'}\n\`\`\``)
       .join('\n\n');
   const issues = extraIssues?.length ? `\n\n修复轮账目：\n${extraIssues.join('\n')}` : '';
-  return `回合末机械验证已完成，结果如下：\n\n${evidence}${issues}\n\n要不要向用户交代、交代什么、怎么措辞，由你决定：全部通过且没有值得展开的就一句带过甚至不提；有失败或需要用户介入的就讲清楚。这是纯收尾，不要调用任何工具。`;
+  // 项目级构建的收尾只给入口（2026-12-06 用户定案）：用户要的是「怎么打开」，
+  // 不是生成文件清单——逐个列出来只会把入口埋掉（界面已有项目入口卡）。
+  const entry = projectBuild
+    ? '\n\n这是项目级构建的收尾：只说一个入口——怎么打开或启动它（入口文件，或启动命令与本地地址），让用户一步就能看到结果；不要罗列生成的文件清单，界面已经给出项目入口卡。'
+    : '';
+  return `回合末机械验证已完成，结果如下：\n\n${evidence}${issues}\n\n要不要向用户交代、交代什么、怎么措辞，由你决定：全部通过且没有值得展开的就一句带过甚至不提；有失败或需要用户介入的就讲清楚。这是纯收尾，不要调用任何工具。${entry}`;
 }

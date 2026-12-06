@@ -243,6 +243,14 @@ export function planArtifactDisplay(items: ArtifactItem[], options: ArtifactDisp
   const finalDeliverables = kept.filter(item => isFinalDeliverableArtifact(item.path));
   const hasImplementationFiles = kept.some(item => isScriptOrSourceArtifact(item.path));
 
+  // 项目级构建只给入口（2026-12-06 用户定案）：项目里改了配置、又写了十几个
+  // 文件时，「有一个文件是 edit」的旧分支会先命中，把整仓摊成卡墙，入口反而
+  // 被埋掉。一个项目就是一个入口——项目目录卡；文档/视觉类请求不受此限（报告
+  // 与图纸本身就是逐个交付物）。
+  if (!explicitScript && projectRequest && !requestLooksLikeFinalVisualOrDocument(request) && kept.length > 1) {
+    return { mode: 'project', items: kept };
+  }
+
   // ── Human rules, before any extension heuristics ──
   // A colleague who edits a file you handed them, or writes the one file you
   // asked for, ALWAYS ends with where the file is — regardless of whether its
