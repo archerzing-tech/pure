@@ -172,7 +172,9 @@ import type {
   Checkpoint,
   EngineLlmPhase,
   SubagentActivityEvent,
+  CommandReusePort,
 } from '../shared/types';
+import { commandReuseSessionIfEnabled } from '../shared/commandReuseLedger';
 import { EventFanout } from '../shared/asyncQueue';
 import { judgeModelFor, phaseModelOverrides } from '../shared/phaseModels';
 import type { PermissionMode, PermissionRequestHandler, PermissionRequestInfo, PermissionDecision, Plan, PlanVerificationSpec, TaskMode, IntentAssessment } from '../coding-agent/types';
@@ -2474,6 +2476,11 @@ export class ChatController {
    * 账跨回合跨重启存活（快照持久化），记账点=委派结算、计划卡、旁答/澄清问。
    * 新对话/会话切换清零。 */
   private sessionLedger: SessionLedger = createSessionLedger();
+  /** 跨回合命令复用账（2026-12-06 第 3 步）：会话级状态。每次 send 都重建
+   *  CodingAgent，账本必须挂在 chat 实例上才能跨回合；灰度开关默认关闭，
+   *  关着就是 undefined（引擎退回同回合短路）。内存态，重启即空——宁可少
+   *  复用，不可拿上个进程的旧输出当新证据。 */
+  private commandReuse: CommandReusePort | undefined = commandReuseSessionIfEnabled();
   // W1b-4：上次实际发出的 provider::model。装配时对比出「模型切换」事件；
   // 只在请求真正装配时推进（改配置没发话不触发）。
   private lastSentModelKey?: string;
@@ -3167,6 +3174,8 @@ export class ChatController {
     this.deliveryGatePassed = false;
     // 会话账本随会话走：切会话/新对话换新账。
     this.sessionLedger = createSessionLedger();
+    // 命令复用账同属会话：换会话旧账必须丢弃（旧工作区的输出不代表新会话）。
+    this.commandReuse = commandReuseSessionIfEnabled();
     // 澄清句柄跟旧账一起作废——跨会话回收会把答案记到不相干的问题上。
     this.pendingClarification = null;
     this.sessionId = id;
@@ -6360,6 +6369,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
       const codingAgent = new CodingAgent({
         sessionId: this.sessionId,
+        // 跨回合命令复用账（会话级，见 this.commandReuse）；开关关着就是 undefined。
+        commandReuse: this.commandReuse,
         llm,
         llmFor,
         // 插话重构 — the engine pulls queued steers at each THINK boundary, so
@@ -9797,6 +9808,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     // 的快照（persistSession 只看账非空），恢复后模型对着新对话答「按你
     // 刚才说的」——跨会话持久污染。
     this.sessionLedger = createSessionLedger();
+    this.commandReuse = commandReuseSessionIfEnabled();
     this.pendingClarification = null;
     // 押账的规划叙述同理：插入点属于旧会话的回合，不跨会话携带。
     this.pendingPlanNarration = null;

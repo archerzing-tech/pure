@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import {
   createCommandReuseLedger, normalizeCommandReuseLedger, recordCommandRun,
   lookupCommandRun, markCommandReused, clearCommandReuseLedger,
+  createCommandReuseSession, crossTurnDedupeEnabled,
   MAX_COMMAND_REUSE_ENTRIES, MAX_COMMAND_REUSE_TEXT,
 } from '../commandReuseLedger';
 
@@ -39,6 +40,42 @@ describe('commandReuseLedger（跨回合命令复用账本）', () => {
     }
     expect(ledger.entries.length).toBe(MAX_COMMAND_REUSE_ENTRIES);
     expect(clearCommandReuseLedger(ledger, 1).entries).toHaveLength(0);
+  });
+
+  it('会话端口：同代命中记一次命中，换代后旧账不再命中', () => {
+    const session = createCommandReuseSession();
+    expect(session.lookup('execute_command::{"command":"bun test"}')).toBeUndefined();
+    session.record('execute_command::{"command":"bun test"}', 'ok');
+    expect(session.lookup('execute_command::{"command":"bun test"}')).toBe('ok');
+    // 命中不改变输出，只计数（计数对外不暴露，这里验行为稳定）。
+    expect(session.lookup('execute_command::{"command":"bun test"}')).toBe('ok');
+    session.bumpWorld();
+    expect(session.lookup('execute_command::{"command":"bun test"}')).toBeUndefined();
+    // 换代后重新记录：新代内可再命中。
+    session.record('execute_command::{"command":"bun test"}', 'ok again');
+    expect(session.lookup('execute_command::{"command":"bun test"}')).toBe('ok again');
+  });
+
+  it('会话端口：同 key 覆盖输出，不累积条目', () => {
+    const session = createCommandReuseSession();
+    session.record('k', 'old');
+    session.record('k', 'new');
+    expect(session.lookup('k')).toBe('new');
+  });
+
+  it('灰度开关默认关闭，只有 PURE_CROSS_TURN_DEDUPE=1 才打开', () => {
+    const saved = process.env.PURE_CROSS_TURN_DEDUPE;
+    try {
+      delete process.env.PURE_CROSS_TURN_DEDUPE;
+      expect(crossTurnDedupeEnabled()).toBe(false);
+      process.env.PURE_CROSS_TURN_DEDUPE = '0';
+      expect(crossTurnDedupeEnabled()).toBe(false);
+      process.env.PURE_CROSS_TURN_DEDUPE = '1';
+      expect(crossTurnDedupeEnabled()).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.PURE_CROSS_TURN_DEDUPE;
+      else process.env.PURE_CROSS_TURN_DEDUPE = saved;
+    }
   });
 
   it('快照回放只接受本版结构并收敛超限字段', () => {

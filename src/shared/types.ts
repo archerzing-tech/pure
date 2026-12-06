@@ -110,6 +110,10 @@ export interface ToolResult {
    *  DetachedBranchPort 送达为内部消息，终局前必须收齐才能 TERMINATE。
    *  去重游标不记它：它没碰世界，同参重派是真派（编排器按 sessionId 去重）。 */
   deferred?: true;
+  /** 账本复用标记（2026-12-06 第 3 步）：这条结果没有真执行，而是命中了会话级
+   *  命令复用账本（跨回合）。UI/遥测据此把复用与真实执行分开计数；同回合短路
+   *  不带此字段（旧形状不变）。 */
+  reusedFrom?: 'session';
 }
 
 /** 已在后台跑完的一支委派（引擎从 DetachedBranchPort 取走）。 */
@@ -424,6 +428,20 @@ export interface ReactiveContextCompactor {
   configureBudget?(maxTokens: number): void;
 }
 
+/**
+ * 跨回合成功命令复用端口（2026-12-06 第 3 步）：会话级状态归宿主，引擎按批次
+ * 判定命中与换代后调用。缺省（不接）= 只有同回合短路，行为与从前一致。
+ * key 为 `callKey(toolName, argsJson)`——两端必须算同一个 key。
+ */
+export interface CommandReusePort {
+  /** 同代命中返回可复用正文（并记一次命中）；过期/未命中返回 undefined。 */
+  lookup(key: string): string | undefined;
+  /** 记录一条真实成功输出（当前代）。同 key 覆盖。 */
+  record(key: string, text: string): void;
+  /** 世界已变：代 +1，旧代条目一律不再命中。 */
+  bumpWorld(): void;
+}
+
 export interface EngineContext {
   llm: LLMAdapter;
   /** E0.3 — per-phase adapter override. Return the adapter for a phase, or
@@ -548,6 +566,9 @@ export interface EngineContext {
    *  的预加载源不在这里——prompt 每轮重建，一旦某轮没再带上，下一轮读到
    *  文件时仍需要把规则补进转录。 */
   conventionsDelivered?: Set<string>;
+  /** 跨回合命令复用（见 CommandReusePort）：宿主会话级状态，灰度开关在宿主
+   *  侧（PURE_CROSS_TURN_DEDUPE=1）。缺席 = 只做同回合短路。 */
+  commandReuse?: CommandReusePort;
   /** 生产侧并行提醒的回合中途拉取（2026-11-18 run4 判例）：工程构建是单个
    *  send 内的长回合，envFacts 只在 send 装配时生效——中途处方必须走引擎的
    *  内部消息缝。宿主按回合账（write_file 体量过阈+零委派）决定给不给，

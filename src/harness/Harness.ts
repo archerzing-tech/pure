@@ -169,6 +169,9 @@ export interface HarnessConfig {
   conventionsPreloaded?: EngineContext['conventionsPreloaded'];
   /** 会话级已注入转录的约定源；跨轮复用，长会话不重复注入同一份规则。 */
   conventionsDelivered?: EngineContext['conventionsDelivered'];
+  /** 跨回合命令复用账本（2026-12-06 第 3 步）：宿主会话级状态，灰度开关在
+   *  宿主侧。缺席 = 只做同回合短路。 */
+  commandReuse?: EngineContext['commandReuse'];
   /** 生产侧并行提醒的回合中途拉取（见 EngineContext）。宿主按回合账给词，
    *  引擎在每次工具配平点拉取并作为内部消息递话；不接 = 无此通道。 */
   pullTurnParallelNudge?: EngineContext['pullTurnParallelNudge'];
@@ -519,6 +522,8 @@ export class Harness {
       workspaceConventions: this.config.workspaceConventions,
       conventionsPreloaded: this.config.conventionsPreloaded,
       conventionsDelivered: this.config.conventionsDelivered,
+      // 跨回合命令复用：宿主账本（灰度开关已在宿主侧过滤）。
+      commandReuse: this.config.commandReuse,
       // 生产侧并行提醒的回合中途通道（见 EngineContext/parallelNudge）。
       pullTurnParallelNudge: this.config.pullTurnParallelNudge,
       isDelegationCall: this.config.isDelegationCall,

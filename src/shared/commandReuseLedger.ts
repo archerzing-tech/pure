@@ -5,6 +5,7 @@
 // 让账本成为新的体积或一致性问题。
 
 import { callKey } from './commandKey';
+import type { CommandReusePort } from './types';
 
 export const COMMAND_REUSE_VERSION = 1;
 export const MAX_COMMAND_REUSE_ENTRIES = 32;
@@ -53,15 +54,13 @@ export function normalizeCommandReuseLedger(raw: unknown): CommandReuseLedger {
   return { version: COMMAND_REUSE_VERSION, entries: entries.slice(-MAX_COMMAND_REUSE_ENTRIES) };
 }
 
-/** 只记成功、非 background 的 execute_command；调用方负责这些判据。 */
-export function recordCommandRun(
+export function recordCommandRunByKey(
   ledger: CommandReuseLedger,
-  entry: { toolName: string; argsJson: string; text: string; worldGen: number; at: number },
+  entry: { key: string; text: string; worldGen: number; at: number },
 ): CommandReuseLedger {
-  const key = callKey(entry.toolName, entry.argsJson);
-  const kept = ledger.entries.filter((e) => e.key !== key);
+  const kept = ledger.entries.filter((e) => e.key !== entry.key);
   kept.push({
-    key,
+    key: entry.key,
     text: entry.text.slice(0, MAX_COMMAND_REUSE_TEXT),
     worldGen: entry.worldGen,
     at: entry.at,
@@ -70,23 +69,76 @@ export function recordCommandRun(
   return { version: COMMAND_REUSE_VERSION, entries: kept.slice(-MAX_COMMAND_REUSE_ENTRIES) };
 }
 
+/** 只记成功、非 background 的 execute_command；调用方负责这些判据。 */
+export function recordCommandRun(
+  ledger: CommandReuseLedger,
+  entry: { toolName: string; argsJson: string; text: string; worldGen: number; at: number },
+): CommandReuseLedger {
+  return recordCommandRunByKey(ledger, { ...entry, key: callKey(entry.toolName, entry.argsJson) });
+}
+
 /** 代际不同就是过期结果：宁可重跑，不可拿旧输出冒充新证据。 */
-export function lookupCommandRun(ledger: CommandReuseLedger, toolName: string, argsJson: string, worldGen: number): CommandReuseEntry | undefined {
-  const key = callKey(toolName, argsJson);
+export function lookupCommandRunByKey(ledger: CommandReuseLedger, key: string, worldGen: number): CommandReuseEntry | undefined {
   return ledger.entries.find((e) => e.key === key && e.worldGen === worldGen);
 }
 
+export function lookupCommandRun(ledger: CommandReuseLedger, toolName: string, argsJson: string, worldGen: number): CommandReuseEntry | undefined {
+  return lookupCommandRunByKey(ledger, callKey(toolName, argsJson), worldGen);
+}
+
 /** 复用命中后记一笔，供命中率统计；不改命中判据。 */
-export function markCommandReused(ledger: CommandReuseLedger, toolName: string, argsJson: string, worldGen: number): CommandReuseLedger {
-  const key = callKey(toolName, argsJson);
+export function markCommandReusedByKey(ledger: CommandReuseLedger, key: string, worldGen: number): CommandReuseLedger {
   return {
     version: COMMAND_REUSE_VERSION,
     entries: ledger.entries.map((e) => (e.key === key && e.worldGen === worldGen ? { ...e, hits: e.hits + 1 } : e)),
   };
 }
 
+export function markCommandReused(ledger: CommandReuseLedger, toolName: string, argsJson: string, worldGen: number): CommandReuseLedger {
+  return markCommandReusedByKey(ledger, callKey(toolName, argsJson), worldGen);
+}
+
 /** 换代后清账：旧代的输出不再代表当前世界。 */
 export function clearCommandReuseLedger(ledger: CommandReuseLedger, worldGen: number): CommandReuseLedger {
   if (ledger.entries.length === 0) return ledger;
   return { version: COMMAND_REUSE_VERSION, entries: ledger.entries.filter((e) => e.worldGen === worldGen) };
+}
+
+/**
+ * 灰度开关（第 3 步接线，默认关闭）：跨回合复用改的是「命令是否真执行」，
+ * 误复用的代价（拿旧输出当新证据）远高于多跑一次；先只给显式打开的会话。
+ */
+export function crossTurnDedupeEnabled(): boolean {
+  return typeof process !== 'undefined' && process.env?.PURE_CROSS_TURN_DEDUPE === '1';
+}
+
+/**
+ * 会话级复用状态（宿主持有，单一真源）：世界代只在「世界真的变了」时推进，
+ * 引擎按批次判定并调用 bumpWorld/record；查询必须同代才命中。GUI 与 CLI 都
+ * 用这一个工厂，不各自实现一遍换代规则。内存态：进程重启后账本为空，下次
+ * 命令真执行——宁可少复用，不可错复用。
+ */
+export function createCommandReuseSession(): CommandReusePort {
+  let ledger = createCommandReuseLedger();
+  let worldGen = 0;
+  return {
+    lookup(key) {
+      const hit = lookupCommandRunByKey(ledger, key, worldGen);
+      if (!hit) return undefined;
+      ledger = markCommandReusedByKey(ledger, key, worldGen);
+      return hit.text;
+    },
+    record(key, text) {
+      ledger = recordCommandRunByKey(ledger, { key, text, worldGen, at: Date.now() });
+    },
+    bumpWorld() {
+      worldGen += 1;
+      ledger = clearCommandReuseLedger(ledger, worldGen);
+    },
+  };
+}
+
+/** 宿主一行接线：开关关着就不建端口（引擎按端口缺席退回同回合短路）。 */
+export function commandReuseSessionIfEnabled(): CommandReusePort | undefined {
+  return crossTurnDedupeEnabled() ? createCommandReuseSession() : undefined;
 }

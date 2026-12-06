@@ -30,6 +30,7 @@ import { RoundClosePlane } from './coding-agent/roundClosePlane';
 import { InterjectOrchestrator } from './coding-agent/interjectOrchestrator';
 import { DynamicInsertionCoordinator } from './coding-agent/DynamicInsertionCoordinator';
 import { steerFrameText } from './shared/insertionMessaging';
+import { commandReuseSessionIfEnabled } from './shared/commandReuseLedger';
 import { steerDeliversTo } from './shared/steerTargeting';
 import { branchPathKey, type BranchRawFilePort } from './shared/branchOverlayPort';
 import { asBranchMergeCommitPort } from './shared/branchMergeCommit';
@@ -892,6 +893,9 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     workspaceConventions: createCliWorkspaceConventions(projectPath, conventionsDelivered),
     conventionsPreloaded: overrides.conventionsPreloaded,
     conventionsDelivered,
+    // 跨回合命令复用账（2026-12-06 第 3 步）：一个进程 = 一个会话，账随 Harness
+    // 存活；灰度开关关着就是 undefined（引擎退回同回合短路）。
+    commandReuse: commandReuseSessionIfEnabled(),
     llmFor,
     // 回合中途的拆分处方（体量过阈且零委派时由 shared/parallelNudge 记下，
     // 引擎在每个工具配平点拉一次；空串＝无事）。GUI 同款。

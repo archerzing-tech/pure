@@ -96,6 +96,10 @@ const DEDUPE_NOTE = '[dedupe] This call is identical to the immediately precedin
 // 命令，只靠提示词纪律治不住）：成功跑过、且之后没有任何成功写入的同一条
 // 命令，再发一次就是重复校验——直接复用上次真实输出。
 const REPEAT_COMMAND_NOTE = '[repeat-command] This command already ran successfully earlier this turn and nothing has been written since — its real output was REUSED instead of running again. If you need a fresh run (time-dependent output, or the workspace changed outside the tools), say why in your reply.';
+// 跨回合重复命令（2026-12-06 第 3 步，灰度）：同一会话里上一回合真跑过、且
+// 之后没有任何改世界的动作，这条命令的输出仍代表当前工作区——复用旧输出，
+// 不再烧一遍 wall time。措辞与同回合同源，只把时间范围讲清楚。
+const SESSION_REPEAT_COMMAND_NOTE = '[repeat-command] This command already ran successfully earlier in this session (a previous turn) and nothing has been written since — its real output was REUSED instead of running again. If you need a fresh run (time-dependent output, or the workspace changed outside the tools), say why in your reply.';
 
 /** 参数字符串是不是结构完整的 JSON——截断检测专用（刀 3）：parse 失败 +
  * finish_reason=截断 ⇒ 参数被输出上限砍半；parse 失败但非截断 ⇒ 模型真写
@@ -464,8 +468,14 @@ export class AgentLoopEngine {
     // 全量测试重跑照样再跑一遍，同一回合两次 `bun test` 就是两倍 wall time。
     // 工作区代在成功写入/非只读工具后 +1，整表随即作废：改完重跑是合法验证。
     const turnCommandRuns = new Map<string, { text: string; worldGen: number }>();
-    const turnReusedCalls: Array<{ call: ToolCall; text: string }> = [];
+    // source 决定注入的说明文本与 ToolResult 上的 reusedFrom 标记（可追溯）：
+    // 'turn' 是本回合短路，'session' 是宿主账本（跨回合，灰度开关打开的会话）。
+    const turnReusedCalls: Array<{ call: ToolCall; text: string; source: 'turn' | 'session' }> = [];
     let turnWorldGen = 0;
+    // 会话级账本（宿主状态，单一真源）：缺席 = 灰度关闭，只剩同回合短路。
+    // 两套账并行的理由：本回合短路不依赖宿主，且换代口径已被真机验证；
+    // 会话账只多认「上一回合真跑过」这一层，两者同规则推进、互不改变语义。
+    const sessionReuse = ctx.commandReuse;
     // Survives THINK re-entries within one turn: caps how many times a stream
     // idle-timeout may be auto-resumed (see the THINK catch) so a pathological
     // stall can't loop forever.
@@ -1408,7 +1418,16 @@ export class AgentLoopEngine {
           if (call.function.name === 'execute_command' && !isBackgroundCommand(call.function.arguments)) {
             const prior = turnCommandRuns.get(key);
             if (prior && prior.worldGen === turnWorldGen) {
-              turnReusedCalls.push({ call, text: prior.text });
+              turnReusedCalls.push({ call, text: prior.text, source: 'turn' });
+              runKey = key;
+              runAnchorId = null;
+              continue;
+            }
+            // 跨回合（上一回合真跑过、之后没改世界）：用宿主账本查一次。
+            // 放在同回合表之后：本回合的真执行更新鲜、且已按更严的规则判定。
+            const sessionHit = sessionReuse?.lookup(key);
+            if (sessionHit !== undefined) {
+              turnReusedCalls.push({ call, text: sessionHit, source: 'session' });
               runKey = key;
               runAnchorId = null;
               continue;
@@ -1569,6 +1588,7 @@ export class AgentLoopEngine {
         if (batchChangedWorld) {
           turnWorldGen += 1;
           turnCommandRuns.clear();
+          sessionReuse?.bumpWorld();
         } else {
           for (const tr of executedResults) {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;
@@ -1581,8 +1601,13 @@ export class AgentLoopEngine {
             if (turnCommandRuns.get(key)?.worldGen !== turnWorldGen) {
               turnWorldGen += 1;
               turnCommandRuns.clear();
+              sessionReuse?.bumpWorld();
             }
-            turnCommandRuns.set(key, { text: textOfResult(tr).slice(0, 8_000), worldGen: turnWorldGen });
+            const text = textOfResult(tr).slice(0, 8_000);
+            turnCommandRuns.set(key, { text, worldGen: turnWorldGen });
+            // 会话账本同口径记（默认后台/失败/合成已在上方滤掉）：下一回合
+            // 同参命令在下一代之前都能命中。
+            sessionReuse?.record(key, text);
           }
         }
         const executedByCallId = new Map(executedResults.map((tr) => [tr.toolCallId, tr]));
@@ -1596,8 +1621,13 @@ export class AgentLoopEngine {
           const snap = lastExecuted && lastExecuted.key === dup.key ? lastExecuted : null;
           reusedTextByCallId.set(dup.call.id, snap ? `${snap.text}\n\n${DEDUPE_NOTE}` : null);
         }
+        // 复用来源可追溯：跨回合命中的结果带 reusedFrom:'session'（UI/遥测据此
+        // 把账本复用与真实执行分开计数）；同回合短路不标记，保持旧形状。
+        const sessionReusedCallIds = new Set<string>();
         for (const reuse of turnReusedCalls) {
-          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_COMMAND_NOTE}`);
+          const note = reuse.source === 'session' ? SESSION_REPEAT_COMMAND_NOTE : REPEAT_COMMAND_NOTE;
+          if (reuse.source === 'session') sessionReusedCallIds.add(reuse.call.id);
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${note}`);
         }
         for (const dup of sameRoundDups) {
           const anchor = executedByCallId.get(dup.anchorId);
@@ -1615,7 +1645,14 @@ export class AgentLoopEngine {
             toolResults.push({
               toolCallId: call.id,
               toolName: call.function.name,
-              result: { id: call.id, toolName: call.function.name, result: reused ?? 'dedupe resolution failed', success: reused !== null, duration: 0 },
+              result: {
+                id: call.id,
+                toolName: call.function.name,
+                result: reused ?? 'dedupe resolution failed',
+                success: reused !== null,
+                duration: 0,
+                ...(sessionReusedCallIds.has(call.id) ? { reusedFrom: 'session' as const } : {}),
+              },
               duration: 0,
               synthetic: true,
             });

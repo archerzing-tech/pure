@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'bun:test';
 import { AgentLoopEngine, salvageTruncatedWriteArgs } from '../AgentLoopEngine';
 import { takeSchemaQuarantineFacts, resetSchemaQuarantineForTests } from '../../shared/schemaQuarantineHeal';
+import { createCommandReuseSession } from '../../shared/commandReuseLedger';
 import { resetParallelNudgeForTests, takeBuildParallelNudge } from '../../shared/parallelNudge';
 import { getWriteFeedbackWatch } from '../../shared/writeFeedback';
 import { DefaultHookRouter } from '../HookRouter';
@@ -2500,6 +2501,106 @@ describe('AgentLoopEngine', () => {
     for (const r of results) {
       expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('[repeat-command]');
     }
+  });
+
+  // ═══ Cross-turn command reuse (2026-12-06 第 3 步，灰度) ═══
+  // 同一会话的上一回合真跑过、之后没改世界的同参命令：复用真实输出，不烧第二
+  // 遍 wall time；结果带 reusedFrom:'session' 供 UI/遥测分开计数。
+
+  const crossTurnCtx = (adapter: ToolAdapter, rounds: Array<Array<{ toolName: string; toolArgs: string }>>, commandReuse: EngineContext['commandReuse']) =>
+    baseCtx({
+      llm: parallelRoundsLLM(rounds, 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL],
+      commandReuse,
+    });
+
+  it('reuses a command an earlier turn ran and marks the result reusedFrom:session', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const rounds = [[{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }]];
+
+    const first = await collect(engine.run(
+      { sessionId: 's-cross-turn', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-cross-turn', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+
+    // 只真跑过一次：第二回合命中了会话账本。
+    expect(adapter.executions).toHaveLength(1);
+    const firstRes = first.filter(e => e.type === 'ToolResult');
+    expect(firstRes[0]!.payload.result.reusedFrom).toBeUndefined();
+    const secondRes = second.filter(e => e.type === 'ToolResult');
+    expect(secondRes[0]!.payload.result.success).toBe(true);
+    expect(secondRes[0]!.payload.result.reusedFrom).toBe('session');
+    expect(String(secondRes[0]!.payload.result.result)).toContain('executed execute_command');
+    expect(String(secondRes[0]!.payload.result.result)).toContain('[repeat-command]');
+  });
+
+  it('re-runs a session-cached command after a successful write in between', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+
+    await collect(engine.run(
+      { sessionId: 's-cross-turn-write', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, [[{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }]], session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-cross-turn-write', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, [
+        [{ toolName: 'write_file', toolArgs: '{"path":"src/a.ts","content":"x"}' }],
+        [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+      ], session),
+    ));
+
+    // test, write, test：写入换代，第二回合的 test 真执行且无复用标记。
+    expect(adapter.executions).toHaveLength(3);
+    const last = second.filter(e => e.type === 'ToolResult').at(-1)!;
+    expect(last.payload.result.reusedFrom).toBeUndefined();
+  });
+
+  it('does not reuse a command that failed in the earlier turn', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL], true);
+    const rounds = [[{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }]];
+
+    await collect(engine.run(
+      { sessionId: 's-cross-turn-fail', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-cross-turn-fail', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+
+    // 失败不入账：第二回合真重跑（合法重试），次数 2。
+    expect(adapter.executions).toHaveLength(2);
+    expect(second.filter(e => e.type === 'ToolResult')[0]!.payload.result.reusedFrom).toBeUndefined();
+  });
+
+  it('does not reuse a background command across turns', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const rounds = [[{ toolName: 'execute_command', toolArgs: '{"command":"bun run dev","background":true}' }]];
+
+    await collect(engine.run(
+      { sessionId: 's-cross-turn-bg', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+    await collect(engine.run(
+      { sessionId: 's-cross-turn-bg', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+
+    // 后台命令是常驻服务：重起是合法意图，两次都真执行。
+    expect(adapter.executions).toHaveLength(2);
   });
 
   it('emits each parallel read result as it settles — the fast one is not held hostage by the slow one', async () => {

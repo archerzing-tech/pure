@@ -161,6 +161,9 @@ export interface CodingAgentConfig {
   conventionsPreloaded?: EngineContext['conventionsPreloaded'];
   /** 会话级已注入转录的约定源；跨轮复用，长会话不重复注入同一份规则。 */
   conventionsDelivered?: EngineContext['conventionsDelivered'];
+  /** 跨回合命令复用账本（2026-12-06 第 3 步）：会话级状态，GUI 持在 chat 实例
+   *  上（每次 send 重建 CodingAgent，账本不能跟着回合走）。 */
+  commandReuse?: EngineContext['commandReuse'];
   /** 生产侧并行提醒的回合中途拉取（见 EngineContext）；透传给 Harness。 */
   pullTurnParallelNudge?: EngineContext['pullTurnParallelNudge'];
   /** 这次工具调用是不是委派（见 EngineContext）：并行提醒的回合账归引擎，
@@ -443,6 +446,7 @@ export class CodingAgent {
       workspaceConventions: config.workspaceConventions,
       conventionsPreloaded: config.conventionsPreloaded,
       conventionsDelivered: config.conventionsDelivered,
+      commandReuse: config.commandReuse,
       pullTurnParallelNudge: config.pullTurnParallelNudge,
       isDelegationCall: config.isDelegationCall,
       // 后台委派端口（2026-11-18 档二）：编排器就是账本本体——引擎经它取
