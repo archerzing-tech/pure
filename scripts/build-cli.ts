@@ -13,6 +13,12 @@ const version = pkg.version;
 // published macOS CLI stays x86_64-compatible). Falls back to the host arch.
 const cliTarget = process.env.PURE_CLI_TARGET?.trim();
 
+// Windows 上 `spawnSync('bun')` 解析到 bun.cmd 垫片，Bun 拒绝把 `--define`
+// 那串带 `="…"` 的参数交给 .cmd（args[9] contains a cmd.exe special
+// character），整个 build 死在 cli:build。跑在 Bun 下时 execPath 就是 bun 本体，
+// 直连即可跳过垫片（与 scripts/build-gui.ts 同一个判例）。
+const bunBin = typeof Bun !== 'undefined' ? process.execPath : 'bun';
+
 const bunArgs = [
   'build',
   '--compile',
@@ -27,7 +33,7 @@ const bunArgs = [
 if (cliTarget) bunArgs.push('--target', cliTarget);
 
 const result = spawnSync(
-  'bun',
+  bunBin,
   bunArgs,
   { stdio: 'inherit' },
 );
