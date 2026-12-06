@@ -55,6 +55,11 @@ describe('SYSTEM_CORE_PROMPT (L0)', () => {
     // deliverable (drafting code in thinking doubled tokens and latency).
     expect(SYSTEM_CORE_PROMPT).toContain('Reason to plan, not to draft');
     expect(SYSTEM_CORE_PROMPT).toContain('never to write out the deliverable');
+    // 2026-12-06 appwall 真机判例：过度思考与管道退出码被掩盖是两个高频
+    // 失败面，纪律必须常驻（不是某个工具的描述）。
+    expect(SYSTEM_CORE_PROMPT).toContain('Stop thinking when the next action');
+    expect(SYSTEM_CORE_PROMPT).toContain('PIPESTATUS');
+    expect(SYSTEM_CORE_PROMPT).toContain('smallest boundary that can fail');
     expect(SYSTEM_CORE_PROMPT).toContain('<permission_modes>');
     expect(SYSTEM_CORE_PROMPT).toContain('<response_format>');
   });
@@ -634,6 +639,9 @@ describe('file & shell tool descriptions (framework-reform phase 2 carrier)', ()
   it('carries the read/find discipline: locate first, read ranges, never paste whole files', () => {
     expect(desc('read_file')).toContain('Never paste a whole file into the conversation');
     expect(desc('read_file')).toContain('startLine');
+    // 2026-12-06 真机判例：read_file 已返回全文后，模型又用 wc/grep/tail 复核
+    // 行数与章节——工具结果本身就是权威，复核要花命令和一轮上下文。
+    expect(desc('read_file')).toContain('do not re-open the same file with shell wc/grep/tail');
     // 检索面收口（2026-11-22）：代码/符号检索的唯一入口是 code_searcher；
     // find_files 退回「不知道文件在哪时的主题定位」，不能再自称 FIRST。
     expect(desc('find_files')).toContain('NOT for code or symbol lookup');
@@ -660,6 +668,8 @@ describe('file & shell tool descriptions (framework-reform phase 2 carrier)', ()
     expect(desc('edit_file')).toContain('emit the delta, not the whole file');
     expect(desc('execute_command')).toContain('Token discipline');
     expect(desc('execute_command')).toContain('do NOT re-read the whole file to verify');
+    // 管道退出码（2026-12-06 真机判例：cargo check | tail 把失败洗成 0）。
+    expect(desc('execute_command')).toContain('PIPESTATUS');
   });
 
   it('teaches the serve-and-preview decision: static file vs web server', () => {

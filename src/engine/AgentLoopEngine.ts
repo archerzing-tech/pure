@@ -18,6 +18,7 @@ import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker } from '../shared/parallelNudge';
+import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge } from '../shared/reasoningNudge';
 import { estimateTextTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
@@ -495,6 +496,8 @@ export class AgentLoopEngine {
     const writeFeedback = writeFeedbackEnabled() ? getWriteFeedbackWatch() : null;
     // 并行提醒的回合账（2026-11-23 收口）：宿主的重复记账已删，统一在这里记。
     const turnWrites = createTurnWriteTracker();
+    // 思考体量的回合账（2026-12-06）：单轮 reasoning 越阈 → 下个配平点提醒一次。
+    beginReasoningNudgeTurn();
     // 机制提醒节流（2026-11-21）：同一段指令 K 轮内只发一次，事实型不受限。
     // 分类依据见 shared/turnNoteBudget.ts 头注释：事件型（流恢复/握手/阶梯）
     // 不经过这里，只有可重复的行为指令走预算。
@@ -1297,6 +1300,8 @@ export class AgentLoopEngine {
       }
 
       budget.addTokens(content + reasoningText);
+      // 单轮思考体量记账：阈值以上才落一条处方，配平点送达（见 shared/reasoningNudge）。
+      recordReasoningVolume(reasoningText.length);
       messages.push({
         role: 'assistant' as const,
         content,
@@ -1689,6 +1694,14 @@ export class AgentLoopEngine {
             messages.push({ role: 'user' as const, content: note, internal: true });
             budget.addTokens(note);
           }
+        }
+
+        // 思考体量处方（shared/reasoningNudge）：与并行提醒同一缝，每回合至多
+        // 一次。指令型提醒也过 noteBudget——同一段文字 K 轮内不重复。
+        const reasoningNote = instructionNote(takeReasoningNudge());
+        if (reasoningNote) {
+          messages.push({ role: 'user' as const, content: reasoningNote, internal: true });
+          budget.addTokens(reasoningNote);
         }
 
         // 后台委派的结果送达（2026-11-18 档二）：委派工具 detach 后批次立刻

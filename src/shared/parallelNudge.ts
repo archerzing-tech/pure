@@ -14,10 +14,22 @@
 const THRESHOLD_BYTES = 24_000;
 
 let pending: string | null = null;
+// 2026-12-06 真机判例（appwall 构建，同一 user 回合 3 次注入）：引擎在每个
+// 工具配平点都会 pull 一次，"读过即清"只保证 pending 不覆盖，不保证同一回合
+// 不再记——10→12→14 个文件的累计体量让每次重记都带着新数字，于是三条近似
+// 重复的处方整段进入后续每一轮上下文。处方是回合级的感知，不是每轮播报。
+let deliveredThisTurn = false;
+
+/** 回合边界清场：引擎每次 run 建 tracker 时调用。 */
+export function beginParallelNudgeTurn(): void {
+  pending = null;
+  deliveredThisTurn = false;
+}
 
 /** 回合中途记账：主线 write_file 每次成功后调用。累计越过阈值且本回合尚未
- *  记过提醒时落一条处方（之后同回合的写入不再触发）。 */
+ *  送达过提醒时落一条处方（之后同回合的写入不再触发）。 */
 export function recordMainThreadWriteBytes(bytes: number, files: number): void {
+  if (deliveredThisTurn) return;
   if (pending !== null) return;
   if (!(bytes >= THRESHOLD_BYTES)) return;
   const kb = Math.round(bytes / 1024);
@@ -36,6 +48,7 @@ export interface TurnWriteTracker {
 }
 
 export function createTurnWriteTracker(): TurnWriteTracker {
+  beginParallelNudgeTurn();
   let bytes = 0;
   let files = 0;
   let delegationSeen = false;
@@ -70,10 +83,12 @@ export function createTurnWriteTracker(): TurnWriteTracker {
 export function takeBuildParallelNudge(): string {
   const p = pending;
   pending = null;
+  if (p) deliveredThisTurn = true;
   return p ?? '';
 }
 
 /** 测试与跨回合清场用（进程级状态，flaky-quartet 判例）。 */
 export function resetParallelNudgeForTests(): void {
   pending = null;
+  deliveredThisTurn = false;
 }

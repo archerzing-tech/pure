@@ -3241,6 +3241,47 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
   });
 
+  it('delivers one reasoning-volume note at the tool-balance point', async () => {
+    let round = 0;
+    const rounds: Message[][] = [];
+    const llm: LLMAdapter = {
+      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+        rounds.push([...messages]);
+        // 两轮都带回大段 reasoning：处方只该在第一轮的配平点注入一次。
+        yield { type: 'reasoning', content: 'x'.repeat(13_000) };
+        if (round++ < 2) {
+          const tc: ToolCall = { id: `call_write_${round}`, index: 0, function: { name: 'write_file', arguments: JSON.stringify({ path: `src/a${round}.ts`, content: 'x' }) } };
+          yield { type: 'done', content: '', toolCalls: [tc] };
+          return;
+        }
+        yield { type: 'done', content: 'done', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'done', toolCalls: [] }),
+    };
+    const ctx = baseCtx({
+      llm,
+      tools: {
+        execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'Wrote src/a.ts (file now 1 bytes)', success: true, duration: 1 }),
+        getMetadata: () => ({ isWrite: true }),
+        getTools: () => [{ name: 'write_file', description: 'w', input_schema: {} }],
+      },
+    });
+    const events = await collect(new AgentLoopEngine().run(
+      { sessionId: 's-reasoning-nudge', systemPrompt: 'sys', userPrompt: '搭一个页面', budget: STD_BUDGET },
+      ctx,
+    ));
+    const completed = events.find(e => e.type === 'Completed')!;
+    const notes = completed.payload.messages!.filter(m => m.role === 'user' && m.internal && m.content.includes('Reasoning volume this round'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.content).toContain('13,000 characters');
+    // 与工具结果同一点送达：提醒在它所属的工具结果之后。
+    const secondRound = rounds[1]!;
+    const toolIdx = secondRound.findIndex(m => m.role === 'tool');
+    const noteIdx = secondRound.findIndex(m => m.role === 'user' && m.internal && m.content.includes('Reasoning volume this round'));
+    expect(noteIdx).toBeGreaterThan(toolIdx);
+    expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
+  });
+
   it('attaches the write-feedback cost note to the tool result the model sees next round', async () => {
     let round = 0;
     const rounds: Message[][] = [];

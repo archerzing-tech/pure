@@ -7430,7 +7430,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         const fixCommandGuard = (command: string): string | null => isGitMutationCommand(command)
           ? '修复阶段禁止修改 Git 仓库状态（包括 git -C、shell 包装形式）；请只修复交付验证报告的代码问题。'
           : null;
-        this.addStatusBubble('修复阶段：正在根据真实失败输出修复并重新验证…', true);
+        const fixStageBubble = this.addStatusBubble('修复阶段：正在根据真实失败输出修复并重新验证…', true);
         // [ctx-shape 诊断] 真机判例（2026-11-13）：fix 轮 messages 曾以非数组
         // 形态抵达 harness spread 点。守卫在 Harness 内兜底，这里负责留下
         // 「值进门时就坏」的现场（含上游引用链），落到 gui_errors.log。
@@ -7443,6 +7443,22 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           } catch { /* 台账不可用不追击 */ }
         }
         const fixSegment = createSegment();
+        // 修复轮只维护一条阶段状态（2026-12-06 真机判例：一次交付修复里连续
+        // 11 条「修复工具 execute_command：已完成」把转写刷成一片）。成功工具
+        // 只累加计数与工具名，失败才另起一行——阶段结束后状态行收成终态。
+        const fixToolCounts = new Map<string, number>();
+        let fixToolTotal = 0;
+        let fixToolFailures = 0;
+        const fixStageText = (): string => {
+          if (fixToolTotal === 0) return '修复阶段：正在根据真实失败输出修复并重新验证…';
+          const parts = [...fixToolCounts.entries()].map(([name, count]) => count > 1 ? `${name} ×${count}` : name);
+          const failed = fixToolFailures > 0 ? `，${fixToolFailures} 个失败` : '';
+          return `修复阶段：已执行 ${fixToolTotal} 个工具（${parts.join('、')}${failed}）…`;
+        };
+        const patchFixStage = (text: string, patch: Partial<Omit<StatusLineRecord, 'afterIndex'>>): void => {
+          fixStageBubble.textContent = text;
+          this.patchStatusLine(fixStageBubble, { text, ...patch });
+        };
         // 修复轮才升到 high：正常回合继续按模型行设置跑，不为一两次失败把
         // 整场对话的思考成本拖高。适配器按这条回合单独构造，不改全局配置；
         // 构造失败时退回主适配器，修复能力不受影响。
@@ -7481,7 +7497,15 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 : failureResultPreview(fixEvent.payload.result.error, fixEvent.payload.result.result),
             });
             this.recordToolActivity(fixEvent.payload.toolName, undefined, ok);
-            this.addStatusBubble(`修复工具 ${fixEvent.payload.toolName}：${ok ? '已完成' : fixEvent.payload.result.error ?? '失败'}`, !ok, !ok, ok ? 'success' : undefined);
+            fixToolTotal += 1;
+            fixToolCounts.set(fixEvent.payload.toolName, (fixToolCounts.get(fixEvent.payload.toolName) ?? 0) + 1);
+            if (!ok) {
+              // 失败是真正需要逐条看的信息：单独一行，不折进阶段计数。
+              fixToolFailures += 1;
+              this.addStatusBubble(`修复工具 ${fixEvent.payload.toolName}：${fixEvent.payload.result.error ?? '失败'}`, true, true);
+            }
+            const runningText = fixStageText();
+            patchFixStage(runningText, { pending: true });
             this.scrollUi(chatEl);
           } else if (fixEvent.type === 'Completed') {
             // [2026-11-13 崩轮判例] 契约收紧：非数组回退，坏形态不再沿
@@ -7491,8 +7515,15 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               output = fixEvent.payload.finalOutput;
               fixSegment.text = output;
             }
+            if (fixEvent.payload.interrupted) {
+              patchFixStage(`修复阶段：已中断（${fixToolTotal} 个工具调用）`, { pending: false, error: true });
+            } else {
+              patchFixStage(fixToolTotal > 0 ? `修复阶段：已完成（${fixToolTotal} 个工具调用${fixToolFailures > 0 ? `，${fixToolFailures} 个失败` : ''}）` : '修复阶段：已完成',
+                { pending: false, kind: fixToolFailures > 0 ? 'warn' : 'success' });
+            }
             return { completed: !fixEvent.payload.interrupted, messages: latestMessages, output };
           } else if (fixEvent.type === 'Error' || fixEvent.type === 'Interrupted') {
+            patchFixStage(`修复阶段：未完成（${fixToolTotal} 个工具调用${fixToolFailures > 0 ? `，${fixToolFailures} 个失败` : ''}）`, { pending: false, error: true });
             return { completed: false, messages: latestMessages, output };
             }
           }

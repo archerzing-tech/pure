@@ -64,3 +64,12 @@ windows-sys = { version = "0.59", features = [
     # GetDpiForWindow：原子 resize 按窗口当前 DPI 换算物理像素（拖动感知刀）。
     "Win32_UI_HiDpi",
 ] }
+
+# wry 0.57.4 + 上游 PR #1856（未合并）的 macOS 崩溃修复。
+# 判例：2026-12-06 两次 SIGABRT，栈在
+# url_scheme_handler::start_task → panic_cannot_unwind（wry#1822）。
+# 修法来自 PR #1856：把自定义协议响应的整段 did* 调用 dispatch 回主队列。
+# 固定为仓库内 vendor 副本（版本 0.57.4 不变），不依赖个人 fork；
+# 上游发版后删掉本段与 vendor/wry 即可。
+[patch.crates-io]
+wry = { path = "vendor/wry" }

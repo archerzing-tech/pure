@@ -10,6 +10,25 @@ import type { Message, LLMAdapter, LLMResponse } from '../../shared/types';
 function readSource(url: URL): string {
   return readFileSync(url, 'utf8').replace(/\r\n/g, '\n');
 }
+
+// 修复轮状态行（2026-12-06 真机判例：11 条「修复工具 …：已完成」刷屏）。
+describe('fix round status line', () => {
+  it('整个修复阶段只更新一条状态，成功工具折进计数', () => {
+    const src = readSource(new URL('../chat.ts', import.meta.url));
+    expect(src).toContain('const fixStageBubble = this.addStatusBubble(\'修复阶段：正在根据真实失败输出修复并重新验证…\', true);');
+    expect(src).toContain('const fixStageText = (): string =>');
+    expect(src).toContain('patchFixStage(runningText, { pending: true });');
+    // 成功不再逐条 addStatusBubble：唯一的逐条出口是失败行。
+    expect(src).not.toContain('修复工具 ${fixEvent.payload.toolName}：已完成');
+    expect(src).toContain("this.addStatusBubble(`修复工具 ${fixEvent.payload.toolName}：${fixEvent.payload.result.error ?? '失败'}`, true, true);");
+  });
+
+  it('阶段结束后状态行收成终态', () => {
+    const src = readSource(new URL('../chat.ts', import.meta.url));
+    expect(src).toContain('修复阶段：已完成（${fixToolTotal} 个工具调用');
+    expect(src).toContain('修复阶段：未完成（${fixToolTotal} 个工具调用');
+  });
+});
 // 仓库骨架图接入（2026-11-21）：探索气泡必须只在真正附了图时出现，且摘要
 // 与展开正文来自同一份地图——两处各拼一半会让用户看到的和模型拿到的对不上。
 describe('repo map exploration bubble', () => {

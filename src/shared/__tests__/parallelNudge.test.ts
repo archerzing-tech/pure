@@ -2,7 +2,7 @@
 // 生产侧并行提醒的记账面（2026-11-18 大屏复测判例：114.9KB 主线直写零委派）。
 
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { createTurnWriteTracker, recordMainThreadWriteBytes, resetParallelNudgeForTests, takeBuildParallelNudge } from '../parallelNudge';
+import { beginParallelNudgeTurn, createTurnWriteTracker, recordMainThreadWriteBytes, resetParallelNudgeForTests, takeBuildParallelNudge } from '../parallelNudge';
 
 beforeEach(() => resetParallelNudgeForTests());
 
@@ -28,17 +28,27 @@ describe('recordMainThreadWriteBytes / takeBuildParallelNudge', () => {
     expect(nudge).toContain('not an order');
   });
 
-  it('sticky：pending 在场时后续记账不覆盖，读过即清后可再记（下一回合）', () => {
+  it('回合级 sticky：取走后同回合再记账不重发，新回合才可再记', () => {
     recordMainThreadWriteBytes(70_000, 5);
     const first = takeBuildParallelNudge();
     expect(first).not.toBe('');
-    // 取走后同回合的更高体量仍会再记（chat.ts 只在零委派时调用——
-    // 真实形状里 take 发生在下一回合装配，天然是新回合）。
+    // 2026-12-06 真机判例：引擎每个配平点都 pull，若取走后能再记，
+    // 10→12→14 个文件的累计体量会在同一回合注入三条近似重复的处方。
     recordMainThreadWriteBytes(90_000, 6);
-    expect(takeBuildParallelNudge()).toContain('88 KB');
-    resetParallelNudgeForTests();
+    expect(takeBuildParallelNudge()).toBe('');
+    // 新回合（建 tracker / 显式 begin）才清掉送达标记。
+    beginParallelNudgeTurn();
     recordMainThreadWriteBytes(70_000, 5);
     expect(takeBuildParallelNudge()).not.toBe('');
+  });
+
+  it('多个配平点连续 pull 只注入一次', () => {
+    recordMainThreadWriteBytes(30_000, 4);
+    expect(takeBuildParallelNudge()).not.toBe('');
+    recordMainThreadWriteBytes(40_000, 5);
+    expect(takeBuildParallelNudge()).toBe('');
+    recordMainThreadWriteBytes(50_000, 6);
+    expect(takeBuildParallelNudge()).toBe('');
   });
 });
 
