@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.12.2
+
+**三案例实测暴露的确定性缺陷收口，并把「图卡住」变成可量化的问题**
+
+Windows GUI 上跑完西安→郑州骑行计划、多平台国漫汇总、3D 网络监控大屏三个任务后，按证据收口了几处能定位的根因：项目目录卡把绝对路径拼成 `D:\tmp\walltest/D:`（`computeProjectDir` 先看工作区再取顶层子目录，新构建复验已显示正确路径）；「正在消化 Write 的结果」把模型刚写出去的正文误说成在消化读回材料，且同一等待因在一回合里反复重播（写入等待因独立表达、开卡即清，不再拼进重试文案）；清理过期写入正文的门槛改为窗口 10%／下限 8000 token，避免为小收益反复断缓存。
+
+`execute_command` 的工具描述补上 Windows 现实：`curl` 是 `Invoke-WebRequest` 别名、heredoc / `VAR=x cmd` 不解析，长命令先写临时 `.mjs`/`.ps1` 再执行。图示渲染加了 `loading→终态` 的耗时埋点（`[perf] diagram`，只记慢图）；新构建上短 chart 任务 4 秒完成、未复现长时间「正在渲染图形…」，因此图表阻塞维持中优先级待量化，不做分片改造。
+
+验收：`bun run typecheck` 通过；`bun test src/ui/__tests__/chat.test.ts src/ui/__tests__/artifactCards.test.ts src/harness/__tests__/ContextEngine.test.ts`（292 pass）、markdown 相关 350 pass；`PURE_SKIP_UPDATER_SIGN=1 bun run gui:build` 成功并替换本机 exe。三案例的逐项数据与结论见 `docs/三案例实测问题总结-2026-12-06.md`。
+
 ## v4.12.1
 
 **Windows 上的 MCP 从「能配不能跑」修到全链路可用**
