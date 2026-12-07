@@ -560,7 +560,11 @@ function applyCliIntentPermission(
   args: CliArgs,
 ): void {
   if (!(tools instanceof ToolRegistry)) return;
-  const autoApprove = resolveCliAutoApprove(!args.autoApprove, defaultCliAutoApprove());
+  // 显式 --auto-approve 直接生效：取反后再回落到内核默认会让那个开关形同不存在
+  // （2026-12-07 pty 实测：确认倾向的内核 + --auto-approve 仍逐条弹 y/n/a）。
+  const autoApprove = args.autoApproveForced === true
+    ? true
+    : resolveCliAutoApprove(!args.autoApprove, defaultCliAutoApprove());
   tools.setPermissionManager(new PermissionManager('NORMAL', createCliPermissionHandler(autoApprove, { authorizeVerificationCommands: true })));
 }
 

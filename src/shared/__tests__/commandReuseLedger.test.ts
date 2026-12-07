@@ -56,6 +56,19 @@ describe('commandReuseLedger（跨回合命令复用账本）', () => {
     expect(session.lookup('execute_command::{"command":"bun test"}')).toBe('ok again');
   });
 
+  it('会话端口：命中按调用方来源分开计数（子 agent 的命中宿主看不到）', () => {
+    const session = createCommandReuseSession();
+    session.record('k', 'ok');
+    expect(session.hits?.()).toEqual({ main: 0, subagent: 0 });
+    expect(session.lookup('k')).toBe('ok');
+    expect(session.lookup('k', 'subagent')).toBe('ok');
+    expect(session.lookup('k', 'subagent')).toBe('ok');
+    expect(session.hits?.()).toEqual({ main: 1, subagent: 2 });
+    // 换代不把历史计数清零：那是观测账，不是命中判据。
+    session.bumpWorld();
+    expect(session.hits?.()).toEqual({ main: 1, subagent: 2 });
+  });
+
   it('会话端口：同 key 覆盖输出，不累积条目', () => {
     const session = createCommandReuseSession();
     session.record('k', 'old');

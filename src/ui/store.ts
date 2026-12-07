@@ -977,6 +977,10 @@ export interface SessionStats {
    *  复用的结果没有真执行，混进命令历史会让「跑了几条命令」失去口径。灰度
    *  期间靠它与 commands.length 对比，判断省下的执行与是否误伤。 */
   commandReuseHits?: number;
+  /** 子 agent 里的账本命中次数（2026-12-07）。单独一栏：委派路径的复用发生在
+   *  分支自己的引擎里，宿主的 ToolResult 观测面看不到它；不分栏就等于把
+   *  「子 agent 有没有真的省下执行」这件事藏起来。 */
+  subagentCommandReuseHits?: number;
 }
 
 /** Normalize the spelling used as the identity key for a written file. */
@@ -1042,7 +1046,8 @@ function normalizeStats(stats: SessionStats): SessionStats {
   const turns = Number.isFinite(stats.turns) ? Math.max(0, Math.floor(stats.turns as number)) : 0;
   const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
   const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
-  return { ...stats, turns, compactions, commandReuseHits, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
+  const subagentCommandReuseHits = Number.isFinite(stats.subagentCommandReuseHits) ? Math.max(0, Math.floor(stats.subagentCommandReuseHits as number)) : 0;
+  return { ...stats, turns, compactions, commandReuseHits, subagentCommandReuseHits, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
 }
 
 /** Update one file's activity without adding a duplicate sidebar row. */
@@ -1070,6 +1075,7 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     fileReads: data.fileReads ?? [],
     commands: data.commands ?? [],
     commandReuseHits: data.commandReuseHits,
+    subagentCommandReuseHits: data.subagentCommandReuseHits,
     // Latency records survive the load path like every other stat; entries
     // missing the ttft stamp still aggregate correctly (filtered by type).
     turnTimings: data.turnTimings ?? [],

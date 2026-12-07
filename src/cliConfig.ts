@@ -192,6 +192,9 @@ export interface CliArgs {
    * 内核默认——脚本化多回合没有人在键盘前，一问就卡死。danger 档仍不自动放行。
    */
   autoApprove: boolean;
+  /** 显式给了 `--auto-approve` / `--yes`：REPL 路径不能再把 autoApprove 取反
+   *  后回落到内核默认（那样开关形同不存在，2026-12-07 pty 实测）。 */
+  autoApproveForced?: boolean;
 }
 
 // ── Provider / API-key resolution ──

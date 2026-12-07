@@ -2564,6 +2564,45 @@ describe('AgentLoopEngine', () => {
     expect(last.payload.result.reusedFrom).toBeUndefined();
   });
 
+  it('a deferred delegation does not clear the session ledger (后台分支要能接着用父账本)', async () => {
+    // GUI 默认把子 agent 放到后台跑：受理收执 success:true + deferred:true 若算
+    // 「改世界」，账本会在分支起跑前就被清空，继承来的记录一条也用不上。
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const executions: string[] = [];
+    const adapter: ToolAdapter = {
+      getTools: () => [EXECUTE_COMMAND_TOOL, { name: 'bash_executor', description: 'delegate', input_schema: { type: 'object' } }],
+      getMetadata: () => undefined,
+      execute: async (tc: ToolCall): Promise<ToolResult> => {
+        executions.push(tc.function.name);
+        if (tc.function.name === 'bash_executor') {
+          return { id: tc.id, toolName: tc.function.name, success: true, result: '已受理，正在后台跑', deferred: true, duration: 1 };
+        }
+        return { id: tc.id, toolName: tc.function.name, success: true, result: `executed ${tc.function.name}`, duration: 1 };
+      },
+    };
+    const rounds = [
+      [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+      [{ toolName: 'bash_executor', toolArgs: '{"command":"bun test"}' }],
+      [{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }],
+    ];
+    const events = await collect(engine.run(
+      { sessionId: 's-deferred', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      baseCtx({
+        llm: parallelRoundsLLM(rounds, 'done'),
+        tools: adapter,
+        toolsDefs: [EXECUTE_COMMAND_TOOL, { name: 'bash_executor', description: 'delegate', input_schema: { type: 'object' } }],
+        commandReuse: session,
+      }),
+    ));
+
+    // 委派只受理、不执行；同回合第三轮的同参命令命中账本而不是重跑。
+    expect(executions).toEqual(['execute_command', 'bash_executor']);
+    const results = events.filter(e => e.type === 'ToolResult');
+    expect(results.at(-1)!.payload.result.reusedFrom).toBe('session');
+    expect(session.hits?.()).toEqual({ main: 1, subagent: 0 });
+  });
+
   it('does not reuse a command that failed in the earlier turn', async () => {
     const engine = new AgentLoopEngine();
     const session = createCommandReuseSession();

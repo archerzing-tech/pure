@@ -2968,6 +2968,11 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     ...((stats.commandReuseHits ?? 0) > 0
       ? [`- 账本复用命中 ${stats.commandReuseHits} 次（未真执行，不计入命令执行条数）`]
       : []),
+    // 子 agent 的命中单独一行：它发生在分支自己的引擎里，父会话的命令历史本来
+    // 就看不到——混进上一行会让人以为主线又省了一次。
+    ...((stats.subagentCommandReuseHits ?? 0) > 0
+      ? [`- 子 agent 里的账本复用命中 ${stats.subagentCommandReuseHits} 次（委派分支未真执行）`]
+      : []),
     '',
     // 分支账（第 2 期第四刀）：与统计面板同源的铺平分支事件，导出的报告
     // 自带「哪支被停、第几次重试、谁续了跑」。
@@ -3014,6 +3019,7 @@ function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: Sessi
   rows.push(['summary', 'cache_hit_rate', '', total > 0 ? `${Math.round((hit / total) * 100)}%` : ''].map(csvField).join(','));
   rows.push(['summary', 'cost_usd', '', cost > 0 ? cost.toFixed(6) : ''].map(csvField).join(','));
   rows.push(['summary', 'command_reuse_hits', '', String(stats.commandReuseHits ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'subagent_command_reuse_hits', '', String(stats.subagentCommandReuseHits ?? 0)].map(csvField).join(','));
 
   const pushRows = <T,>(
     category: string,

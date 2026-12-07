@@ -121,12 +121,20 @@ export function crossTurnDedupeEnabled(): boolean {
 export function createCommandReuseSession(): CommandReusePort {
   let ledger = createCommandReuseLedger();
   let worldGen = 0;
+  // 命中按调用方来源分开记：子 agent 继承这份账之后，它的命中发生在自己的
+  // 引擎里，宿主的 ToolResult 观测面看不到——不分开计数，委派路径的去重
+  // 就等于没发生（2026-12-07）。
+  const hitCounts = { main: 0, subagent: 0 };
   return {
-    lookup(key) {
+    lookup(key, source = 'main') {
       const hit = lookupCommandRunByKey(ledger, key, worldGen);
       if (!hit) return undefined;
       ledger = markCommandReusedByKey(ledger, key, worldGen);
+      hitCounts[source] += 1;
       return hit.text;
+    },
+    hits() {
+      return { ...hitCounts };
     },
     record(key, text) {
       ledger = recordCommandRunByKey(ledger, { key, text, worldGen, at: Date.now() });

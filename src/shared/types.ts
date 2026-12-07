@@ -434,12 +434,17 @@ export interface ReactiveContextCompactor {
  * key 为 `callKey(toolName, argsJson)`——两端必须算同一个 key。
  */
 export interface CommandReusePort {
-  /** 同代命中返回可复用正文（并记一次命中）；过期/未命中返回 undefined。 */
-  lookup(key: string): string | undefined;
+  /** 同代命中返回可复用正文（并记一次命中）；过期/未命中返回 undefined。
+   *  source 只用于观测：子 agent 一旦继承父账本，命中发生在其引擎里，宿主
+   *  看不到那条 ToolResult，只能由账本按来源分开计数。 */
+  lookup(key: string, source?: 'main' | 'subagent'): string | undefined;
   /** 记录一条真实成功输出（当前代）。同 key 覆盖。 */
   record(key: string, text: string): void;
   /** 世界已变：代 +1，旧代条目一律不再命中。 */
   bumpWorld(): void;
+  /** 命中计数（按调用方来源分开）：宿主据此把委派路径的命中单独记一笔。
+   *  缺席 = 旧端口实现，宿主退回自己的计数。 */
+  hits?(): { main: number; subagent: number };
 }
 
 export interface EngineContext {

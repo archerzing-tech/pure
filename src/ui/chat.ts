@@ -3754,6 +3754,10 @@ export class ChatController {
 
   /** Persist the current session's stats + notify the panel to re-render. */
   private persistStats(): void {
+    // 委派路径的命中发生在子 agent 的引擎里，宿主看不到那条 ToolResult——
+    // 从账本自己的计数器里取（见 CommandReusePort.hits），单独记一笔。
+    const subagentHits = this.commandReuse?.hits?.().subagent;
+    if (subagentHits !== undefined) this.sessionStats.subagentCommandReuseHits = subagentHits;
     saveSessionStats(this.sessionId, this.sessionStats);
     this.onStatsChanged?.(this.sessionStats);
   }

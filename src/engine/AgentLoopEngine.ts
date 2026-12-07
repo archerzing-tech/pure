@@ -1461,7 +1461,7 @@ export class AgentLoopEngine {
             }
             // 跨回合（上一回合真跑过、之后没改世界）：用宿主账本查一次。
             // 放在同回合表之后：本回合的真执行更新鲜、且已按更严的规则判定。
-            const sessionHit = sessionReuse?.lookup(key);
+            const sessionHit = sessionReuse?.lookup(key, (ctx.depth ?? 0) > 0 ? 'subagent' : 'main');
             if (sessionHit !== undefined) {
               turnReusedCalls.push({ call, text: sessionHit, source: 'session' });
               runKey = key;
@@ -1618,14 +1618,27 @@ export class AgentLoopEngine {
         // 批里出现任何成功的非只读工具（写入/委派/MCP 副作用）时整表作废且本批
         // 不记命令：批内真实先后顺序不可知，宁可不复用一次，也不拿改之前的输出
         // 当改之后的证据。失败不记：重跑是合法的重试。
-        const batchChangedWorld = executedResults.some((tr) =>
+        // 后台委派（deferred）只是「已受理」：那一刻它还什么都没改，分支的写入
+        // 会由分支自己的引擎在同一份会话账上换代。把它当改世界，等于在分支起跑
+        // 前就把账清空——后台分支于是永远查不到父会话跑过的命令（2026-12-07
+        // 真机判例：GUI 默认 detached，继承来的账本一条也用不上）。
+        // 本回合的两张表仍然保守作废：分支在并行写，父会话不该拿自己批前的缓存
+        // 当最新证据。
+        const worldChangingResult = (deferred: boolean) => executedResults.some((tr) =>
           !tr.engineRefusal && !tr.synthetic && tr.result.success === true
+          && (tr.result.deferred === true) === deferred
           && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName));
+        const batchChangedWorld = worldChangingResult(false);
+        const batchDispatchedDelegation = worldChangingResult(true);
         if (batchChangedWorld) {
           turnWorldGen += 1;
           turnCommandRuns.clear();
           turnReadRuns.clear();
           sessionReuse?.bumpWorld();
+        } else if (batchDispatchedDelegation) {
+          turnWorldGen += 1;
+          turnCommandRuns.clear();
+          turnReadRuns.clear();
         } else {
           for (const tr of executedResults) {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;

@@ -182,7 +182,7 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
   return {
     args: {
       prompt: promptParts.join(' '),
-      provider, model, apiKey, workspace, resume, stateDb, autoApprove,
+      provider, model, apiKey, workspace, resume, stateDb, autoApprove, autoApproveForced: forceAutoApprove,
       customProviders: fileCfg?.customProviders,
       providerOverrides: fileCfg?.providerOverrides,
       capabilityProbes: fileCfg?.capabilityProbes,
