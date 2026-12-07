@@ -303,6 +303,9 @@ export class CodingAgent {
       // 后台委派（2026-11-18 档二）：GUI 路径默认开，config 里的显式 false
       // 是回滚面（编排器自身默认关，嵌入方不会被静默改语义）。
       detachDelegations: config.detachDelegations !== false,
+      // 命令复用账本（会话级，宿主建一次）：子 agent 共享同一份而不是各建，
+      // 委派出去的测试/构建才不会在账本之外重跑（见 SubagentOrchestratorConfig）。
+      ...(config.commandReuse ? { commandReuse: config.commandReuse } : {}),
       // B-P3b-1：支级 worktree 端口（可选；缺席时 isolate 不进模型清单）。
       ...(config.branchWorktree ? { branchWorktree: config.branchWorktree } : {}),
       // 支级 overlay（B-P3a-2b）：开关 + 原始读口（TauriToolAdapter）都在才

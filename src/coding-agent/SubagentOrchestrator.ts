@@ -356,6 +356,13 @@ export interface SubagentOrchestratorConfig {
   stateStore?: IStateStore;
   /** Parent session id (used to build the stable subagent sessionId). */
   parentSessionId?: string;
+  /** 父会话的命令复用账本（同一条命令的成功输出，按世界代判定）：子 agent
+   *  共享同一个端口而不是各建一份，理由是真机判例——测试/构建这类长命令
+   *  大多在 bash_executor 一类的子 agent 里跑，子 agent 自建 ctx 时账本全空，
+   *  「本回合跑过的不再跑」在最贵的那条路径上从未生效：父先跑一遍 bun test，
+   *  派个 verifier 又跑一遍，两笔 wall time 都是真钱。共享后父与子互相看得见
+   *  对方的成功执行；写入换代仍在同一份账上推进，谁改世界谁作废整表。 */
+  commandReuse?: EngineContext['commandReuse'];
   /** Nesting depth of the caller (0 = top-level). The orchestrator refuses to
    * spawn a subagent when depth+1 would exceed maxDepth. */
   depth?: number;
@@ -1399,6 +1406,9 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       // 文案里用角色名；主线不设 = 'main'。
       writeOwner: agentId,
       writeOwnerLabel: def.name,
+      // 账本与父会话同源（见 config.commandReuse 注释）：委派路径的重复命令
+      // 也要短路，否则去重只覆盖主线，最贵的子 agent 命令照旧重跑。
+      commandReuse: this.config.commandReuse,
       depth,
       maxDepth: this.config.maxDepth ?? 1,
       // 插话通道：与父引擎共享宿主的 steer 队列（见 config 注释）。引擎在

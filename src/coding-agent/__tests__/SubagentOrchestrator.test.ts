@@ -681,6 +681,57 @@ describe('SubagentOrchestrator segment continuation + liveness watchdog', () => 
     expect(String(payload.finalOutput)).toContain('第二轮开头');
   }, 10_000);
 
+  it('共享父会话的命令账本：子 agent 里的重复命令走复用而不是真跑一遍', async () => {
+    // 真机判例（2026-12-07）：测试/构建这类长命令大多喂给 bash_executor 一类
+    // 子 agent，子 agent 自建 ctx 时账本是空的——父刚跑过 bun test，派个 verifier
+    // 又跑一遍，去重在最贵的路径上从未生效。这里锁住“子 agent 看得到父账本”。
+    let executed = 0;
+    const tools: ToolAdapter = {
+      getTools: () => [{ name: 'execute_command', description: 'f', input_schema: {} }],
+      getMetadata: () => ({ isWrite: false }),
+      execute: async (tc: ToolCall): Promise<ToolResult> => {
+        executed++;
+        return { id: tc.id, toolName: tc.function.name, success: true, result: '真的跑了一遍', duration: 1 };
+      },
+    };
+    let round = 0;
+    const llm: LLMAdapter = {
+      async *stream(): AsyncGenerator<LLMChunk, void, void> {
+        round++;
+        if (round === 1) {
+          const args = '{"command":"bun test"}';
+          const tc = { id: 'call_cmd', index: 0, function: { name: 'execute_command', arguments: args } };
+          yield { type: 'tool_call', index: 0, id: 'call_cmd', name: 'execute_command', arguments: args };
+          yield { type: 'done', content: '', toolCalls: [tc] };
+          return;
+        }
+        yield { type: 'content', content: '测试已跑过，结论沿用。' };
+        yield { type: 'done', content: '测试已跑过，结论沿用。', toolCalls: [] };
+      },
+      async complete() { throw new Error('not used'); },
+    };
+    const lookups: string[] = [];
+    const commandReuse = {
+      lookup: (key: string) => { lookups.push(key); return '父会话里那次 bun test 的输出'; },
+      record: () => {},
+      bumpWorld: () => {},
+    };
+    const orch = new SubagentOrchestrator({
+      llm,
+      parentTools: tools,
+      parentToolsDefs: [],
+      defaultBudget: BUDGET,
+      commandReuse,
+      noProgressTimeoutMs: 5_000,
+    });
+    orch.register(subagentDef('test_ledger'));
+    const result = await orch.execute(toolCall('test_ledger', { prompt: 'x' }));
+
+    expect(result.success).toBe(true);
+    expect(lookups.length).toBe(1);
+    expect(executed).toBe(0);
+  }, 10_000);
+
   it('trims unresolved toolCalls from subagent checkpoints so re-delegation resumes safely', async () => {
     // The delegation times out while a tool call is still executing: the
     // transcript ends in an assistant message whose toolCalls never got
