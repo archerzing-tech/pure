@@ -1,6 +1,8 @@
 // src/shared/i18n.ts
 // Complete i18n translation system for pure UI
 
+import { detectShellPlatform } from './shellEnv';
+
 export type Language = 'zh-CN' | 'en';
 export type I18nKey = string;
 
@@ -1214,6 +1216,7 @@ const translations: Record<Language, Record<string, string>> = {
     'toast.commandRequired': 'stdio 传输需要命令',
     'toast.urlRequired': 'http 传输需要 URL',
     'toast.setApiKey': '请先在设置中配置 API Key (⌘,)',
+    'settings.sandboxUnavailable': '命令沙箱（sandboxCommands）只在 macOS 上生效：本机没有可用的 sandbox-exec，命令按原样执行（不做内核级写入约束）。',
     'toast.sendFailed': '发送失败',
     'toast.sessionsCleared': '已删除全部会话',
     'toast.deleteFailed': '删除失败',
@@ -2653,6 +2656,7 @@ const translations: Record<Language, Record<string, string>> = {
     'toast.commandRequired': 'Command is required for stdio transport',
     'toast.urlRequired': 'URL is required for http transport',
     'toast.setApiKey': 'Set an API key in Settings first (⌘,)',
+    'settings.sandboxUnavailable': 'The command sandbox (sandboxCommands) only works on macOS: no usable sandbox-exec on this machine, so commands run unconfined.',
     'toast.sendFailed': 'Send failed',
     'toast.sessionsCleared': 'All sessions deleted',
     'toast.deleteFailed': 'Failed to delete',
@@ -2894,8 +2898,25 @@ export function getLanguage(): Language {
   return currentLanguage;
 }
 
+/** 快捷键提示里的 ⌘ 只在 macOS 成立：Windows 上按提示的键什么都不会发生
+ *  （那边是 Ctrl）。文案只有几处带 ⌘，集中在这里换，不写两份文案——键处理
+ *  本身早就两边都认（metaKey || ctrlKey），错的只是提示。判据复用
+ *  shellEnv.detectShellPlatform：它先认 darwin，不会被 "Darwin" 里的 win
+ *  误命中。`platformLabel` 可注入，测试不必依赖跑测宿主的平台。 */
+export function platformShortcutText(text: string, platformLabel?: string): string {
+  if (!text.includes('⌘')) return text;
+  const label = platformLabel !== undefined
+    ? platformLabel
+    : typeof process !== 'undefined' && process.platform
+      ? process.platform
+      : typeof navigator !== 'undefined'
+        ? `${navigator.userAgent} ${navigator.platform ?? ''}`
+        : '';
+  return detectShellPlatform(label) === 'windows' ? text.replaceAll('⌘', 'Ctrl+') : text;
+}
+
 export function t(key: string, fallback?: string): string {
-  return translations[currentLanguage]?.[key] ?? translations['en']?.[key] ?? fallback ?? key;
+  return platformShortcutText(translations[currentLanguage]?.[key] ?? translations['en']?.[key] ?? fallback ?? key);
 }
 
 /**

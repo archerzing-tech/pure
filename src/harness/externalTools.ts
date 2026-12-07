@@ -153,14 +153,29 @@ export interface ExternalToolExec {
 
 const SAFE_BARE_TOKEN = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
+/** 执行侧落在哪个 shell 家族。宿主（CLI / 进程内 Worker）有 `process`；
+ *  WebView 里没有——旧实现裸取 `process.platform`，于是 GUI 里任何需要引号的
+ *  外部工具参数（含空格、中文、分号）都会在渲染进程抛 ReferenceError
+ *  （2026-12-07 审计；Bun 单测有 process，所以从未暴露）。判据与
+ *  shared/backgroundCommand.ts 的 isWindowsPlatform 同源：不能用 /Win/i，
+ *  happy-dom 的 platform 是 "X11; Darwin x64"，"Darwin" 里的 win 会误命中。 */
+function runtimeIsWindows(): boolean {
+  if (typeof process !== 'undefined' && process.platform) return process.platform === 'win32';
+  if (typeof navigator !== 'undefined') {
+    return /Windows|Win32|Win64/i.test(navigator.platform || navigator.userAgent || '');
+  }
+  return false;
+}
+
 /** 参数值的 shell 安全嵌入（审计批 5②）：裸插值让 `foo; rm -rf /` 这样的
  *  参数值直接成为命令文本。非安全 token 一律加引号——POSIX 用单引号
  *  （`'` → `'\''`），Windows 走 PowerShell 单引号（`'` → `''`；execute_command
  *  的 Windows 面是 powershell -EncodedCommand）。安全 token 保持裸露，让
- *  常见命令与历史逐字节一致。 */
-export function shellQuoteValue(value: string): string {
+ *  常见命令与历史逐字节一致。`isWindows` 可显式注入，测试两侧形态不必
+ *  依赖跑测的宿主平台。 */
+export function shellQuoteValue(value: string, isWindows: boolean = runtimeIsWindows()): string {
   if (SAFE_BARE_TOKEN.test(value)) return value;
-  if (process.platform === 'win32') {
+  if (isWindows) {
     return `'${value.replace(/'/g, "''")}'`;
   }
   return `'${value.replace(/'/g, `'\\''`)}'`;

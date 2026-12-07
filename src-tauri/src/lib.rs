@@ -1155,7 +1155,7 @@ fn mcp_key(session_id: &str, name: &str) -> String {
 /// spawn without this. `existing` is the caller-supplied or inherited PATH to
 /// preserve as the base.
 fn augmented_mcp_path(existing: Option<&str>) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = pure_home_dir();
     let mut dirs = vec![
         format!("{}/.bun/bin", home),
         format!("{}/.npm-global/bin", home),
@@ -1171,6 +1171,24 @@ fn augmented_mcp_path(existing: Option<&str>) -> String {
     // inherit the full system PATH.
     #[cfg(unix)]
     dirs.extend(probe_extra_path_dirs());
+    // Windows 没有 Homebrew，但 per-user 安装点同样会漏：bun 装到
+    // %USERPROFILE%\.bun\bin、npm -g 默认落 %APPDATA%\npm、Scoop 在
+    // ~\scoop\shims。从开始菜单启动的 GUI 一般继承得到用户 PATH，被裁剪的
+    // 会话（服务、受限登录、某些安装器）就只剩系统 PATH——按 Unix 同口径补
+    // （2026-12-07 多平台审计：此前这里只认 HOME，Windows 上那是空串，留下
+    // 的 `/.bun/bin` 这类盘根路径纯属噪音）。
+    #[cfg(windows)]
+    {
+        dirs.push(format!("{}\\.bun\\bin", home));
+        dirs.push(format!("{}\\.npm-global\\bin", home));
+        dirs.push(format!("{}\\.local\\bin", home));
+        dirs.push(format!("{}\\scoop\\shims", home));
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.is_empty() {
+                dirs.push(format!("{}\\npm", appdata));
+            }
+        }
+    }
     if let Some(base) = existing.filter(|s| !s.is_empty()) {
         dirs.push(base.to_string());
     }
@@ -20290,6 +20308,16 @@ async fn cached_sys_info_volatile() -> SysInfoVolatile {
     .await
 }
 
+/// 命令沙箱（macOS Seatbelt）在本机是否真的可用。`sandboxCommands` 只在这
+/// 一件事为真时才包命令：Windows / Linux 上 seatbelt_available() 恒 false，
+/// 新版 macOS 移除 sandbox-exec 后也会退化——退化时不报一声，用户会以为命令
+/// 已被内核级约束（2026-12-07 多平台审计）。桌面端口只负责如实回话，决定怎么
+/// 提示是界面的事。
+#[tauri::command]
+fn sandbox_available() -> bool {
+    sandbox::seatbelt_available()
+}
+
 #[tauri::command]
 async fn sys_info(_workspace: String, location: Option<String>) -> Result<String, String> {
     // Static fields come from the process-wide cache (warmed at startup),
@@ -22003,6 +22031,8 @@ pub fn run() {
             get_file_icon,
             // System info
             sys_info,
+            // 命令沙箱的本机可用性（sandboxCommands 在非 macOS 上会静默退化）
+            sandbox_available,
             detect_location,
             // System permissions
             check_system_permission,

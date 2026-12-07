@@ -1,6 +1,6 @@
 // 阶段 13.4 — 外部工具编译器与执行适配器的覆盖。
 import { describe, expect, it } from 'bun:test';
-import { compileExternalTool, compileExternalTools, substituteExec, type ExternalToolManifest } from '../externalTools';
+import { compileExternalTool, compileExternalTools, shellQuoteValue, substituteExec, type ExternalToolManifest } from '../externalTools';
 
 const manifest = (over: Partial<ExternalToolManifest> = {}): ExternalToolManifest => ({
   name: 'hello_tool',
@@ -107,6 +107,30 @@ describe('substituteExec', () => {
   it('escapes embedded single quotes (exact platform form)', () => {
     const cmd = substituteExec('echo {msg}', { msg: "it's here" });
     expect(cmd).toBe(process.platform === 'win32' ? `echo 'it''s here'` : `echo 'it'\\''s here'`);
+  });
+
+  // 2026-12-07 审计：GUI 跑在 WebView 里没有 process，旧实现裸取
+  // process.platform，外部工具参数一旦需要引号就抛 ReferenceError。两侧
+  // 形态改为可显式注入，不依赖跑测宿主的平台。
+  describe('shellQuoteValue 的 shell 家族判定', () => {
+    it('quotes in the PowerShell form when told Windows', () => {
+      expect(shellQuoteValue("it's here", true)).toBe(`'it''s here'`);
+    });
+
+    it('quotes in the POSIX form when told POSIX', () => {
+      expect(shellQuoteValue("it's here", false)).toBe(`'it'\\''s here'`);
+    });
+
+    it('does not touch process in the renderer (no ReferenceError, POSIX form)', () => {
+      const saved = globalThis.process;
+      // @ts-expect-error 模拟 WebView：全局没有 process
+      globalThis.process = undefined;
+      try {
+        expect(shellQuoteValue('a; rm -rf /')).toBe(`'a; rm -rf /'`);
+      } finally {
+        globalThis.process = saved;
+      }
+    });
   });
 
   // ── 审计批 5② 续刀：两类豁免。全量引号打破了三个真实已装工具——

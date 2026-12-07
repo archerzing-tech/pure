@@ -1846,9 +1846,24 @@ export function extractSummarizerFor(config: PureConfig): SummarizeForExtract | 
       .then((res) => res.content);
 }
 
+/** `sandboxCommands` 只在 macOS 且 sandbox-exec 还在时才真包命令（Windows/Linux
+ *  上恒退化）。退化时命令照常跑，但从界面上看不出没上沙箱——这里每进程提示
+ *  一次，别让用户以为已经拿到内核级约束。旧壳没有这个端口时静默。 */
+let sandboxNoticeShown = false;
+function warnIfSandboxUnavailable(enabled: boolean): void {
+  if (!enabled || sandboxNoticeShown) return;
+  sandboxNoticeShown = true;
+  void tauriInvoke<boolean>('sandbox_available')
+    .then((available) => {
+      if (!available) showToast(t('settings.sandboxUnavailable'), 8000);
+    })
+    .catch(() => { /* 旧版本壳无 sandbox_available：维持原有静默行为 */ });
+}
+
 // 返回类型带上两个支级端口：包装层必须逐个透传，否则 CodingAgent 在
 // getDelegate() 上探测不到它们（桌面端 overlay/合并会静默失效）。
 function createToolAdapter(workspace: string, config: PureConfig, sessionId = '', capabilityHooks?: DynamicCapabilityHooks): ToolAdapter & BranchRawFilePort & BranchMergeCommitPort {
+  warnIfSandboxUnavailable(config.sandboxCommands === true);
   const inner = new TauriToolAdapter(workspace, config.tavilyApiKey, config.serperApiKey, config.city, undefined, sessionId, effectiveProxyUrl(config.proxy), imageGenContextFor(config), config.searxngUrl, capabilityHooks, config.sandboxCommands === true, config.githubMirror, config.customGithubMirror ?? '', extractSummarizerFor(config));
   // A tool is available only when the settings toggle allows it. The caller
   // supplies either the selected user workspace or the session's application
