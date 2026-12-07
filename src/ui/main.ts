@@ -2708,6 +2708,15 @@ function renderSessionStats() {
   setText('stat-write-count', String(fileGroups.length));
   setText('stat-read-count', String(stats.fileReads.length));
   setText('stat-cmd-count', String(stats.commands.length));
+  // 账本复用命中：分主线与子 agent 两栏。子 agent 的命中发生在分支自己的引擎
+  // 里，上面的命令列表里根本不会出现那一次——不单列就等于把它藏起来。
+  const reuseNote = document.getElementById('stat-cmd-reuse');
+  if (reuseNote) {
+    const mainHits = stats.commandReuseHits ?? 0;
+    const subHits = stats.subagentCommandReuseHits ?? 0;
+    reuseNote.hidden = mainHits + subHits === 0;
+    reuseNote.textContent = `⟳ ${t('stats.commandReuse', '复用命中')} ${t('stats.commandReuse.main', '主线')} ${mainHits} · ${t('stats.commandReuse.sub', '子 agent')} ${subHits}`;
+  }
 
   // 分支账（第 2 期第四刀）：turnTimings 里逐轮记的分支事件铺平成一条时
   // 间线——哪支被停/第几次重试/谁续了跑，账本写了就得有人看。

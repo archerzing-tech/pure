@@ -1,0 +1,51 @@
+// src/ui/__tests__/windowChrome.test.ts
+// Windows 标题栏拖动换成非模态 SetWindowPos 之后的行为锁（2026-12-07 判例：
+// 长时间使用后按标题栏拖不动，其余输入全正常）。纯几何可测；接线按仓库既有
+// 做法用源码文本断言（真拖动要窗口与指针，无头环境测不了）。
+
+import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { computeMovePosition } from '../windowChrome';
+
+const chromeSource = () => readFileSync(new URL('../windowChrome.ts', import.meta.url), 'utf8');
+const rustSource = () => readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+
+describe('computeMovePosition（非模态拖动几何）', () => {
+  it('按屏幕位移平移起始位置', () => {
+    expect(computeMovePosition({ x: 100, y: 80 }, 40, -25)).toEqual({ x: 140, y: 55 });
+  });
+
+  it('零位移原样返回（点击不该挪窗口）', () => {
+    expect(computeMovePosition({ x: 0, y: 0 }, 0, 0)).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('Windows 拖动接线（源级锁）', () => {
+  it('Windows 上装非模态拖动，并把原生拖拽区摘掉', () => {
+    const src = chromeSource();
+    expect(src).toContain('if (isWindowsPlatform()) installNonModalDrag(');
+    expect(src).toContain("bar.removeAttribute('data-tauri-drag-region')");
+    // 只有一条会改窗口位置的路径：不能同时留着 tauri 的模态入口。
+    expect(src).toContain('bar.querySelectorAll(\'[data-tauri-drag-region]\')');
+  });
+
+  it('失败时还给原生拖拽区，不让窗口彻底拖不动', () => {
+    const src = chromeSource();
+    expect(src).toContain("bar.setAttribute('data-tauri-drag-region', '')");
+    expect(src).toContain('falling back to native drag');
+  });
+
+  it('Rust 侧提供 move_window_nonmodal 并注册进 invoke_handler', () => {
+    const rust = rustSource();
+    expect(rust).toContain('async fn move_window_nonmodal(');
+    expect(rust).toContain('            move_window_nonmodal,');
+    // 非模态路径：只改位置，绝不发 NC 消息。
+    expect(rust).toContain('SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE');
+  });
+
+  it('双击标题栏仍然切换最大化（原生拖拽区摘掉后由自己接）', () => {
+    const src = chromeSource();
+    expect(src).toContain("bar.addEventListener('dblclick'");
+    expect(src).toContain('void safe(toggleMaximize());');
+  });
+});

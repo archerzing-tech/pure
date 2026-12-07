@@ -5922,6 +5922,106 @@ unsafe fn atomic_resize_win(win: &tauri::WebviewWindow, width: f64, height: f64,
     SetWindowPos(hwnd, std::ptr::null_mut(), px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/// 非模态移动(2026-12-07 Windows 判例):长时间使用后按住标题栏拖不动窗口,
+/// 其余输入(输入框、缩放、窗口键)全部正常。tauri 的 drag region 走的是
+/// start_dragging → WM_NCLBUTTONDOWN(HTCAPTION),即 DefWindowProc 的模态
+/// 移动循环——与 11-09/11-24 那两起 resize 卡死是同一条链路,只是这次没有
+/// 全窗卡死,而是那个入口静默失效。resize 侧早就换成逐帧 SetWindowPos,这里
+/// 把拖拽也接到同一条非模态路径上:只改位置,不发任何 NC 消息。
+#[tauri::command]
+async fn move_window_nonmodal(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err("invalid window position".into());
+    }
+    #[cfg(windows)]
+    {
+        queue_move(&window, [x, y]);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        window
+            .set_position(tauri::LogicalPosition::new(x, y))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 待落地的窗口位置(每窗最多一份),与 resize 队列同构:主线程不排水时逐帧
+/// 投递只会在它前面越积越深。
+#[cfg(windows)]
+static PENDING_MOVES: StdMutex<Vec<(String, tauri::WebviewWindow, [f64; 2])>> =
+    StdMutex::new(Vec::new());
+#[cfg(windows)]
+static MOVE_FLUSH_SCHEDULED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn queue_move(window: &tauri::WebviewWindow, position: [f64; 2]) {
+    let label = window.label().to_string();
+    {
+        let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
+        match pending.iter_mut().find(|(l, _, _)| *l == label) {
+            Some(slot) => slot.2 = position,
+            None => pending.push((label, window.clone(), position)),
+        }
+    }
+    if MOVE_FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = window.app_handle().clone();
+    let _ = app.run_on_main_thread(flush_pending_moves);
+}
+
+/// 主线程侧:一轮把队列排空,每个窗口最多一次 SetWindowPos。
+#[cfg(windows)]
+fn flush_pending_moves() {
+    loop {
+        let next = {
+            let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_empty() { None } else { Some(pending.remove(0)) }
+        };
+        let Some((label, win, fallback)) = next else {
+            MOVE_FLUSH_SCHEDULED.store(false, Ordering::Release);
+            let idle = {
+                let pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
+                pending.is_empty()
+            };
+            if idle || MOVE_FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
+                break;
+            }
+            continue;
+        };
+        let position = {
+            let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
+            match pending.iter().position(|(l, _, _)| *l == label) {
+                Some(i) => pending.remove(i).2,
+                None => fallback,
+            }
+        };
+        unsafe { move_win(&win, position[0], position[1]) };
+    }
+}
+
+#[cfg(windows)]
+unsafe fn move_win(win: &tauri::WebviewWindow, x: f64, y: f64) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let Ok(handle) = win.hwnd() else { return };
+    let hwnd = handle.0;
+    let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f64 / 96.0;
+    let (px, py) = ((x * dpi).round() as i32, (y * dpi).round() as i32);
+    SetWindowPos(
+        hwnd,
+        std::ptr::null_mut(),
+        px,
+        py,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
 /// 前端 pointerdown 的预先断粮信号:比第一帧几何 invoke 更早(几何要先过
 /// 3 次只读 IPC + 越阈值 move),按下瞬间就拉长 delta 闸,消掉 in-flight
 /// 批次撞链。active=false 不清零——hold 窗口按最后活动时间自然过期,松手
@@ -22084,6 +22184,7 @@ pub fn run() {
             disable_resize_hotzones,
             // Windows 非模态 resize:每帧一次 SetWindowPos,不进模态 sizing 循环
             resize_window_nonmodal,
+            move_window_nonmodal,
             // 拖动预先断粮信号(pointerdown 即拉长 delta 闸)
             set_resize_drag_active,
             // MCP subprocess

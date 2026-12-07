@@ -9155,6 +9155,13 @@ select:focus-visible,
   font: 9px var(--font-mono);
 }
 
+/* 账本复用命中：与命令条数同屏对照才有意义（条数只算真执行）。 */
+.stats-reuse-note {
+  margin: 2px 0 4px;
+  color: var(--text-tertiary);
+  font: 9px var(--font-mono);
+}
+
 .stats-cache-sub b {
   margin-right: 6px;
   color: var(--text-secondary);
