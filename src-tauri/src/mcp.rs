@@ -733,7 +733,9 @@ mod resolve_tests {
         // 继承来的原 PATH 也必须原样活着（它自带 ';'）。
         let base = r"C:\Windows\System32;C:\tools";
         let full = crate::augmented_mcp_path(Some(base));
-        let home = std::env::var("HOME").unwrap_or_default();
+        // 首项来自 pure_home_dir()（HOME 在 Windows 上通常是空的——旧实现
+        // 直接拿 env HOME，断言也跟着 topic 了一个空串，盘根路径照样算通过）。
+        let home = crate::pure_home_dir();
         assert!(
             full.starts_with(&format!("{}/.bun/bin;", home)),
             "entries must be ';'-joined: {full}"
@@ -742,5 +744,14 @@ mod resolve_tests {
             full.contains(base),
             "inherited PATH must survive intact: {full}"
         );
+        // per-user 安装点（2026-12-07 多平台审计）：bun.installer / scoop 都
+        // 落在用户目录，基础 PATH 里不一定有。
+        for dir in [
+            format!("{}\\.bun\\bin", home),
+            format!("{}\\.npm-global\\bin", home),
+            format!("{}\\scoop\\shims", home),
+        ] {
+            assert!(full.contains(&dir), "missing {dir}: {full}");
+        }
     }
 }
