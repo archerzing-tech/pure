@@ -24,7 +24,7 @@ jobs:
       # 2026-10-18 连续两轮 CI 死在 npm registry 掐大包 tarball(onnxruntime
       # 系/mermaid ConnectionClosed)——缓存命中时不再走网络,重试兜住残余瞬断。
       - name: Restore bun download cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -89,7 +89,7 @@ jobs:
 
       - name: Upload e2e artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-apikey-failure
           path: /tmp/pure-e2e-apikey
@@ -115,7 +115,7 @@ jobs:
           bun-version: 1.4.3
 
       - name: Restore bun download cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}

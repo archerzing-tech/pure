@@ -84,7 +84,7 @@ jobs:
 
       # ci.yml 的 windows job 在 main 作用域存了 bun 下载缓存，这里只读不写。
       - name: Restore bun download cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -140,7 +140,7 @@ jobs:
           args: '--bundles nsis'
 
       - name: Upload GUI artifacts (installer + updater signature)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gui-windows
           path: |
@@ -149,7 +149,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload CLI artifact (Windows)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-windows
           path: pure.exe
@@ -160,7 +160,7 @@ jobs:
       # artifact 交接给调测,不进公开 Release(几十 MB,没人日常要)。
       # 缺文件只 warn:符号是取证资产,不该挡住安装包发布。
       - name: Upload Windows symbols (PDB for dump resolution)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gui-windows-pdb
           path: src-tauri/target/release/pure*.pdb
@@ -224,7 +224,7 @@ jobs:
       # 尽力而为：main 作用域暂无 macOS 生产者，未命中只告警不失败；
       # ci.yml 若将来加 macos job，这里自动受益。
       - name: Restore bun download cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -318,14 +318,14 @@ jobs:
           ls -la gui-dist/
 
       - name: Upload GUI artifacts (dmg + app.tar.gz updater artifacts)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gui-macos
           path: gui-dist/*
           if-no-files-found: error
 
       - name: Upload CLI artifact (macOS x86_64)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-macos
           path: pure_x86_64
@@ -366,7 +366,7 @@ jobs:
       # 与 build job 同一份下载缓存：没有它就要重下 onnxruntime/mermaid 等
       # 大包，镜像一掐就整段无输出地挂住（v4.11.7 两轮发布的实测）。
       - name: Restore bun download cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -452,7 +452,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           # 不加此项时各 artifact 会落进以自己名字命名的子目录，下面按
