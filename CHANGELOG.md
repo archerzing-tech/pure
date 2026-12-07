@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.12.4
+
+**少跑一遍：重复读在同一回合内短路，压缩后还记得「哪些验证已经跑过」**
+
+只读工具此前只有「紧邻同参」会去重：`read_file` 返回完整正文后，隔两步再用 `wc`/`tail` 复核同一文件、或重新 `read_file` 一次，都会原样重跑。现在 `read_file` / `code_searcher` / `list_files` / `glob_files` 共用一张本回合账：成功读过即记，任何成功写入换代作废；命中复用上次结果并带 `[repeat-read]` 说明。失败调用与分支结算（暂停/停止）不入账——重试与断点续跑必须真执行。顺带修掉只读名单里的工具名漂移：`code_searcher`/`list_files`/`glob_files` 此前一直被当成「会改世界」，每次搜索成功都把命令账本作废。
+
+压缩侧补一张收执：压缩把工具结果清掉后，模型常把「已经验证过」一起忘掉，回头再跑同一个 `bun test`。回填块现在列出本会话已跑过且成功的命令（最多 8 条），失败命令与已清空的占位结果不进单——重跑失败是合法重试。
+
+同时收口多平台审计：GUI 外部工具在执行引号参数时不再因 `process.platform` 在 WebView 不存在而抛错；`sandboxCommands` 在非 macOS 上会明确提示「本机没有可用的 sandbox-exec」而不是静默失效；Windows 的 MCP PATH 注入改用 `pure_home_dir()` 并补 `~\.bun\bin`、`%APPDATA%\npm`、`~\scoop\shims`；快捷键提示在 Windows 上显示 `Ctrl+` 而不是 `⌘`。
+
+验收：`AgentLoopEngine` 120 pass（新增 3 例重复读）、`ContextEngine` 68 pass（新增压缩收执）、`externalTools`/`i18n` 23 pass、`typecheck`、`cargo check --release`、`check:worker`、`lint:conventions` 全过；Windows CI 绿。跨回合复制灰度已在真机上可开（`crossTurnDedupe`）。
+
 ## v4.12.3
 
 **跨回合命令复用接线：重复的验证与测试重跑不再白烧一遍墙钟（灰度默认关闭）**
