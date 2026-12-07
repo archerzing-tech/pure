@@ -108,17 +108,23 @@ function defaultHintFor(handle: ThinkingCardHandle): string {
   // 探测结论优先：具体真相 > cause-neutral 安抚。诊断只在探测失败时存在。
   const diagnosis = netDiagnosisFor(handle);
   if (diagnosis) return diagnosis;
-  const intent = pendingIntentFor(handle);
-  if (intent) {
-    return `还在等模型这轮返回——它刚说的「${intent}」要等这轮开口才真正动手。暂未发现请求失败，可随时停止本轮。`;
+  // 状态判据必须先于预告回指：重试/恢复态下若回指模型预告，文案里那句
+  // 「暂未发现请求失败」会和同卡标签「模型请求未成功，正在重试」直接打架。
+  // 链路已恢复同理——标签里仍带「重试」二字，关键字判据读不出恢复语义，
+  // 由宿主在 TransportStatus connected 时显式置位，下次失败决策清零。
+  if (linkRecoveredFor(handle)) {
+    const intent = pendingIntentFor(handle);
+    return intent
+      ? `链路已恢复，正在等模型这轮返回——它刚说的「${intent}」要等这轮开口才真正动手。`
+      : '链路已恢复，正在等模型这轮开口——暂未发现连接问题；可随时停止。';
   }
-  // 链路已恢复：标签里仍带「重试」二字（「链路抖了一下，重试后已连上…」），
-  // 关键字判据会把它读成失败态，弹出「上一阶段未成功」——同张卡上两句互相
-  // 打脸。宿主在 TransportStatus connected 时显式置位，直到下次失败通知。
-  if (linkRecoveredFor(handle)) return '链路已恢复，正在等模型这轮开口——暂未发现连接问题；可随时停止。';
   const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
   if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) {
     return '上一阶段未成功，正在自动调整处理方式；这不表示你的网络已断开。若持续失败，请查看具体错误信息或停止本轮。';
+  }
+  const intent = pendingIntentFor(handle);
+  if (intent) {
+    return `还在等模型这轮返回——它刚说的「${intent}」要等这轮开口才真正动手。暂未发现请求失败，可随时停止本轮。`;
   }
   // 呈现纪律(2026-10-30):用户点名删除「正在等待模型返回首个内容」这类
   // 传输过程话术——等待是常态而非故障,一句轻话术说清状态与停止权即可。
@@ -148,6 +154,9 @@ function escalateHintFor(handle: ThinkingCardHandle, elapsedSec: number): string
 }
 
 export function resetThinkingLabelForOutput(handle: ThinkingCardHandle): void {
+  // 真正开口之后，链路恢复通知就完成了它的使命；同一张卡后续再静默（工具
+  // 间隙/新一轮思考）不该继续念「链路已恢复」，那是上一轮的事实。
+  recoveredLinks.delete(handle);
   const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
   if (handle.card.classList.contains('waiting') || /重试|失败|未成功|未通过|调整输出/.test(label)) {
     handle.card.classList.remove('waiting');

@@ -213,6 +213,37 @@ describe('live thinking card timer (long-silence feedback)', () => {
     handle.el.remove();
   });
 
+  it('a retry state wins over the pending-intent echo (no "暂未发现请求失败" contradiction)', async () => {
+    const handle = attachedCard();
+    setThinkingLabel(handle, '模型请求未成功，正在重试（连续第 2 次）…');
+    setThinkingPendingIntent(handle, '现在写生成脚本');
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
+    expect(hint).toContain('上一阶段未成功');
+    expect(hint).not.toContain('暂未发现请求失败');
+    expect(hint).not.toContain('现在写生成脚本');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
+  it('a recovered link with pending intent keeps the intent echo but not any failure claim', async () => {
+    const handle = attachedCard();
+    setThinkingLabel(handle, '链路抖了一下，重试后已连上，等它开口…');
+    setThinkingLinkRecovered(handle, true);
+    setThinkingPendingIntent(handle, '现在写生成脚本');
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
+    expect(hint).toContain('链路已恢复');
+    expect(hint).toContain('现在写生成脚本');
+    expect(hint).toContain('要等这轮开口才真正动手');
+    expect(hint).not.toContain('上一阶段未成功');
+    expect(hint).not.toContain('暂未发现请求失败');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
   it('a recovered link never claims "上一阶段未成功" even though its label still says 重试', async () => {
     const handle = attachedCard();
     setThinkingLabel(handle, '链路抖了一下，重试后已连上，等它开口…');
@@ -231,13 +262,24 @@ describe('live thinking card timer (long-silence feedback)', () => {
     handle.el.remove();
   });
 
-  it('resets a recovery label as soon as real output resumes', () => {
+  it('resets a recovery label as soon as real output resumes', async () => {
     const handle = attachedCard();
     handle.card.classList.add('waiting');
-    setThinkingLabel(handle, '模型请求未成功，正在重试（连续第 1 次）…');
+    setThinkingLabel(handle, '链路抖了一下，重试后已连上，等它开口…');
+    setThinkingLinkRecovered(handle, true);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    expect(handle.card.querySelector('.thinking-hint')?.textContent).toContain('链路已恢复');
     resetThinkingLabelForOutput(handle);
     expect(handle.card.classList.contains('waiting')).toBe(false);
     expect(handle.card.querySelector('.thinking-label')?.textContent).toBe('思考');
+    // 同一张卡 reopen 后新一轮静默不该继续念上一轮的恢复通知。
+    handle.card.querySelector('.thinking-hint')?.remove();
+    stopThinkingTimer(handle);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    expect(handle.card.querySelector('.thinking-hint')?.textContent).toContain('还在等模型开口');
+    stopThinkingTimer(handle);
     handle.el.remove();
   });
 
