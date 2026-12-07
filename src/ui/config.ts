@@ -51,9 +51,9 @@ export interface PureConfig {
    * 跨回合命令复用（2026-12-06 第 4 步灰度，默认关）：同一会话里上一回合
    * 真跑过、之后没有任何改世界的动作，同参命令直接复用真实输出。误复用的
    * 代价（拿旧输出当新证据）高于多跑一次，所以先只给显式打开的会话。
-   * 目前无面板开关：手改 config.json 打开（与 sandboxCommands 同一条约定，
-   * agent 语义写盘也是同源通道）；环境变量 PURE_CROSS_TURN_DEDUPE=1 对 CLI
-   * 与桌面端主进程同样生效。命中次数单独计入 stats.json 的 commandReuseHits。
+   * 设置页「通用 → 跨回合命令去重」是主入口（2026-12-07 面板化），手改
+   * config.json 与 agent 语义写盘走同一条通道；环境变量 PURE_CROSS_TURN_DEDUPE=1
+   * 对 CLI 与桌面端主进程同样生效。命中次数单独计入 stats.json 的 commandReuseHits。
    */
   crossTurnDedupe?: boolean;
   /**

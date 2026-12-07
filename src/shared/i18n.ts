@@ -354,6 +354,8 @@ const translations: Record<Language, Record<string, string>> = {
     'general.autoContinueRounds.hint': '自动续跑最多连续执行的轮数（1–50，默认 20），触顶即停，防止无限循环',
     'general.branchOverlay': '支级写账 overlay（实验）',
     'general.branchOverlay.hint': '子代理的编辑先记在支账里，不立刻写入工作区；模型用 merge_branch 显式合并后才落盘。开启后命令仍看工作区旧内容。',
+    'general.crossTurnDedupe': '跨回合命令去重',
+    'general.crossTurnDedupe.hint': '同一会话里上一回合已经成功跑过、之后没改过工作区的命令，再跑时复用那次真实输出。复用的结果不计入命令条数，单独记命中；关掉就是每次重跑。',
     'general.character': '性格',
     'general.character.hint': '决定 pure 怎么做与怎么说（换内核 = 换做事方式与汇报节奏）；提示词部分从下一个会话起生效，计划与确认阈值当场生效',
 
@@ -1794,6 +1796,8 @@ const translations: Record<Language, Record<string, string>> = {
     'general.autoContinueRounds.hint': 'How many auto-continue rounds may chain per message (1–50, default 20); stops at the cap to prevent endless looping',
     'general.branchOverlay': 'Branch overlay (experimental)',
     'general.branchOverlay.hint': 'Subagent edits are held in a branch account until the model calls merge_branch; commands still see the workspace version.',
+    'general.crossTurnDedupe': 'Reuse commands across turns',
+    'general.crossTurnDedupe.hint': 'A command that already succeeded earlier in this session and has not been invalidated by a write reuses that real output instead of running again. Reused runs are not counted as executed commands; they are tracked as hits. Off means every turn runs it again.',
     'general.character': 'Character',
     'general.character.hint': 'Decides how pure works and how it talks; the prompt side applies from the next session on, planning and approval thresholds take effect immediately',
 

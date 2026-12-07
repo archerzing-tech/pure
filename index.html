@@ -455,6 +455,10 @@
                     <div class="setting-info"><span class="setting-label" data-i18n="general.branchOverlay">Branch overlay</span><span class="setting-hint" data-i18n="general.branchOverlay.hint">Hold subagent edits in a branch account until merge_branch; commands still see the workspace version</span></div>
                     <label class="toggle"><input type="checkbox" id="cfg-branch-overlay" /><span class="toggle-slider"></span></label>
                   </div>
+                  <div class="setting-row">
+                    <div class="setting-info"><span class="setting-label" data-i18n="general.crossTurnDedupe">Reuse commands across turns</span><span class="setting-hint" data-i18n="general.crossTurnDedupe.hint">Reuse a command's real output when it already succeeded earlier in this session and nothing changed since</span></div>
+                    <label class="toggle"><input type="checkbox" id="cfg-cross-turn-dedupe" /><span class="toggle-slider"></span></label>
+                  </div>
                 </div>
                 <h3 class="settings-section-title" data-i18n="ghAccel.title">GitHub 加速</h3>
                 <p class="settings-page-desc" data-i18n="ghAccel.desc">GitHub 的 release 资产与原始文件经由前缀代理下载；任一节点失败会自动落到下一个节点，最后回到直连。</p>

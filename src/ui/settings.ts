@@ -1013,6 +1013,8 @@ export class SettingsPanel {
       '#cfg-auto-continue',
       '#cfg-auto-continue-rounds',
       '#cfg-branch-overlay',
+      // 跨回合命令去重（面板化 2026-12-07）：改完即写盘，不需要再手改 config.json。
+      '#cfg-cross-turn-dedupe',
       // GitHub 加速的自定义前缀（节点下拉自带 change 监听，上面的开关语义要一起更新可见性）。
       '#cfg-github-mirror-custom',
       '#cfg-permission-mode', '#cfg-perm-read', '#cfg-perm-write', '#cfg-perm-cmd', '#cfg-perm-git',
@@ -2608,6 +2610,8 @@ export class SettingsPanel {
     if (autoContinueRoundsEl) autoContinueRoundsEl.value = String(cfg.autoContinueMaxRounds ?? DEFAULT_AUTO_CONTINUE_MAX_ROUNDS);
     const branchOverlayEl = document.getElementById('cfg-branch-overlay') as HTMLInputElement | null;
     if (branchOverlayEl) branchOverlayEl.checked = cfg.branchOverlay === true;
+    const crossTurnDedupeEl = document.getElementById('cfg-cross-turn-dedupe') as HTMLInputElement | null;
+    if (crossTurnDedupeEl) crossTurnDedupeEl.checked = cfg.crossTurnDedupe === true;
     this.updateAutoContinueVisibility();
     this.renderGithubAccelForm(cfg);
     const mapTileCacheMbEl = document.getElementById('cfg-map-tile-cache-mb') as HTMLInputElement | null;
@@ -4779,6 +4783,10 @@ export class SettingsPanel {
       // the chain or spin it forever.
       autoContinueMaxRounds: Math.min(50, Math.max(1, parseInt((document.getElementById('cfg-auto-continue-rounds') as HTMLInputElement | null)?.value ?? '', 10) || DEFAULT_AUTO_CONTINUE_MAX_ROUNDS)),
       branchOverlay: (document.getElementById('cfg-branch-overlay') as HTMLInputElement | null)?.checked ?? false,
+      // 跨回合命令去重（2026-12-07 面板化）：此前只能手改 config.json。面板改的值
+      // 在新建会话/切换会话时被 makeCommandReuse() 读走，不开回合也安全——
+      // 这个开关只决定要不要建账本端口，不参与回合级判定。
+      crossTurnDedupe: (document.getElementById('cfg-cross-turn-dedupe') as HTMLInputElement | null)?.checked ?? false,
       mapTileCacheMB: Math.min(2000, Math.max(10, parseInt((document.getElementById('cfg-map-tile-cache-mb') as HTMLInputElement | null)?.value ?? '', 10) || DEFAULT_MAP_TILE_CACHE_MB)),
       mapTileKey: (document.getElementById('cfg-map-tianditu-key') as HTMLInputElement | null)?.value.trim().slice(0, 128) ?? '',
       // The composer's mode selector lives outside this form — carry its value
