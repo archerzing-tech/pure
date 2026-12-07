@@ -73,12 +73,27 @@ const LEARNED_BUDGET_FLOOR = 4_096;
  *  名单保守：不认识的工具一律按「会改世界」处理——宁可多跑一次，也不
  *  拿旧输出当新证据（委派、MCP 副作用、shell 命令都走这条默认）。 */
 const READ_ONLY_TOOLS = new Set([
-  'read_file', 'diff_files', 'code_search', 'list_directory', 'glob',
-  'web_search', 'web_fetch', 'read_url', 'task_list', 'discover_tools',
+  // 名单里的名字必须与 toolDefs 实际注册的一致（2026-12-07 审计：旧名单写的
+  // 是 code_search / list_directory / glob / read_url，这些工具名根本不存在，
+  // 于是 code_searcher、list_files、glob_files 一直按「会改世界」处理——每次
+  // 搜索成功都换代、清空命令账本，新跑的命令也记不进去）。
+  'read_file', 'diff_files', 'code_searcher', 'list_files', 'search_files',
+  'find_files', 'glob_files', 'web_search', 'web_fetch', 'task_list',
+  'discover_tools', 'sys_info', 'git_status', 'git_diff', 'git_log',
+  'presentation_guide',
 ]);
 function isReadOnlyTool(name: string): boolean {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
   return READ_ONLY_TOOLS.has(base);
+}
+/** 同回合重复读的短路范围（比 READ_ONLY_TOOLS 窄）：只收「同一参数 ⇒ 同一结果」
+ *  的文件系统读取。web/git/sys_info 这类输出随时间或远端变化，重读是合法意图。 */
+const READ_REPEAT_TOOLS = new Set([
+  'read_file', 'code_searcher', 'list_files', 'glob_files', 'search_files', 'find_files',
+]);
+function isReadRepeatTool(name: string): boolean {
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
+  return READ_REPEAT_TOOLS.has(base);
 }
 /** execute_command 的 background 调用是常驻服务（重启 dev server / 拉起 watcher
  *  都是合法意图）：不参与同回合重复短路——复用上一支的受理结果等于把「重起」
@@ -100,6 +115,9 @@ const REPEAT_COMMAND_NOTE = '[repeat-command] This command already ran successfu
 // 之后没有任何改世界的动作，这条命令的输出仍代表当前工作区——复用旧输出，
 // 不再烧一遍 wall time。措辞与同回合同源，只把时间范围讲清楚。
 const SESSION_REPEAT_COMMAND_NOTE = '[repeat-command] This command already ran successfully earlier in this session (a previous turn) and nothing has been written since — its real output was REUSED instead of running again. If you need a fresh run (time-dependent output, or the workspace changed outside the tools), say why in your reply.';
+/** 同回合重复读的说明：内容已经在上一跳的工具结果里，重读一遍只是多付一次 I/O
+ *  与一份上下文；要另一段就换 offset/limit，要新内容就先说清为什么要重读。 */
+const REPEAT_READ_NOTE = '[repeat-read] This exact read already ran successfully earlier this turn and nothing has been written since — its result is still current, so it was REUSED instead of re-read. The content above is the same one you already have. If you need a different slice, re-read with a different offset/limit; if the workspace changed outside the tools, say why in your reply.';
 
 /** 参数字符串是不是结构完整的 JSON——截断检测专用（刀 3）：parse 失败 +
  * finish_reason=截断 ⇒ 参数被输出上限砍半；parse 失败但非截断 ⇒ 模型真写
@@ -468,6 +486,13 @@ export class AgentLoopEngine {
     // 全量测试重跑照样再跑一遍，同一回合两次 `bun test` 就是两倍 wall time。
     // 工作区代在成功写入/非只读工具后 +1，整表随即作废：改完重跑是合法验证。
     const turnCommandRuns = new Map<string, { text: string; worldGen: number }>();
+  // 同回合重复读短路（2026-12-07）：read_file / code_searcher / list_files /
+  // glob_files 在本回合成功读过、且之后没有写入时，同一参数再读的结果不可能
+  // 变——原来只有「紧邻同调用」会去重，隔几步再读同一路径照样重跑一遍 I/O，
+  // 真机判例里同一份规格被 read_file + wc + tail 读了三遍。换代口径与命令表
+  // 完全一致：任何成功写入作废整表。
+  const turnReadRuns = new Map<string, { text: string; worldGen: number }>();
+  const turnReusedReads: Array<{ call: ToolCall; text: string }> = [];
     // source 决定注入的说明文本与 ToolResult 上的 reusedFrom 标记（可追溯）：
     // 'turn' 是本回合短路，'session' 是宿主账本（跨回合，灰度开关打开的会话）。
     const turnReusedCalls: Array<{ call: ToolCall; text: string; source: 'turn' | 'session' }> = [];
@@ -1413,6 +1438,17 @@ export class AgentLoopEngine {
             sameRoundDups.push({ call, anchorId: runAnchorId });
             continue;
           }
+          // 同回合重复读（隔了几步的那种）：同一路径/查询已成功读过且之后没写入。
+          // 放在命令短路之前——两者互斥，读命中的基础动作更便宜，先认它。
+          if (isReadRepeatTool(call.function.name)) {
+            const prior = turnReadRuns.get(key);
+            if (prior && prior.worldGen === turnWorldGen) {
+              turnReusedReads.push({ call, text: prior.text });
+              runKey = key;
+              runAnchorId = null;
+              continue;
+            }
+          }
           // 同回合重复命令（隔了几步的那种）：本回合已成功跑过、且之后没有成功
           // 写入——结果不会变，直接复用上次真实输出（注入注在后面）。
           if (call.function.name === 'execute_command' && !isBackgroundCommand(call.function.arguments)) {
@@ -1588,14 +1624,24 @@ export class AgentLoopEngine {
         if (batchChangedWorld) {
           turnWorldGen += 1;
           turnCommandRuns.clear();
+          turnReadRuns.clear();
           sessionReuse?.bumpWorld();
         } else {
           for (const tr of executedResults) {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;
-            if (tr.toolName !== 'execute_command') continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);
-            if (!call || isBackgroundCommand(call.function.arguments)) continue;
+            if (!call) continue;
             const key = callKey(call.function.name, call.function.arguments);
+            // 只读命中记账：它没有改变工作区，不换代，只把「这次读过」记下来。
+            // 分支结算（暂定/停止）不记：那是可续跑的存档快照，同参重派必须
+            // 真执行（续跑入口），回放快照会让「继续」永远停在暂停点。
+            if (isReadRepeatTool(tr.toolName)) {
+              if (branchOutcomeOf(tr) !== undefined) continue;
+              turnReadRuns.set(key, { text: textOfResult(tr).slice(0, 8_000), worldGen: turnWorldGen });
+              continue;
+            }
+            if (tr.toolName !== 'execute_command') continue;
+            if (isBackgroundCommand(call.function.arguments)) continue;
             // 新命令的执行本身就可能改世界（mkdir/install/git …）：换代后只
             // 留这一条，旧命令的缓存不再代表当前工作区。
             if (turnCommandRuns.get(key)?.worldGen !== turnWorldGen) {
@@ -1624,6 +1670,9 @@ export class AgentLoopEngine {
         // 复用来源可追溯：跨回合命中的结果带 reusedFrom:'session'（UI/遥测据此
         // 把账本复用与真实执行分开计数）；同回合短路不标记，保持旧形状。
         const sessionReusedCallIds = new Set<string>();
+        for (const reuse of turnReusedReads) {
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_READ_NOTE}`);
+        }
         for (const reuse of turnReusedCalls) {
           const note = reuse.source === 'session' ? SESSION_REPEAT_COMMAND_NOTE : REPEAT_COMMAND_NOTE;
           if (reuse.source === 'session') sessionReusedCallIds.add(reuse.call.id);

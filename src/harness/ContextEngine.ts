@@ -649,6 +649,53 @@ export interface ContextRehydrationOptions {
   outlines?: false | { maxFiles?: number; maxCharsPerOutline?: number; maxTotalChars?: number };
 }
 
+const VERIFIED_COMMANDS_MAX = 8;
+
+/** 从转录里收集「真跑过且成功」的 shell 命令（最新在前、去重、限长）。配对靠
+ *  toolCallId：assistant.toolCalls 里的 execute_command 与紧随的 tool 结果。
+ *  `isStale` 给出时只收结果已出窗的那些——还在窗口里的命令模型自己能看见。
+ *  失败命令不收：重跑那是合法重试。 */
+function collectVerifiedCommands(
+  messages: Message[],
+  isStale: ((message: Message) => boolean) | undefined,
+  max: number,
+): string[] {
+  const byCallId = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'tool' || !message.toolCallId) continue;
+    byCallId.set(message.toolCallId, message.content ?? '');
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !message.toolCalls) continue;
+    for (const call of message.toolCalls) {
+      if (call.function.name !== 'execute_command') continue;
+      let command: string | undefined;
+      try {
+        const args = JSON.parse(call.function.arguments || '{}') as { command?: unknown; background?: unknown };
+        if (typeof args.command === 'string' && args.command.trim() && args.background !== true) command = args.command.trim();
+      } catch {
+        continue;
+      }
+      if (!command) continue;
+      const result = byCallId.get(call.id);
+      if (result === undefined) continue;
+      // 结果文本以 Error: 开头是失败；占位符（已被清掉）不算证据，不能报「跑过」。
+      if (result.startsWith('Error:')) continue;
+      if (result.startsWith(MICROCOMPACTED_PREFIX) && result.includes('result cleared after compaction')) continue;
+      const stale = isStale ? isStale({ role: 'tool', toolCallId: call.id, content: result } as Message) : true;
+      if (!stale) continue;
+      // 多行命令只在清单里保留首行 + 省略号：这张单子是“跑过什么”，不是正文。
+      const oneLine = command.split('\n')[0]!.slice(0, 160) + (command.split('\n').length > 1 ? ' …' : '');
+      if (seen.has(oneLine)) continue;
+      seen.add(oneLine);
+      out.push(oneLine);
+    }
+  }
+  return out.slice(-max).reverse();
+}
+
 /**
  * L3 — assemble the post-compaction state block: the files the conversation was
  * working from, plus the live plan/todos. Both halves are optional; a host with
@@ -716,6 +763,16 @@ export async function buildRehydrationMessage(
         parts.push(`--- ${candidate.path} (outline only — body cleared) ---\n${body}`);
       }
     }
+  }
+  // 已验证命令清单（2026-12-07）：压缩把上一批工具结果清掉后，模型常把「验证
+  // 过了」也一起忘掉，于是再跑一遍同一个 bun test / cargo check。结果已经不在
+  // 窗口里，但「跑过且通过」这条事实还很轻——一张命令行级的收执就够，不搬输出。
+  const verified = collectVerifiedCommands(messages, options.isStale, VERIFIED_COMMANDS_MAX);
+  if (verified.length > 0) {
+    parts.push(
+      `Already-run commands this session (results left the window — do not re-run them just to re-confirm; re-run only after the workspace changed):\n`
+        + verified.map((c) => `- \`${c}\``).join('\n'),
+    );
   }
   let restoredPlan = false;
   if (config.todos) {

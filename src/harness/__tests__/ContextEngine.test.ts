@@ -614,6 +614,29 @@ describe('ContextEngine', () => {
     expect(block!.content).toContain('wire the parser');
   });
 
+  // 2026-12-07：压缩后不只知道「读过/改过哪些文件」，还要知道「跑过哪些命令」。
+  // 结果已被清掉、但「已经通过」这条事实还在——不然模型会把同一套验证再跑一遍。
+  it('restates already-run successful commands after an eviction, skipping failures', async () => {
+    const engine = new ContextEngine({ maxMessages: 3, rehydration: { readFile: async () => undefined } });
+    const cmd = (id: string, command: string, ok: boolean): Message[] => [
+      { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'execute_command', arguments: JSON.stringify({ command }) } }] },
+      { role: 'tool', content: ok ? 'ok' : 'Error: exit 1', toolCallId: id, toolName: 'execute_command' },
+    ];
+    const msgs: Message[] = [
+      ...cmd('c1', 'bun test', true),
+      ...cmd('c2', 'bun run lint', false),
+      ...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4'),
+    ];
+
+    const result = await engine.compact(msgs);
+    const block = result.messages.find(m => m.content.startsWith('State restored after context compaction'));
+    expect(block).toBeDefined();
+    expect(block!.content).toContain('Already-run commands this session');
+    expect(block!.content).toContain('`bun test`');
+    // 失败的命令是合法重跑，不进「跑过」清单。
+    expect(block!.content).not.toContain('`bun run lint`');
+  });
+
   it('replaces a stale rehydration block instead of stacking a new one', async () => {
     const engine = new ContextEngine({
       maxMessages: 3,

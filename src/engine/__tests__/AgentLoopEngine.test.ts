@@ -2603,6 +2603,71 @@ describe('AgentLoopEngine', () => {
     expect(adapter.executions).toHaveLength(2);
   });
 
+  // ═══ 同回合重复读短路（2026-12-07） ═══
+  // 同一路径本回合读过、中间只隔了别的读/查（不是紧邻），之后再读同一路径不
+  // 重跑 I/O：拿上次的结果并带上 [repeat-read] 说明。写入后作废——改完重读是
+  // 合法验证。
+
+  const readCtx = (adapter: ToolAdapter, rounds: Array<Array<{ toolName: string; toolArgs: string }>>) =>
+    baseCtx({
+      llm: parallelRoundsLLM(rounds, 'done'),
+      tools: adapter,
+      toolsDefs: [READ_FILE_TOOL, WRITE_FILE_TOOL],
+    });
+
+  it('reuses a non-adjacent repeat read within the turn and marks it with [repeat-read]', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    const events = await collect(engine.run(
+      { sessionId: 's-read-dup', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      readCtx(adapter, [
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/b.ts"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+      ]),
+    ));
+
+    // a.ts 只真读一次，b.ts 一次；第三次读 a.ts 命中本回合表。
+    expect(adapter.executions).toHaveLength(2);
+    const results = events.filter(e => e.type === 'ToolResult');
+    expect(results).toHaveLength(3);
+    expect(String(results[2]!.payload.result.result)).toContain('[repeat-read]');
+    expect(String(results[1]!.payload.result.result)).not.toContain('[repeat-read]');
+  });
+
+  it('re-reads for real after a successful write (the write invalidates the read cache)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    const events = await collect(engine.run(
+      { sessionId: 's-read-dup-write', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      readCtx(adapter, [
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+        [{ toolName: 'write_file', toolArgs: '{"path":"src/a.ts","content":"x"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+      ]),
+    ));
+
+    expect(adapter.executions).toHaveLength(3);
+    const last = events.filter(e => e.type === 'ToolResult').at(-1)!;
+    expect(String(last.payload.result.result)).not.toContain('[repeat-read]');
+  });
+
+  it('does not cache a failed read (retrying a failure is legitimate)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL], true);
+    await collect(engine.run(
+      { sessionId: 's-read-dup-fail', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      readCtx(adapter, [
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/b.ts"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+      ]),
+    ));
+
+    // 第一次读失败 → 不入表，第三次真读。
+    expect(adapter.executions).toHaveLength(3);
+  });
+
   it('emits each parallel read result as it settles — the fast one is not held hostage by the slow one', async () => {
     // Batch [slow, fast]: fast must reach the consumer BEFORE the slow tool
     // resolves (GUI: the finished subagent's card settles while its sibling
