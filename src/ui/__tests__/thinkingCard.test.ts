@@ -5,7 +5,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { collapseRepeatedReasoning, createThinkingCard, startThinkingTimer, stopThinkingTimer, finalizeThinkingCard, reopenThinkingCard, dismissThinkingHint, setThinkingLabel, setThinkingNetDiagnosis, setThinkingPendingIntent, resetThinkingLabelForOutput } from '../thinkingCard';
+import { collapseRepeatedReasoning, createThinkingCard, startThinkingTimer, stopThinkingTimer, finalizeThinkingCard, reopenThinkingCard, dismissThinkingHint, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput } from '../thinkingCard';
 
 beforeAll(() => {
   if (typeof document === 'undefined') GlobalRegistrator.register();
@@ -209,6 +209,24 @@ describe('live thinking card timer (long-silence feedback)', () => {
     const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
     expect(hint).toContain('上一阶段未成功');
     expect(hint).not.toContain('已经等了');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
+  it('a recovered link never claims "上一阶段未成功" even though its label still says 重试', async () => {
+    const handle = attachedCard();
+    setThinkingLabel(handle, '链路抖了一下，重试后已连上，等它开口…');
+    setThinkingLinkRecovered(handle, true);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 140 });
+    await sleep(300);
+    const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
+    expect(hint).toContain('链路已恢复');
+    expect(hint).not.toContain('上一阶段未成功');
+    expect(hint).not.toContain('已经等了');
+    // 下一次失败通知把状态翻回去，等待提示回到失败态。
+    setThinkingLabel(handle, '模型请求未成功，正在重试（连续第 1 次）…');
+    setThinkingLinkRecovered(handle, false);
+    expect(handle.card.querySelector('.thinking-hint')?.textContent).toContain('上一阶段未成功');
     stopThinkingTimer(handle);
     handle.el.remove();
   });

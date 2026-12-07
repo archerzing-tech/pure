@@ -77,6 +77,28 @@ export function setThinkingLabel(handle: ThinkingCardHandle, text: string): void
 
 const THINKING_TIMER_DEFAULTS = { intervalMs: 1000, hintAfterMs: 15000 };
 
+// ── Link-recovered state (2026-12-07) ──
+// Rust emits `TransportStatus connected` only after a retry/failover. The
+// host keeps the retry context in the label ("重试后已连上"), but a keyword
+// check cannot tell that from an actual failure. The explicit flag here is
+// the single source of truth for "the link came back"; chat.ts sets it on
+// connected and clears it on the next failure decision.
+const recoveredLinks = new WeakMap<ThinkingCardHandle, boolean>();
+
+export function setThinkingLinkRecovered(handle: ThinkingCardHandle, recovered: boolean): void {
+  if (recovered) recoveredLinks.set(handle, true);
+  else recoveredLinks.delete(handle);
+  // 诊断/重试通知晚到时同款原地改写：只在空卡等待期生效。
+  const hint = handle.card.querySelector<HTMLElement>('.thinking-hint');
+  if (hint && hint.dataset.dismissing !== '1' && !handle.textEl.textContent) {
+    hint.textContent = defaultHintFor(handle);
+  }
+}
+
+function linkRecoveredFor(handle: ThinkingCardHandle): boolean {
+  return recoveredLinks.get(handle) === true;
+}
+
 // The slow-response hint must distinguish a recovery from an ordinary
 // first-token wait without guessing that the user's network is broken. A
 // retry can come from an empty response, provider-side rejection, rate limit,
@@ -86,13 +108,17 @@ function defaultHintFor(handle: ThinkingCardHandle): string {
   // 探测结论优先：具体真相 > cause-neutral 安抚。诊断只在探测失败时存在。
   const diagnosis = netDiagnosisFor(handle);
   if (diagnosis) return diagnosis;
-  const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
-  if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) {
-    return '上一阶段未成功，正在自动调整处理方式；这不表示你的网络已断开。若持续失败，请查看具体错误信息或停止本轮。';
-  }
   const intent = pendingIntentFor(handle);
   if (intent) {
     return `还在等模型这轮返回——它刚说的「${intent}」要等这轮开口才真正动手。暂未发现请求失败，可随时停止本轮。`;
+  }
+  // 链路已恢复：标签里仍带「重试」二字（「链路抖了一下，重试后已连上…」），
+  // 关键字判据会把它读成失败态，弹出「上一阶段未成功」——同张卡上两句互相
+  // 打脸。宿主在 TransportStatus connected 时显式置位，直到下次失败通知。
+  if (linkRecoveredFor(handle)) return '链路已恢复，正在等模型这轮开口——暂未发现连接问题；可随时停止。';
+  const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
+  if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) {
+    return '上一阶段未成功，正在自动调整处理方式；这不表示你的网络已断开。若持续失败，请查看具体错误信息或停止本轮。';
   }
   // 呈现纪律(2026-10-30):用户点名删除「正在等待模型返回首个内容」这类
   // 传输过程话术——等待是常态而非故障,一句轻话术说清状态与停止权即可。
@@ -113,6 +139,7 @@ function escalateHintFor(handle: ThinkingCardHandle, elapsedSec: number): string
   // 在网络故障面前是误导，保持诊断文案直到轮次结束。
   const diagnosis = netDiagnosisFor(handle);
   if (diagnosis) return diagnosis;
+  if (linkRecoveredFor(handle)) return null;
   const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
   if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) return null;
   // 否定性弱断言（与两条旧 hint 同纪律）：UI 验证不了「请求仍然活跃」，

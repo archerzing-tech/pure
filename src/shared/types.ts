@@ -288,10 +288,12 @@ export interface BudgetConfig {
    * reasoning delta / tool-call delta counts). A connection that accepts but
    * never streams is a queued or dead provider, not slow generation —
    * reasoning models emit reasoning_content deltas as they think, so real
-   * work flips this clock within seconds. Default 5 min (parent conversations
-   * tolerate long queues); subagent budgets tighten it (deriveSubagentBudget)
-   * so a stalled fan-out sibling fails fast into the retry policy instead of
-   * holding the whole batch as silent gray cards.
+   * work flips this clock within seconds. Default 90s — a long-idle follow-up
+   * on a big project can sit silently for minutes while the provider re-prefills
+   * a cold context, with nothing honest for the UI to show except "still
+   * waiting"; a bounded ceiling feeds that case into the engine's
+   * compact-and-retry rescue. Subagent budgets use the same 90s so a stalled
+   * fan-out sibling fails fast instead of holding the batch as gray cards.
    */
   firstTokenTimeoutMs?: number;
 }

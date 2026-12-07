@@ -141,7 +141,7 @@ import { isWindowResizing, onWindowResizeSettledOnce } from './windowResizeGate'
 import { createToolRow, updateToolRowArgs, finalizeToolRow, markToolRowStopped, appendToolStreamLine, truncateResultLines, failureResultPreview, formatSubagentTraceLine, isWebSearchLike, toolGridClass, toolDisplayName, extractPartialToolArgs, MAX_LIVE_STREAM_LINES, type ToolRowHandle, type ToolCardKind } from './toolRow';
 import { isToolEnabled } from './toolInventory';
 import type { AppSkillEntry } from '../shared/skillFiles';
-import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
+import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
 import { deliveryVerificationSummary, discoverWorkspace, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, isBareWorkspace, buildTaskContract, isVerificationCommand, parseDeliveryMarkers, planVerificationResume, resolveGateSpecs, runDeliveryVerification, workspaceProfileSummary, type DeliveryStepResult, type DeliveryVerificationResult, type TaskContract, type WorkspaceProfile } from '../shared/delivery';
 import { parseResearchResult } from '../shared/research';
 import { copyTextToClipboard } from '../shared/clipboard';
@@ -7961,6 +7961,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 thinkingCard.card.classList.add('waiting');
                 this.scrollUi(chatEl);
               }
+              // 新一轮失败：撤掉上一次「链路已恢复」，等待提示回到失败态。
+              if (thinkingCard) setThinkingLinkRecovered(thinkingCard, false);
               const failureType = event.payload.failure.type;
               const failureLabel = failureType === 'llm_error'
                 ? '模型请求未成功'
@@ -7971,7 +7973,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               setThinkingLabel(thinkingCard, `${failureLabel}，${actionLabel}（连续第 ${llmRetryNotices} 次）…`);
             } else if (kind === 'degrade') {
               llmRetryNotices++;
-              if (thinkingCard) setThinkingLabel(thinkingCard, `连续失败，已降级处理（第 ${llmRetryNotices} 次）…`);
+              if (thinkingCard) {
+                setThinkingLinkRecovered(thinkingCard, false);
+                setThinkingLabel(thinkingCard, `连续失败，已降级处理（第 ${llmRetryNotices} 次）…`);
+              }
             }
             // kind === 'stop' surfaces via the Interrupted event path below.
             break;
@@ -8009,6 +8014,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 发射（Rust 仅 attempts>1 时发），「已连上」不带语境会被读作
               // 每轮无来由的等待——自救过程一句说完：链路抖动重试 vs 换路。
               // 消化语境保活（2026-10-20）照旧拼接，两件事一次说全。
+              // 显式置恢复态：标签里虽然带「重试」，等待提示不能再讲
+              // 「上一阶段未成功」——同卡两句互相矛盾（2026-12-07 判例）。
+              setThinkingLinkRecovered(thinkingCard, true);
               const retryPrefix = event.payload.afterFailover
                 ? '首选链路不通，已换备用路连上，'
                 : '链路抖了一下，重试后已连上，';

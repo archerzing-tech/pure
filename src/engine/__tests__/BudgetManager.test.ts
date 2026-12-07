@@ -20,12 +20,16 @@ describe('BudgetManager', () => {
     expect(bm.check()).toBe('ok');
   });
 
-  it('defaults the first-token ceiling to 5 min and honors an override', () => {
-    // Parent conversations keep the historical tolerance; subagent budgets
-    // (deriveSubagentBudget) override it to 90s so a stalled provider fails
-    // fast instead of holding a fan-out batch as silent cards.
-    expect(new BudgetManager(BASE).streamFirstTokenMs()).toBe(300_000);
+  it('defaults the first-token ceiling to 90s, honors an override, and relaxes retries only without a compact', () => {
+    // 空闲后的大上下文首字可能冷到分钟级：默认档与子代理同为 90s，超时走
+    // 引擎的压缩重发救援，不再让用户对着空卡等满 5 分钟。
+    expect(new BudgetManager(BASE).streamFirstTokenMs()).toBe(90_000);
     expect(new BudgetManager({ ...BASE, firstTokenTimeoutMs: 90_000 }).streamFirstTokenMs()).toBe(90_000);
+    // 原样重发仍放宽一倍（大输入预填充是确定性成本）。
+    expect(new BudgetManager(BASE).streamFirstTokenMs(1)).toBe(180_000);
+    // 已经压小过 payload：再放宽只是替服务端排队买单。
+    expect(new BudgetManager(BASE).streamFirstTokenMs(1, true)).toBe(90_000);
+    expect(new BudgetManager({ ...BASE, firstTokenTimeoutMs: 2_000 }).streamFirstTokenMs(1, true)).toBe(2_000);
   });
 
   it('returns warning at threshold', () => {

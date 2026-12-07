@@ -1,6 +1,7 @@
 import type { LLMAdapter, LLMChunk, Message, ToolDefinition } from '../shared/types';
+import { DEFAULT_FIRST_TOKEN_TIMEOUT_MS } from './BudgetManager';
 
-const FIRST_TOKEN_TIMEOUT_MS = 300_000;
+const FIRST_TOKEN_TIMEOUT_MS = DEFAULT_FIRST_TOKEN_TIMEOUT_MS;
 // done 之后块间的空闲上限（2026-11-16 bug4）：中转对大块 JSON 参数的缓冲
 // 攒批、思考型端点的静默间隙，都能超过 2m 而流还活着——被引擎记成
 // 「输出中途停住」。重试时由调用方放宽（引擎侧 ×2）。

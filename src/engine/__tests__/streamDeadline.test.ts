@@ -1,8 +1,8 @@
 // streamWithDeadline first-token deadline — the "两个子 agent 无法执行" fix.
 // A connection that accepts but never streams used to be held for the shared
-// 5-minute FIRST_TOKEN_TIMEOUT_MS; subagent budgets now pass a tighter ceiling
-// (deriveSubagentBudget → 90s) so a stalled fan-out sibling fails fast into
-// the retry policy instead of holding the whole tool batch as silent cards.
+// 5-minute FIRST_TOKEN_TIMEOUT_MS. The default is now 90s (same as subagent
+// budgets) so a stalled provider fails fast into the retry policy instead of
+// holding a long-idle follow-up as a silent card.
 
 import { describe, expect, it } from 'bun:test';
 import type { LLMAdapter, LLMChunk, Message, ToolDefinition } from '../../shared/types';

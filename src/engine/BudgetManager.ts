@@ -7,6 +7,12 @@ import { estimateTextTokens } from '../shared/tokenEstimate';
 
 export type BudgetStatus = 'ok' | 'warning' | 'exceeded';
 
+/** 主线程首块等待默认档（与子代理 deriveSubagentBudget 的 90s 同档）。
+ *  原 300s 让大上下文冷缓存的首发回合静默等满 5 分钟，UI 只能显示
+ *  「还在等模型开口」；缩短后走引擎的压缩重发救援，把不可控长静默换成
+ *  有界的短往返。 */
+export const DEFAULT_FIRST_TOKEN_TIMEOUT_MS = 90_000;
+
 export class BudgetManager {
   private config: BudgetConfig;
   private tokensUsed = 0;
@@ -114,9 +120,14 @@ export class BudgetManager {
    * First-chunk ceiling for one stream round (see BudgetConfig). A stalled
    * connection is a provider problem, not slow generation — reasoning models
    * emit reasoning deltas while they think, so genuine work never trips this.
+   *
+   * `retries` 沿用重试放宽一倍的历史口径；`compacted` 表示这一轮已经把
+   * payload 压小过——放宽的是链路抖动纾解，不是预填充成本，反而拖慢。
    */
-  streamFirstTokenMs(): number {
-    return this.config.firstTokenTimeoutMs ?? 300_000;
+  streamFirstTokenMs(retries = 0, compacted = false): number {
+    const base = this.config.firstTokenTimeoutMs ?? DEFAULT_FIRST_TOKEN_TIMEOUT_MS;
+    if (compacted) return base;
+    return retries > 0 ? base * 2 : base;
   }
 
   snapshot(): BudgetSnapshot {

@@ -910,11 +910,14 @@ export class AgentLoopEngine {
               signal: ctx.signal,
               timeoutMs: streamTimeoutMs,
               // 首块等待随重试放宽一倍（2026-11-05）：大输入场景预填充时间是
-              // 确定性的——同样的请求原样重发还撞同一条 300s 线，两次全烧满
-              // 上限后中断（三个大文档做 PPT 真机判例）。第一次保持 300s 快速
-              // 反馈；重试已证明不是端点死（死链 120s 块间线会先咬住），放宽
-              // 让慢预填充渡过，是物理参数校准不是替模型决策。
-              firstTokenTimeoutMs: budget.streamFirstTokenMs() * (streamTimeoutRepeats > 0 ? 2 : 1),
+              // 确定性的——同样的请求原样重发还撞同一条线，两次全烧满上限后
+              // 中断（三个大文档做 PPT 真机判例）。第一次保持基础档快速反馈；
+              // 重试已证明不是端点死（死链 120s 块间线会先咬住），放宽让慢
+              // 预填充渡过，是物理参数校准不是替模型决策。
+              // 例外：超时救援已经把 payload 压小过（timeoutCompactionRetried），
+              // 再放宽等于替服务端排队买单——小载荷本该秒级回首块，继续等只会
+              // 把「一次长静默」变成「两次长静默」（2026-12-07 空闲后续建判例）。
+              firstTokenTimeoutMs: budget.streamFirstTokenMs(streamTimeoutRepeats, timeoutCompactionRetried),
               // 块间空闲上限随重试放宽一倍（2026-11-16 bug4，与上方首块放宽
               // 同一物理校准）：第一次 2m 没渡过的中转静默/大参数攒批，第二次
               // 仍卡 2m 必然重蹈（真机判例「中途停了 2m，连续 2 次，每次都是
@@ -1288,7 +1291,7 @@ export class AgentLoopEngine {
             const waitedMatch = /timed out after (\d+(?:\.\d+)?)(m|s)/.exec(err?.message ?? '');
             const waitedHuman = waitedMatch ? `${waitedMatch[1]}${waitedMatch[2]}` : '超时上限';
             const stopReason = waitedForFirstToken
-              ? `模型在 ${waitedHuman} 内没有输出第一个内容块（连续 ${streamTimeoutRepeats} 次，每次都是新建连接重发${timeoutCompactionRetried ? '；其中一次已先压缩上下文再重试' : ''}）——大请求（长文档、大上下文）在服务端预处理慢，或端点当时卡住；不是你的网络问题。已停止；可直接重发（重试时首块等待上限已放宽一倍${timeoutCompactionRetried ? '、上下文已压缩' : ''}），或开新会话先摘要/压缩大材料再继续。`
+              ? `模型在 ${waitedHuman} 内没有输出第一个内容块（连续 ${streamTimeoutRepeats} 次，每次都是新建连接重发${timeoutCompactionRetried ? '；其中一次已先压缩上下文再重试' : ''}）——大请求（长文档、大上下文）在服务端预处理慢，或端点当时卡住；不是你的网络问题。已停止；可直接重发（${timeoutCompactionRetried ? '上下文已压缩，首块等待上限不再放宽' : '重试时首块等待上限已放宽一倍'}），或开新会话先摘要/压缩大材料再继续。`
               : `模型的输出中途停了 ${waitedHuman} 没有后续（连续 ${streamTimeoutRepeats} 次，每次都是新建连接）——服务端或中转链路在流中卡住了，不是你的网络问题。已停止；可直接重新发送，或稍后再试。`;
             yield { type: 'FailurePolicyDecision', payload: { action: { kind: 'stop', reason: stopReason }, failure: { type: 'llm_error', message: err?.message ?? String(err), turnNumber: turnCount }, turnNumber: turnCount }, timestamp: Date.now() };
             // UI 已见到的部分正文先进 transcript（2026-11-16 bug4）：此前这条
