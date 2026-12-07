@@ -187,6 +187,9 @@ export interface CliArgs {
    * reviewed the prompt and is responsible for what happens. Pass
    * `--prompt-on-tool` to opt back into the interactive y/n/a flow
    * (useful when debugging or working in a supervised shell).
+   * 默认值现在由活跃性格内核给出（见 defaultCliAutoApprove）：确认倾向的内核
+   * 在台上时这里可能是 false，此时 `--auto-approve`（别名 `--yes`）显式压过
+   * 内核默认——脚本化多回合没有人在键盘前，一问就卡死。danger 档仍不自动放行。
    */
   autoApprove: boolean;
 }

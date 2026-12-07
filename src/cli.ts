@@ -142,7 +142,16 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
   // a one-way opt-out (`--prompt-on-tool`) so users who want the original
   // interactive confirmation flow can still get it. No positive opt-in
   // flag is needed because the default already matches the common case.
-  const autoApprove = resolveCliAutoApprove(flags['prompt-on-tool'] !== undefined, defaultCliAutoApprove());
+  //
+  // 例外（2026-12-07）：默认立场现在来自活跃性格内核（defaultCliAutoApprove），
+  // 把「工匠慢线」一类确认倾向的内核放在台上时终端默认逐步问——脚本化多回合
+  // 灰度（pty 驱动 REPL、CI 探针）没有人在键盘前，一问就卡死整轮。`--auto-approve`
+  // （别名 `--yes`）显式压过内核默认；danger 档仍走交互门，与 --prompt-on-tool
+  // 的护栏口径一致：开关只改「普通调用要不要问」，不改「破坏性操作用不用问」。
+  const forceAutoApprove = flags['auto-approve'] !== undefined || flags.yes !== undefined;
+  const autoApprove = forceAutoApprove
+    ? true
+    : resolveCliAutoApprove(flags['prompt-on-tool'] !== undefined, defaultCliAutoApprove());
 
   // MCP servers: GUI-written ~/.pure/config.json entries first, then any
   // repeatable --mcp-server flags (a flag with the same name replaces the

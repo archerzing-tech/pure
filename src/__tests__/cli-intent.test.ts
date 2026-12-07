@@ -82,6 +82,14 @@ describe('CLI proactive intent assessment', () => {
     expect(resolveCharacterProfileId(undefined, undefined)).toBeUndefined();
   });
 
+  it('--auto-approve / --yes 压过内核默认（脚本化多回合不再被 y/n/a 拦住）', () => {
+    // 真机判例（2026-12-07）：pty 驱动 REPL 跑灰度时，确认倾向的内核让每一条
+    // 命令都弹 y/n/a，脚本输入与提示文字撞在一起，回合直接跑不完。
+    const entry = readFileSync(new URL('../cli.ts', import.meta.url), 'utf8');
+    expect(entry).toContain("flags['auto-approve'] !== undefined || flags.yes !== undefined");
+    expect(entry).toContain('const autoApprove = forceAutoApprove');
+  });
+
   it('keeps both CLI execution paths applying the permission stance', () => {
     // Both run loops live in cliRepl.ts since the cli.ts split (audit ①).
     const source = readFileSync(new URL('../cliRepl.ts', import.meta.url), 'utf8');
