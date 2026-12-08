@@ -9155,11 +9155,24 @@ select:focus-visible,
   font: 9px var(--font-mono);
 }
 
-/* 账本复用命中：与命令条数同屏对照才有意义（条数只算真执行）。 */
+/* 账本复用命中：与命令条数同屏对照才有意义（条数只算真执行）。
+   命中说的是「列表里这些命令没真跑」，比任何一行命令都更该先被看见；
+   原来是一条 9px 三级灰，混在同级标签里读不出来，改成 accent 小标牌。 */
 .stats-reuse-note {
-  margin: 2px 0 4px;
-  color: var(--text-tertiary);
-  font: 9px var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  margin: 8px 0 2px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+/* 自带 display:inline-flex 会盖掉 UA 的 [hidden]{display:none}，必须显式写。 */
+.stats-reuse-note[hidden] {
+  display: none;
 }
 
 .stats-cache-sub b {
