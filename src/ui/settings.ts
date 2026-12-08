@@ -55,9 +55,11 @@ import {
   renderSubagentAdvice,
   renderTeamCostSection,
   renderTeamRosterSection,
+  renderNarrative,
   renderTotals,
   renderTrendCards,
 } from './evolutionDashboard';
+import { buildEvolutionNarrative, type EvolutionExperienceSummary } from '../shared/evolutionNarrative';
 import { collectAppliedAdvice } from '../shared/adviceApplication';
 import { buildTrialBadges, deleteGeneratedRole, findRoleDefinition, loadGeneratedRoles, loadDelegableRoleNames, promoteGeneratedRole, restoreGeneratedRole, startRoleTrial } from './delegableRoles';
 import { loadQuarantinedTools, reinstateTool } from './toolQuarantineHost';
@@ -3896,6 +3898,43 @@ export class SettingsPanel {
     // "应用后"由 postApplyStats 从其后的 agent_run 记录现算。
     const appliedEl = document.getElementById('evolution-applied');
     if (appliedEl) appliedEl.innerHTML = renderAppliedAdviceSection(applied, read.records, now);
+
+    // 顶部人话摘要：把同一份观测切前后两半，直接说出「这段窗口里变了什么」。
+    // 四个数据源（观测 / 经验库 / 应用账 / 角色试用账）各自可能失败：任一失败
+    // 只少一条要点，整卡仍在——摘要正是给「看不懂数字块」的人看的，不能因为
+    // 记忆库读失败就整段消失。
+    const narrativeEl = document.getElementById('evolution-narrative');
+    if (narrativeEl) {
+      const windowStart = dashboard.windowStart;
+      let experience: EvolutionExperienceSummary = { count: 0, latest: null };
+      try {
+        const items = buildExperienceItems(memoryStore.list(), now, loadConfig()?.evolution, 500)
+          .filter((item) => item.entry.timestamp >= windowStart);
+        experience = { count: items.length, latest: items[0]?.entry.content ?? null };
+      } catch (err) {
+        console.warn('[pure] evolution narrative: memory list failed:', err);
+      }
+      let promotedRoles: string[] = [];
+      let archivedRoles: string[] = [];
+      try {
+        const generated = await loadGeneratedRoles();
+        promotedRoles = generated
+          .filter((entry) => entry.trial.status === 'promoted' && (entry.trial.decidedAt ?? 0) >= windowStart)
+          .map((entry) => entry.def.name);
+        archivedRoles = generated
+          .filter((entry) => entry.trial.status === 'archived' && (entry.trial.archivedAt ?? entry.trial.decidedAt ?? 0) >= windowStart)
+          .map((entry) => entry.def.name);
+      } catch {
+        // 浏览器模式没有生成角色目录；摘要少这两条即可。
+      }
+      narrativeEl.innerHTML = renderNarrative(buildEvolutionNarrative({
+        dashboard,
+        experience,
+        appliedCount: applied.filter((item) => item.appliedAt >= windowStart).length,
+        promotedRoles,
+        archivedRoles,
+      }));
+    }
 
     // P0 棘轮 — 贡献漂移报警：同一观测切片上找"在场即翻车"的记忆/技能。
     // 只报警不删；进化总开关关闭时整段隐藏（该区块读的是进化自己的归因数据）。

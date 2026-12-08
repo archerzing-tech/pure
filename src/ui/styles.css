@@ -15563,6 +15563,87 @@ button svg,
   font-variant-numeric: tabular-nums;
 }
 
+/* 「变了什么」摘要卡：数字块之上，是本页唯一给出**结论**的一块，所以长得像设置页
+   的卡片（.settings-section 同一套 border / radius-lg / bg-card / shadow-sm），
+   而不是又一个数据格。结论用徽标而不是大号数字呈现：读者要的是“变好还是变差”，
+   一个跑分数字会造成可比较的假象（见 shared/evolutionNarrative 的三条克制）。 */
+.evo-narrative {
+  padding: 12px 14px 10px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-card) 88%, transparent);
+  box-shadow: var(--shadow-sm);
+}
+
+.evo-narrative-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.evo-narrative-headline {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 语气色沿用 rail 的状态色语汇：变好用 success、退步用 danger、好坏参半用 accent，
+   其余（持平/样本不足/无数据）保持中性——不给没结论的情况上色。 */
+.evo-narrative-verdict {
+  padding: 2px 9px;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.evo-narrative[data-tone="better"] .evo-narrative-verdict {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 38%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+
+.evo-narrative[data-tone="worse"] .evo-narrative-verdict {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  background: var(--danger-soft);
+}
+
+.evo-narrative[data-tone="mixed"] .evo-narrative-verdict {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: var(--accent-soft);
+}
+
+.evo-narrative[data-tone="flat"] .evo-narrative-verdict,
+.evo-narrative[data-tone="insufficient"] .evo-narrative-verdict,
+.evo-narrative[data-tone="empty"] .evo-narrative-verdict {
+  color: var(--text-tertiary);
+}
+
+.evo-narrative-list {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.evo-narrative-list li {
+  margin: 3px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+.evo-narrative-list li::marker {
+  color: var(--text-tertiary);
+}
+
 .evo-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));

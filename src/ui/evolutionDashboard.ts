@@ -18,6 +18,7 @@ import { SKILL_CONTRIBUTION_PREFIX } from '../shared/contributionStats';
 import { isDraftEntry } from '../adapter/memory/correctionDrafts';
 import type { MemoryEntry } from '../adapter/memory/IMemoryStore';
 import type { DashboardTotals, ErrorCluster, EvolutionDashboard, TrendBucket } from '../shared/evolutionDashboard';
+import type { EvolutionNarrative } from '../shared/evolutionNarrative';
 import { SUBAGENT_ADVICE_WINDOW_DAYS, type SubagentAdvice } from '../shared/subagentAdvisory';
 import { postApplyStats } from '../shared/adviceApplication';
 import type { AdviceAppliedObservation, PromptObservation } from '../shared/promptObservability';
@@ -234,6 +235,26 @@ export function renderTotals(dashboard: EvolutionDashboard): string {
     TILE({ labelKey: 'evolution.tile.duration', labelDefault: '平均耗时', value: formatDuration(totals.avgDurationMs), hintKey: 'evolution.tile.duration.hint', hintDefault: '只统计记了时长的 run' }),
     TILE({ labelKey: 'evolution.tile.cache', labelDefault: '缓存命中', value: formatPercent(totals.cacheHitRate), hintKey: 'evolution.tile.cache.hint', hintDefault: 'provider 上下文缓存命中率；没报的 provider 显示 —' }),
   ].join('');
+}
+
+// ── 人话摘要（顶部）──
+
+/**
+ * 仪表盘最上面那张「变了什么」卡。放在数字块**之前**且不折叠：用户反馈的正是
+ * 「一堆数值、人类看不懂」，把结论收进折叠区等于没做。句子由
+ * shared/evolutionNarrative 生成（纯函数，可断言），这里只负责套壳与转义。
+ */
+export function renderNarrative(narrative: EvolutionNarrative): string {
+  const bullets = narrative.bullets.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
+  // data-tone 只决定徽标颜色（好/坏/持平/样本不足）；判断在 shared 层已经定死，
+  // 这里不重新解释数字。
+  return `<section class="evo-narrative" data-tone="${narrative.tone}">
+    <div class="evo-narrative-head">
+      <span class="evo-narrative-headline">${escapeHtml(narrative.headline)}</span>
+      <span class="evo-narrative-verdict">${escapeHtml(narrative.verdict)}</span>
+    </div>
+    <ul class="evo-narrative-list">${bullets}</ul>
+  </section>`;
 }
 
 // ── 错误簇 ──
