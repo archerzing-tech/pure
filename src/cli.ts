@@ -93,7 +93,9 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
     promptParts = raw.slice(raw.indexOf(positional[0]) + 1);
   } else if (positional[0] === 'salvage') {
     command = 'salvage';
-    promptParts = positional.slice(1);
+    // 与 errors 同一判例：`--out <file>` / `--keep-thinking` 是子命令自己的开关，
+    // 走位置参数会被全局 flag 解析吃掉，runSalvageCommand 只会拿到 sessionId。
+    promptParts = raw.slice(raw.indexOf(positional[0]) + 1);
   }
 
   const fileCfg = loadConfig();
