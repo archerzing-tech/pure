@@ -9175,6 +9175,83 @@ select:focus-visible,
   display: none;
 }
 
+/* 本会话小结：面板很窄（~220px），不复制仪表盘那张大卡——一行标题 + 一枚语气
+   徽标 + 短要点。底色与边框跟面板其他块一致，靠徽标色而不是字号抢注意力：
+   结论该比数字更醒目一档，但不该比数字更吵。 */
+.stats-story {
+  margin: 4px 0 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.stats-story-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.stats-story-headline {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-story-verdict {
+  padding: 1px 7px;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stats-story[data-tone="better"] .stats-story-verdict {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 38%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+
+.stats-story[data-tone="worse"] .stats-story-verdict {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  background: var(--danger-soft);
+}
+
+.stats-story[data-tone="mixed"] .stats-story-verdict {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: var(--accent-soft);
+}
+
+.stats-story[data-tone="flat"] .stats-story-verdict,
+.stats-story[data-tone="insufficient"] .stats-story-verdict,
+.stats-story[data-tone="empty"] .stats-story-verdict {
+  color: var(--text-tertiary);
+}
+
+.stats-story-list {
+  margin: 6px 0 0;
+  padding-left: 14px;
+  list-style: disc;
+}
+
+.stats-story-list li {
+  margin: 1px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.stats-story-list li::marker {
+  color: var(--text-tertiary);
+}
+
 .stats-cache-sub b {
   margin-right: 6px;
   color: var(--text-secondary);

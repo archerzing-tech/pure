@@ -82,6 +82,8 @@ import { loadDeferredStyles } from './deferredStyles';
 import { invoke } from '@tauri-apps/api/core';
 import { createErrorLedger, setGuiLedgerSink } from './errorLedger';
 import { startFrameWatchdog } from './frameWatchdog';
+import { renderSessionNarrative } from './statsNarrative';
+import { buildSessionNarrative } from '../shared/sessionNarrative';
 
 import { installWindowResizeGate, isWindowResizing } from './windowResizeGate';
 
@@ -2718,6 +2720,21 @@ function renderSessionStats() {
     const subHits = stats.subagentCommandReuseHits ?? 0;
     reuseNote.hidden = mainHits + subHits === 0;
     reuseNote.textContent = `⟳ ${t('stats.commandReuse', '复用命中')} ${t('stats.commandReuse.main', '主线')} ${mainHits} · ${t('stats.commandReuse.sub', '子 agent')} ${subHits}`;
+  }
+
+  // 本会话小结：把上面这些计数说成一句话。面板里全是数字与列表，读者要自己
+  // 判断「这次跑得顺不顺」——按时间对半切命令、比失败率即可，不需要新采集。
+  // 与进化仪表盘那段窗口摘要同一立场：不打分，样本不足就不下结论。
+  const narrativeEl = document.getElementById('stats-narrative');
+  if (narrativeEl) {
+    narrativeEl.innerHTML = renderSessionNarrative(buildSessionNarrative({
+      commands: stats.commands ?? [],
+      fileWrites: fileGroups.length,
+      fileReads: (stats.fileReads ?? []).length,
+      reuseHits: stats.commandReuseHits ?? 0,
+      subagentReuseHits: stats.subagentCommandReuseHits ?? 0,
+      compactions: stats.compactions ?? 0,
+    }));
   }
 
   // 分支账（第 2 期第四刀）：turnTimings 里逐轮记的分支事件铺平成一条时
