@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { createErrorLedger, recordGuiDiagnostic, setGuiDiagnosticSink } from '../errorLedger';
+import { createErrorLedger, recordGuiDiagnostic, recordGuiLedgerEntry, setGuiDiagnosticSink, setGuiLedgerSink } from '../errorLedger';
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -69,5 +69,20 @@ describe('gui error ledger', () => {
     // sink 未装配（web 模式 / 测试先行）时静默,绝不抛。
     setGuiDiagnosticSink(null);
     expect(() => recordGuiDiagnostic('no sink attached')).not.toThrow();
+  });
+
+  it('assembled sinks route full entries into the ledger', async () => {
+    // 窗口拖动这类装配点拿不到 ledger 实例，只走模块级入场通道；
+    // 记错 source 会毁掉四源台账（webview/rust/tool/cli）的分源检索。
+    const seen: string[][] = [];
+    const ledgerForSink = createErrorLedger({ sink: lines => void seen.push(lines) });
+    setGuiLedgerSink(entry => ledgerForSink.record(entry));
+    recordGuiLedgerEntry({ kind: 'error', message: '[window-chrome] move failed' });
+    await sleep(10);
+    setGuiLedgerSink(null);
+    const parsed = JSON.parse(seen[0][0]);
+    expect(parsed.source).toBe('webview');
+    expect(parsed.kind).toBe('error');
+    expect(parsed.message).toContain('[window-chrome]');
   });
 });

@@ -5972,6 +5972,36 @@ fn queue_move(window: &tauri::WebviewWindow, position: [f64; 2]) {
     let _ = app.run_on_main_thread(flush_pending_moves);
 }
 
+/// 非模态拖动失败台账的节流时间戳。拖动时 SetWindowPos 每帧一次,失败是
+/// 持续状态而不是每帧一个新事故——5s 内只留一条,否则台账会被刷没。
+#[cfg(windows)]
+static MOVE_LOG_LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 落一行 `kind:"window_drag"` 到四源错误台账(~/.pure/gui_errors.log)。
+/// 真机判例(2026-12-07):Windows 长时间使用后标题栏拖不动,而前端 invoke
+/// 一切正常——只有 Rust 侧看得到 SetWindowPos 到底成没成。永不 panic。
+#[cfg(windows)]
+fn record_move_log(message: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = MOVE_LOG_LAST_MS.load(Ordering::Acquire);
+    if now.saturating_sub(last) < 5_000 {
+        return;
+    }
+    MOVE_LOG_LAST_MS.store(now, Ordering::Release);
+    let line = serde_json::json!({
+        "ts": now,
+        "source": "rust",
+        "kind": "window_drag",
+        "message": message,
+    })
+    .to_string();
+    let path = format!("{}/.pure/gui_errors.log", pure_home_dir());
+    append_error_log_line(&line, &path);
+}
+
 /// 主线程侧:一轮把队列排空,每个窗口最多一次 SetWindowPos。
 #[cfg(windows)]
 fn flush_pending_moves() {
@@ -6007,11 +6037,14 @@ unsafe fn move_win(win: &tauri::WebviewWindow, x: f64, y: f64) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
-    let Ok(handle) = win.hwnd() else { return };
+    let Ok(handle) = win.hwnd() else {
+        record_move_log("non-modal move skipped: window handle unavailable");
+        return;
+    };
     let hwnd = handle.0;
     let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f64 / 96.0;
     let (px, py) = ((x * dpi).round() as i32, (y * dpi).round() as i32);
-    SetWindowPos(
+    let moved = SetWindowPos(
         hwnd,
         std::ptr::null_mut(),
         px,
@@ -6020,6 +6053,14 @@ unsafe fn move_win(win: &tauri::WebviewWindow, x: f64, y: f64) {
         0,
         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
+    if moved == 0 {
+        record_move_log(&format!(
+            "non-modal move failed: SetWindowPos({:.0},{:.0}) -> ({px},{py}) dpi={dpi:.2}: {}",
+            x,
+            y,
+            std::io::Error::last_os_error()
+        ));
+    }
 }
 
 /// 前端 pointerdown 的预先断粮信号:比第一帧几何 invoke 更早(几何要先过

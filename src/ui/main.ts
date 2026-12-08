@@ -80,7 +80,7 @@ import { formatSegmentSummary, groupConversationTurns, segmentConversationTurns 
 import { createHistoryGroup, type HistoryGroupHandle } from './transcriptHistory';
 import { loadDeferredStyles } from './deferredStyles';
 import { invoke } from '@tauri-apps/api/core';
-import { createErrorLedger } from './errorLedger';
+import { createErrorLedger, setGuiLedgerSink } from './errorLedger';
 import { startFrameWatchdog } from './frameWatchdog';
 
 import { installWindowResizeGate, isWindowResizing } from './windowResizeGate';
@@ -91,6 +91,8 @@ import { installWindowResizeGate, isWindowResizing } from './windowResizeGate';
 const guiErrorLedger = createErrorLedger({
   sink: lines => (isTauriRuntime() ? invoke('gui_error_log', { entries: lines }) : Promise.resolve()),
 });
+// 模块级故障通道（窗口拖动等拿不到 ledger 实例的装配点走这里）。
+setGuiLedgerSink(entry => guiErrorLedger.record(entry));
 // 缩放总闸必须在任何启动分支之前装好：dismissBootSplash 在无 splash 的
 // 恢复路径上会提前返回，挂在那里会让这套保护静默失效。
 installWindowResizeGate();

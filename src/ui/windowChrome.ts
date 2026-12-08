@@ -8,6 +8,7 @@
 import { isTauriRuntime } from '../shared/tauri';
 import { isWindowsPlatform } from '../shared/backgroundCommand';
 import { t } from '../shared/i18n';
+import { recordGuiLedgerEntry } from './errorLedger';
 
 /** 拖动窗口的几何:逻辑坐标起点 + 屏幕坐标累计位移。用 screen 坐标而不是
  *  client 坐标——窗口自己一动 client 坐标就跟着跳,反过来把位移抵消掉。 */
@@ -18,6 +19,14 @@ export interface MoveGeometry {
 
 export function computeMovePosition(start: MoveGeometry, dx: number, dy: number): MoveGeometry {
   return { x: start.x + dx, y: start.y + dy };
+}
+
+/** 松手后窗口是否真搬到了请求的位置。SetWindowPos 可能报成功却没搬窗口
+ *  （WM_NCLBUTTONDOWN 那个模态循环当年就是静默失效的），而 invoke 的 resolve
+ *  只说明消息递到了 Rust；真机「拖不动」必须留下这一条现场。 */
+export function moveMismatchNote(requested: MoveGeometry, actual: MoveGeometry, tolerance = 3): string | null {
+  if (Math.abs(actual.x - requested.x) <= tolerance && Math.abs(actual.y - requested.y) <= tolerance) return null;
+  return `non-modal move did not take effect: requested (${Math.round(requested.x)},${Math.round(requested.y)}) actual (${Math.round(actual.x)},${Math.round(actual.y)})`;
 }
 
 export function setupWindowChrome(): void {
@@ -97,7 +106,7 @@ export function setupWindowChrome(): void {
       // tauri 的 start_dragging 走 WM_NCLBUTTONDOWN(HTCAPTION) 的模态移动
       // 循环静默失效了(与 11-09/11-24 两起 resize 卡死同一条链路)。resize
       // 侧早已换成逐帧 SetWindowPos,这里把拖拽也接上同一条路。
-      if (isWindowsPlatform()) installNonModalDrag(bar, win.toggleMaximize.bind(win), safe);
+      if (isWindowsPlatform()) installNonModalDrag(bar, win, win.toggleMaximize.bind(win), safe);
     } catch {
       // 窗口 API 意外不可用（例如老版本 webview 注入缺失）：退回浏览器
       // 形态，别留三个点了没反应的按钮。
@@ -106,16 +115,26 @@ export function setupWindowChrome(): void {
   })();
 }
 
+/** installNonModalDrag 只用到窗口的几何读侧；单独列出便于单测替身。 */
+export interface MoveWindowSource {
+  outerPosition(): Promise<{ x: number; y: number }>;
+  scaleFactor(): Promise<number>;
+}
+
 /** 标题栏非模态拖动（Windows）。搯掉 data-tauri-drag-region 后自己按帧算位置：
  *  只剩一条会改窗口位置的路径，不会再出现「模态循环静默失效」那一类状况。
  *  失败（老壳没有 move_window_nonmodal）把原生拖拽区还回去，宁可退回旧路。 */
 function installNonModalDrag(
   bar: HTMLElement,
+  win: MoveWindowSource,
   toggleMaximize: () => Promise<void>,
   safe: (p: Promise<void>) => Promise<void>,
 ): void {
   if (bar.dataset.nonModalDrag === '1') return;
   bar.dataset.nonModalDrag = '1';
+  // 一行开机记录：真机回传时先确认「这台机器走的就是非模态路径」，否则
+  // 后面所有失败台账都无从判断属于哪条链路。
+  recordGuiLedgerEntry({ kind: 'info', message: '[window-chrome] windows non-modal drag installed' });
   // 原生拖拽区必须搯掉：留着就是两套同时在动手，模态入口仍会被触发。
   bar.removeAttribute('data-tauri-drag-region');
   bar.querySelectorAll('[data-tauri-drag-region]').forEach((el) => el.removeAttribute('data-tauri-drag-region'));
@@ -126,6 +145,9 @@ function installNonModalDrag(
   let inFlight = false;
   let pending: MoveGeometry | null = null;
   let disabled = false;
+  // 台账只记「第一次」：搬不动是持续故障，每拖一下就写一条只会淹没别的
+  // 事故，而第一条已经带了请求/实际坐标。
+  let failureLogged = false;
 
   // 单飞 + 最新帧胜利（与 resizeZones 同一口径）：主线程不排水时逐帧投递
   // 只会在它前面越积越深，恢复时要逐帧补做 SetWindowPos。
@@ -144,11 +166,42 @@ function installNonModalDrag(
       } catch (err) {
         disabled = true;
         console.warn('[window-chrome] non-modal move failed, falling back to native drag:', err);
+        // 退回原生拖拽后用户还能拖，但「走了旧路」本身就是被诊断对象：
+        // 没有这一条，真机上新旧两条路成功与失败长得一模一样。
+        recordGuiLedgerEntry({
+          kind: 'error',
+          message: `[window-chrome] non-modal move failed, falling back to native drag: ${err instanceof Error ? err.message : String(err)}`,
+          stack: err instanceof Error ? err.stack : undefined,
+        });
         bar.setAttribute('data-tauri-drag-region', '');
       } finally {
         inFlight = false;
       }
     })();
+  };
+
+  // 松手后等 Rust 主线程把队列排空（一帧 + 一帧），再对一次实际位置。
+  // 每笔手势只查一次：逐帧读 outerPosition 要付 IPC，且没必要。
+  const verifyLanding = (requested: MoveGeometry): void => {
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const [pos, factor] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+          const note = moveMismatchNote(requested, { x: pos.x / factor, y: pos.y / factor });
+          if (!note || failureLogged) return;
+          failureLogged = true;
+          recordGuiLedgerEntry({ kind: 'error', message: `[window-chrome] ${note}` });
+        } catch (err) {
+          if (failureLogged) return;
+          failureLogged = true;
+          recordGuiLedgerEntry({
+            kind: 'error',
+            message: `[window-chrome] non-modal drag landing check failed: ${err instanceof Error ? err.message : String(err)}`,
+            stack: err instanceof Error ? err.stack : undefined,
+          });
+        }
+      })();
+    }, 200);
   };
 
   bar.addEventListener('pointerdown', (down: PointerEvent) => {
@@ -157,6 +210,7 @@ function installNonModalDrag(
     const x0 = down.screenX;
     const y0 = down.screenY;
     let start: MoveGeometry | null = null;
+    let lastSent: MoveGeometry | null = null;
     let active = true;
 
     const finish = (): void => {
@@ -169,6 +223,9 @@ function installNonModalDrag(
       try {
         if (bar.hasPointerCapture?.(down.pointerId)) bar.releasePointerCapture(down.pointerId);
       } catch { /* 指针已失效：收尾不能因此抛错 */ }
+      // 已退回原生拖拽时不再查：用户拖动仍然有效，只是走了旧路，
+      // invoke 失败那条台账已经记过原因。
+      if (lastSent && !disabled) verifyLanding(lastSent);
     };
 
     const onMove = (mv: PointerEvent): void => {
@@ -178,7 +235,8 @@ function installNonModalDrag(
       if (!start) return;
       // 2px 阈值：纯点击/手抖不该把窗口抳走一点再弹回。
       if (Math.abs(mv.screenX - x0) <= 2 && Math.abs(mv.screenY - y0) <= 2) return;
-      send(computeMovePosition(start, mv.screenX - x0, mv.screenY - y0));
+      lastSent = computeMovePosition(start, mv.screenX - x0, mv.screenY - y0);
+      send(lastSent);
     };
 
     window.addEventListener('pointermove', onMove, true);
@@ -199,6 +257,14 @@ function installNonModalDrag(
         start = { x: pos.x / factor, y: pos.y / factor };
       } catch (err) {
         console.warn('[window-chrome] non-modal drag init failed:', err);
+        if (!failureLogged) {
+          failureLogged = true;
+          recordGuiLedgerEntry({
+            kind: 'error',
+            message: `[window-chrome] non-modal drag init failed: ${err instanceof Error ? err.message : String(err)}`,
+            stack: err instanceof Error ? err.stack : undefined,
+          });
+        }
         finish();
       }
     })();

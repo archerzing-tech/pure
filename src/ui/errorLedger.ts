@@ -61,6 +61,25 @@ export function recordGuiDiagnostic(message: string): void {
   }
 }
 
+// ── 台账入场通道 ──
+// 诊断通道只送字符串、且可能被挂到 perf 台账上；窗口拖动这类「真的坏了、
+// 但界面还活着」的失败必须按完整条目进 gui_errors.log，才和 panic/tool_error
+// 同处一处可检索。装配仍在 main.ts（windowChrome 拿不到 ledger 实例），未装配
+// 时静默——台账自身不得成为故障源。
+let ledgerSink: ((entry: GuiErrorInput) => void) | null = null;
+
+export function setGuiLedgerSink(sink: ((entry: GuiErrorInput) => void) | null): void {
+  ledgerSink = sink;
+}
+
+export function recordGuiLedgerEntry(entry: GuiErrorInput): void {
+  try {
+    ledgerSink?.(entry);
+  } catch {
+    /* 台账不可用不追击 */
+  }
+}
+
 export function createErrorLedger(deps: ErrorLedgerDeps): ErrorLedger {
   const now = deps.now ?? Date.now;
   let pending: string[] = [];
