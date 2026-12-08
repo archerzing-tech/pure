@@ -1,6 +1,6 @@
 # pure 文档索引
 
-> 对齐时点：2026-12-03（v4.11.8；本次复核 12 月压缩缓存与编排条目，其余条目保持上次对齐状态）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
+> 对齐时点：2026-12-03（v4.11.8；本次复核 12 月压缩缓存与编排条目，其余条目保持上次对齐状态；2026-12-08 补 Windows 拖动取证清单）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
 
 ## 活跃蓝图（按需读，开发前对口径）
 
@@ -55,6 +55,7 @@
 
 - [screenshots/](screenshots/) — README 用图（UI 截图、架构对比 SVG）。
 - [incident-2026-11-15-boot-splash.md](incident-2026-11-15-boot-splash.md) — 已结案复盘：Node 全局 `Buffer` 进 GUI bundle 导致主 chunk 求值期崩溃、应用卡在 boot splash；含兜底为何失效与取证缺口。
+- [windows-drag-forensics-2026-12.md](windows-drag-forensics-2026-12.md) — Windows 无边框标题栏拖动的**真机取证清单**（给用户照着走）：构建阀值、环境五行、启动自检行、八步动作矩阵、台账行判读与回传最小包；开发机无 Windows，未落项依赖真机回传。
 
 ## 仓库根目录
 
