@@ -75,6 +75,19 @@ function kb(n: number): string {
 }
 
 /**
+ * path 来自用户参数，可能带空格；而方言的值不许有空白，直接交给 modelNote
+ * 会抛错，把整个工具结果装配（乃至整回合）带崩。只把空白字符 percent 编码，
+ * 斜杠/扩展名保持原样，并用 path_encoding 显式声明，模型按 URL 解码即可还原
+ * 真实路径——不静默替换成别的字符串（shared/modelVoice 的约束）。
+ */
+function pathFields(path: string): Array<readonly [string, string]> {
+  const encoded = path.replace(/\s/g, (ch) => encodeURIComponent(ch));
+  const fields: Array<readonly [string, string]> = [['path', encoded]];
+  if (encoded !== path) fields.push(['path_encoding', 'ws-percent']);
+  return fields;
+}
+
+/**
  * 这次调用会写进多少字符（正文体量）。宿主可在执行前用它显示/记录成本；
  * 非写工具、append 分段、参数缺失都返回 0。
  */
@@ -136,7 +149,7 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
         announced.add(key);
         // 模型侧方言（见 shared/modelVoice）：体量、代价与下一个动作各一个字段。
         return modelNote('write', [
-          ['path', path],
+          ...pathFields(path),
           ['chars', String(content.length)],
           ['kb', kb(content.length)],
           ['kind', 'first'],
@@ -155,7 +168,7 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
         if (announced.has(key)) return '';
         announced.add(key);
         return modelNote('write', [
-          ['path', path],
+          ...pathFields(path),
           ['chars', String(content.length)],
           ['kb', kb(content.length)],
           ['kind', 'rewrite'],

@@ -285,6 +285,34 @@ describe('AgentLoopEngine', () => {
     expect(tokens.length).toBeGreaterThan(0);
   });
 
+  it('含空格路径的大写入仍能正常收尾：写入反馈方言不把工具结果装配带崩', async () => {
+    getWriteFeedbackWatch().reset();
+    try {
+      const args = JSON.stringify({ path: 'docs/My Design.md', content: 'x'.repeat(7_000) });
+      const llm = toolThenTextLLM('write_file', args, 'Done.');
+      const engine = new AgentLoopEngine();
+      const ctx = baseCtx({
+        llm,
+        toolsDefs: [WRITE_FILE_TOOL],
+        tools: echoToolAdapter([WRITE_FILE_TOOL]),
+      });
+      const events = await collect(engine.run(
+        { sessionId: 's1', systemPrompt: 'You are helpful.', userPrompt: 'Write it', budget: STD_BUDGET },
+        ctx,
+      ));
+      const completed = events.find((event) => event.type === 'Completed');
+      expect(completed).toBeDefined();
+      expect(completed!.payload.finalOutput).toBe('Done.');
+      const toolMessage = (completed!.payload.messages ?? []).find(
+        (message) => message.role === 'tool' && message.toolName === 'write_file',
+      );
+      expect(toolMessage?.content).toContain('path=docs/My%20Design.md');
+      expect(toolMessage?.content).toContain('path_encoding=ws-percent');
+    } finally {
+      getWriteFeedbackWatch().reset();
+    }
+  });
+
   // ═══ 跨回合结算通道（B-P2 第二步）═══
 
   it('跨回合的结算在回合起点就送达：第一次请求的转录里已经有它', async () => {

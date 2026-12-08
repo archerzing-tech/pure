@@ -118,6 +118,21 @@ describe('createWriteFeedbackWatch', () => {
     expect(watch.note({ toolName: 'write_file', success: true })).toBe('');
   });
 
+  it('含空白的路径不抛错：空白 percent 编码并显式声明，普通路径字节不变', () => {
+    const watch = createWriteFeedbackWatch();
+    const note = watch.note(write('docs/My Design.md', big(7_000)));
+    expect(note).toContain('path=docs/My%20Design.md');
+    expect(note).toContain('path_encoding=ws-percent');
+    expect(note).not.toContain('My Design'); // 方言值里不留原始空白，一行形状不被用户路径打破
+    const rewrite = watch.note(write('docs/My Design.md', big(3_000)));
+    expect(rewrite).toContain('path=docs/My%20Design.md');
+    expect(rewrite).toContain('path_encoding=ws-percent');
+    expect(rewrite).not.toContain('My Design');
+    const plain = createWriteFeedbackWatch().note(write('docs/design.md', big(7_000)));
+    expect(plain).toContain('path=docs/design.md');
+    expect(plain).not.toContain('path_encoding');
+  });
+
   it('MCP 前缀名按基础名识别（mcp__fs__write_file）', () => {
     const watch = createWriteFeedbackWatch();
     const note = watch.note({ toolName: 'mcp__fs__write_file', args: { path: 'a.txt', content: big(8_000) }, success: true });
