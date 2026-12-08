@@ -72,8 +72,10 @@ jobs:
       - name: GUI production build
         run: bun run vite build
 
+      # 并行跑 425 个文件时，Harness 类的重用例会被同机负载拖过 5s 默认
+      # 上限，单文件复跑全过——是假失败。10s 上限换掉这种随机红。
       - name: Run tests
-        run: bun test
+        run: bun test --timeout 10000
 
       # Eval fixture sanity: control must fail every fixture from its seed and
       # the golden solution must pass every one. No provider keys needed; a red
@@ -149,7 +151,7 @@ jobs:
         run: bun run typecheck
 
       - name: Run tests
-        run: bun test
+        run: bun test --timeout 10000
 
   # Rust gate. The Tauri crate (src-tauri) is ~18k lines with 47 test modules,
   # but until now it was only compiled at tag time — a Rust-side break surfaced

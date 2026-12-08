@@ -12,7 +12,7 @@
     "toolchain:check": "bash scripts/check-toolchain.sh",
     "toolchain:setup": "bash scripts/setup-mac-toolchain.sh",
     "symbols:gui": "bun run scripts/symbolize-gui-stacks.ts",
-    "test": "bun test",
+    "test": "bun test --timeout 10000",
     "verify:plan-restore": "bun run scripts/verify-plan-restore.ts --scenario=restore",
     "verify:plan-events": "bun run scripts/verify-plan-restore.ts --scenario=events",
     "verify:plan-session": "bun run scripts/verify-plan-restore.ts --scenario=session",
