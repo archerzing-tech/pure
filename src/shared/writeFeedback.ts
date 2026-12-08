@@ -15,6 +15,8 @@
 // 每条路径每个回合至多两条（首次 + 重写各一），避免长任务里逐次刷屏。
 // shared 层不碰存储、不读 i18n（parallelNudge / providerSelfHeal 同构）。
 
+import { modelNote } from './modelVoice';
+
 /** 单次 write_file 正文到这个体量才提醒（≈ 一篇长文档或一个中等模块）。 */
 export const LARGE_WRITE_CHARS = 6_000;
 
@@ -67,12 +69,9 @@ function asRecord(args: WriteCallFacts['args']): Record<string, unknown> | null 
   return args;
 }
 
-function grouped(n: number): string {
-  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
+// 数值带单位但不带空格：模型侧通知的值里不能有空白（见 shared/modelVoice）。
 function kb(n: number): string {
-  return `${Math.round(n / 100) / 10} KB`;
+  return `${Math.round(n / 100) / 10}KB`;
 }
 
 /**
@@ -135,10 +134,15 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
         const key = `first:${path}`;
         if (announced.has(key)) return '';
         announced.add(key);
-        return `[write feedback] This single write_file carried ${grouped(content.length)} characters (≈${kb(content.length)}) for ${path}. ` +
-          'The whole body now sits in the transcript and is re-sent on every later round. ' +
-          'For the rest of this build: independent files go out as one parallel batch, a single large file continues with append:true chunks, ' +
-          'and later changes to this file go through edit_file with only the changed lines.';
+        // 模型侧方言（见 shared/modelVoice）：体量、代价与下一个动作各一个字段。
+        return modelNote('write', [
+          ['path', path],
+          ['chars', String(content.length)],
+          ['kb', kb(content.length)],
+          ['kind', 'first'],
+          ['cost', 'body-stays-in-transcript-every-round'],
+          ['next', 'independent-files:parallel-batch,large-file:append-chunks,edits:edit_file'],
+        ]);
       }
 
       // 同路径再整写：判据只看「文件里是否已有内容」（REWRITE_MIN_CHARS），与本次
@@ -150,13 +154,15 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
         const key = `rewrite:${path}`;
         if (announced.has(key)) return '';
         announced.add(key);
-        const shrink = content.length < previousChars
-          ? ` This rewrite shrinks it from ${grouped(previousChars)} to ${grouped(content.length)} characters; deleting each section with edit_file keeps the untouched sections verbatim.`
-          : '';
-        return `[write feedback] You have written ${path} from scratch again — ${grouped(content.length)} characters re-generated this time ` +
-          `(previous write in this session: ${grouped(previousChars)} characters). The file on disk already contains that earlier body, ` +
-          'so re-emitting the unchanged parts buys nothing: send only the changed regions with edit_file (oldString → newString), ' +
-          `or continue with append:true when adding to the end.${shrink}`;
+        return modelNote('write', [
+          ['path', path],
+          ['chars', String(content.length)],
+          ['kb', kb(content.length)],
+          ['kind', 'rewrite'],
+          ['previous_chars', String(previousChars)],
+          ['shrink', content.length < previousChars ? 'true' : 'false'],
+          ['next', 'changed-regions:edit_file,end:append-chunks'],
+        ]);
       }
 
       return '';

@@ -2335,10 +2335,10 @@ describe('AgentLoopEngine', () => {
     expect(results[0]!.payload.toolCallId).toBe('call_1_0');
     expect(results[1]!.payload.toolCallId).toBe('call_1_1');
     expect(results[0]!.payload.result.success).toBe(true);
-    expect(String(results[0]!.payload.result.result)).not.toContain('[dedupe]');
+    expect(String(results[0]!.payload.result.result)).not.toContain('reason=identical-call');
     expect(results[1]!.payload.result.success).toBe(true);
     expect(String(results[1]!.payload.result.result)).toContain('executed read_file with {"path":"src/a.ts"}');
-    expect(String(results[1]!.payload.result.result)).toContain('[dedupe]');
+    expect(String(results[1]!.payload.result.result)).toContain('reason=identical-call');
   });
 
   it('re-executes a duplicate when the anchor execution failed', async () => {
@@ -2365,7 +2365,7 @@ describe('AgentLoopEngine', () => {
     expect(results).toHaveLength(2);
     expect(results[0]!.payload.result.success).toBe(false);
     expect(results[1]!.payload.result.success).toBe(true);
-    expect(String(results[1]!.payload.result.result)).not.toContain('[dedupe]');
+    expect(String(results[1]!.payload.result.result)).not.toContain('reason=identical-call');
   });
 
   it('never reuses a paused/stopped branch settlement — the identical re-delegation runs for real', async () => {
@@ -2410,7 +2410,7 @@ describe('AgentLoopEngine', () => {
     expect(results).toHaveLength(2);
     expect(results[0]!.payload.result.success).toBe(true);
     expect((results[0]!.payload.result.result as { outcome?: string }).outcome).toBe('paused');
-    expect(String(results[1]!.payload.result.result)).not.toContain('[dedupe]');
+    expect(String(results[1]!.payload.result.result)).not.toContain('reason=identical-call');
     expect((results[1]!.payload.result.result as { outcome?: string }).outcome).toBe('paused');
   });
 
@@ -2440,7 +2440,7 @@ describe('AgentLoopEngine', () => {
     expect(results).toHaveLength(3);
     for (const r of results) {
       expect(r.type === 'ToolResult' && r.payload.result.success).toBe(true);
-      expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('[dedupe]');
+      expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('reason=identical-call');
     }
   });
 
@@ -2472,7 +2472,7 @@ describe('AgentLoopEngine', () => {
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
     expect(String(results[2]!.payload.result.result)).toContain('executed execute_command');
-    expect(String(results[2]!.payload.result.result)).toContain('[repeat-command]');
+    expect(String(results[2]!.payload.result.result)).toContain('reason=ran-this-turn');
   });
 
   it('re-runs the same command after a successful write — a post-change rerun is verification, not repetition', async () => {
@@ -2499,7 +2499,7 @@ describe('AgentLoopEngine', () => {
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
     for (const r of results) {
-      expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('[repeat-command]');
+      expect(String(r.type === 'ToolResult' && r.payload.result.result)).not.toContain('reason=ran-this-turn');
     }
   });
 
@@ -2538,7 +2538,7 @@ describe('AgentLoopEngine', () => {
     expect(secondRes[0]!.payload.result.success).toBe(true);
     expect(secondRes[0]!.payload.result.reusedFrom).toBe('session');
     expect(String(secondRes[0]!.payload.result.result)).toContain('executed execute_command');
-    expect(String(secondRes[0]!.payload.result.result)).toContain('[repeat-command]');
+    expect(String(secondRes[0]!.payload.result.result)).toContain('reason=ran-earlier-turn');
   });
 
   it('re-runs a session-cached command after a successful write in between', async () => {
@@ -2670,8 +2670,8 @@ describe('AgentLoopEngine', () => {
     expect(adapter.executions).toHaveLength(2);
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
-    expect(String(results[2]!.payload.result.result)).toContain('[repeat-read]');
-    expect(String(results[1]!.payload.result.result)).not.toContain('[repeat-read]');
+    expect(String(results[2]!.payload.result.result)).toContain('reason=read-this-turn');
+    expect(String(results[1]!.payload.result.result)).not.toContain('reason=read-this-turn');
   });
 
   it('re-reads for real after a successful write (the write invalidates the read cache)', async () => {
@@ -2688,7 +2688,7 @@ describe('AgentLoopEngine', () => {
 
     expect(adapter.executions).toHaveLength(3);
     const last = events.filter(e => e.type === 'ToolResult').at(-1)!;
-    expect(String(last.payload.result.result)).not.toContain('[repeat-read]');
+    expect(String(last.payload.result.result)).not.toContain('reason=read-this-turn');
   });
 
   it('does not cache a failed read (retrying a failure is legitimate)', async () => {
@@ -3491,7 +3491,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
         getTools: () => [{ name: 'write_file', description: 'w', input_schema: {} }],
       },
       pullTurnParallelNudge: () => {
-        const text = pulls.length === 0 ? 'Main-thread write volume this turn: 1 whole-file write(s) — consider batched code_editor delegations.' : '';
+        const text = pulls.length === 0 ? '[parallel] main_writes=1' : '';
         pulls.push(text);
         return text;
       },
@@ -3503,16 +3503,16 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     const completed = events.find(e => e.type === 'Completed')!;
     // 第二轮（工具结果配平后）带着内部提醒，只注入一次。
     const secondRound = rounds[1]!;
-    const injected = secondRound.filter(m => m.role === 'user' && m.internal && m.content.includes('Main-thread write volume'));
+    const injected = secondRound.filter(m => m.role === 'user' && m.internal && m.content.includes('[parallel]'));
     expect(injected).toHaveLength(1);
     // Ordering: 提醒落在它所属的工具结果之后（conventions 注入同款契约）。
     const toolIdx = secondRound.findIndex(m => m.role === 'tool');
-    const nudgeIdx = secondRound.findIndex(m => m.role === 'user' && m.internal && m.content.includes('Main-thread write volume'));
+    const nudgeIdx = secondRound.findIndex(m => m.role === 'user' && m.internal && m.content.includes('[parallel]'));
     expect(nudgeIdx).toBeGreaterThan(toolIdx);
     // 拉取只发生在工具配平点：一轮工具调用 = 一次拉取；收尾轮（无工具
     // 结果）没有配平点，不拉——终态转录里恰好一条。
     expect(pulls).toHaveLength(1);
-    const finalInjected = completed.payload.messages!.filter(m => m.role === 'user' && m.internal && m.content.includes('Main-thread write volume'));
+    const finalInjected = completed.payload.messages!.filter(m => m.role === 'user' && m.internal && m.content.includes('[parallel]'));
     expect(finalInjected).toHaveLength(1);
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
   });
@@ -3599,12 +3599,12 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     const toolMsg = rounds[1]!.find((m) => m.role === 'tool')!;
     // 结果在前、成本事实在后：模型读到的还是同一条配对结果，不额外占一轮。
     expect(toolMsg.content.indexOf('Wrote 7000 bytes')).toBe(0);
-    expect(toolMsg.content).toContain('[write feedback]');
-    expect(toolMsg.content).toContain('7,000 characters');
-    expect(toolMsg.content).toContain('append:true');
+    expect(toolMsg.content).toContain('[write]');
+    expect(toolMsg.content).toContain('chars=7000');
+    expect(toolMsg.content).toContain('append-chunks');
     expect(toolMsg.content).toContain('edit_file');
     const completed = events.find(e => e.type === 'Completed')!;
-    expect(completed.payload.messages!.filter((m) => m.content.includes('[write feedback]'))).toHaveLength(1);
+    expect(completed.payload.messages!.filter((m) => m.content.includes('[write]'))).toHaveLength(1);
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
   });
 
@@ -3642,9 +3642,9 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       ctx,
     ));
     const lastToolMsg = rounds[2]!.filter((m) => m.role === 'tool').pop()!;
-    expect(lastToolMsg.content).toContain('[write feedback]');
-    expect(lastToolMsg.content).toContain('from scratch again');
-    expect(lastToolMsg.content).toContain('9,000 characters');
+    expect(lastToolMsg.content).toContain('[write]');
+    expect(lastToolMsg.content).toContain('kind=rewrite');
+    expect(lastToolMsg.content).toContain('chars=9000');
     expect(lastToolMsg.content).toContain('edit_file');
   });
 
@@ -3681,7 +3681,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
         { sessionId: 's-write-feedback-off', systemPrompt: 'sys', userPrompt: '搭一个页面', budget: STD_BUDGET },
         ctx,
       ));
-      expect(rounds[1]!.some((m) => m.content.includes('[write feedback]'))).toBe(false);
+      expect(rounds[1]!.some((m) => m.content.includes('[write]'))).toBe(false);
     } finally {
       if (prev === undefined) delete process.env.PURE_WRITE_FEEDBACK;
       else process.env.PURE_WRITE_FEEDBACK = prev;
@@ -3725,10 +3725,10 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       { sessionId: 's-engine-nudge', systemPrompt: 'sys', userPrompt: '搭一个大屏原型', budget: STD_BUDGET },
       ctx,
     ));
-    const nudges = rounds[1]!.filter((m) => m.role === 'user' && m.internal && m.content.includes('Main-thread write volume'));
+    const nudges = rounds[1]!.filter((m) => m.role === 'user' && m.internal && m.content.includes('[parallel]'));
     expect(nudges).toHaveLength(1);
-    expect(nudges[0]!.content).toContain('29 KB');
-    expect(nudges[0]!.content).toContain('3 whole-file write(s)');
+    expect(nudges[0]!.content).toContain('main_bytes=29KB');
+    expect(nudges[0]!.content).toContain('main_writes=3');
     const completed = events.find(e => e.type === 'Completed')!;
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
     resetParallelNudgeForTests();
@@ -3773,7 +3773,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       { sessionId: 's-engine-nudge-delegated', systemPrompt: 'sys', userPrompt: '搭一个大屏原型', budget: STD_BUDGET },
       ctx,
     ));
-    const nudges = rounds[1]!.filter((m) => m.content.includes('Main-thread write volume'));
+    const nudges = rounds[1]!.filter((m) => m.content.includes('[parallel]'));
     expect(nudges).toHaveLength(0);
     resetParallelNudgeForTests();
   });
@@ -3869,7 +3869,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       },
       complete: async () => ({ content: 'done', toolCalls: [] }),
     };
-    const repeated = 'Main-thread write volume this turn: 2 whole-file write(s) — consider batched code_editor delegations.';
+    const repeated = '[parallel] main_writes=2';
     const ctx = baseCtx({
       llm,
       tools: {
@@ -3886,9 +3886,9 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     ));
     const completed = events.find(e => e.type === 'Completed')!;
     // 两轮都有配平点，但同文指令只发一次（K=2 轮内去重）。
-    expect(rounds[1]!.filter(m => m.content.includes('Main-thread write volume'))).toHaveLength(1);
-    expect(rounds[2]!.filter(m => m.content.includes('Main-thread write volume'))).toHaveLength(1);
-    expect(completed.payload.messages!.filter(m => m.content.includes('Main-thread write volume'))).toHaveLength(1);
+    expect(rounds[1]!.filter(m => m.content.includes('[parallel]'))).toHaveLength(1);
+    expect(rounds[2]!.filter(m => m.content.includes('[parallel]'))).toHaveLength(1);
+    expect(completed.payload.messages!.filter(m => m.content.includes('[parallel]'))).toHaveLength(1);
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
   });
 

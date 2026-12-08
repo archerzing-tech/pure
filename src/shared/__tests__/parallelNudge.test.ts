@@ -21,11 +21,11 @@ describe('recordMainThreadWriteBytes / takeBuildParallelNudge', () => {
     // 已经过去；提前到第二三个模块，让模型在还有活可拆时做决定。
     recordMainThreadWriteBytes(26_000, 4);
     const nudge = takeBuildParallelNudge();
-    expect(nudge).toContain('25 KB');
-    expect(nudge).toContain('before the next module');
-    expect(nudge).toContain('code_editor');
-    // 是体量事实不是指令：明说 solo 也行
-    expect(nudge).toContain('not an order');
+    expect(nudge).toContain('main_bytes=25KB');
+    expect(nudge).toContain('action=decide-split-before-next-module');
+    expect(nudge).toContain('batch-code_editor');
+    // 是体量事实不是指令：耦合/收尾时继续 solo 也是一条合法分支
+    expect(nudge).toContain('if_coupled=continue-solo');
   });
 
   it('回合级 sticky：取走后同回合再记账不重发，新回合才可再记', () => {
@@ -65,8 +65,8 @@ describe('createTurnWriteTracker', () => {
     expect(takeBuildParallelNudge()).toBe('');
     t.observe('write_file', call(10_000), true, false);
     const nudge = takeBuildParallelNudge();
-    expect(nudge).toContain('29 KB');
-    expect(nudge).toContain('3 whole-file write(s)');
+    expect(nudge).toContain('main_bytes=29KB');
+    expect(nudge).toContain('main_writes=3');
   });
 
   it('失败与非 write_file 不记账', () => {
@@ -88,7 +88,7 @@ describe('createTurnWriteTracker', () => {
     t.observe('write_file', JSON.stringify({ path: 'a.ts', content: big(9_000), append: true }), true, false);
     t.observe('write_file', JSON.stringify({ path: 'a.ts', content: big(9_000), append: true }), true, false);
     t.observe('write_file', JSON.stringify({ path: 'a.ts', content: big(9_000), append: true }), true, false);
-    expect(takeBuildParallelNudge()).toContain('26 KB');
+    expect(takeBuildParallelNudge()).toContain('main_bytes=26KB');
     resetParallelNudgeForTests();
     const t2 = createTurnWriteTracker();
     t2.observe('write_file', '{broken', true, false);
@@ -98,6 +98,6 @@ describe('createTurnWriteTracker', () => {
   it('MCP 前缀名按基础名识别', () => {
     const t = createTurnWriteTracker();
     t.observe('mcp__fs__write_file', call(30_000), true, false);
-    expect(takeBuildParallelNudge()).toContain('29 KB');
+    expect(takeBuildParallelNudge()).toContain('main_bytes=29KB');
   });
 });

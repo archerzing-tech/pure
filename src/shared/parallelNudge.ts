@@ -11,6 +11,8 @@
 // （sticky，读过即清）。
 // shared 层不碰存储，也不读 i18n（providerSelfHeal 同构）。
 
+import { modelNote } from './modelVoice';
+
 const THRESHOLD_BYTES = 24_000;
 
 let pending: string | null = null;
@@ -33,7 +35,17 @@ export function recordMainThreadWriteBytes(bytes: number, files: number): void {
   if (pending !== null) return;
   if (!(bytes >= THRESHOLD_BYTES)) return;
   const kb = Math.round(bytes / 1024);
-  pending = `Main-thread write volume this turn: ${files} whole-file write(s), ~${kb} KB generated code in YOUR OWN transcript — every future round re-reads it. Make the split decision now, before the next module: if the remaining work still has independent modules, pin their shared contract (schema / class names / entry API) in one message, then batch code_editor delegations in the SAME message so big files are written in worker sessions. If what is left is tightly coupled or small, continuing solo is fine — this is a volume fact, not an order.`;
+  // 模型侧方言（见 shared/modelVoice）：只报数字与可执行分支，不劝说。
+  // 「每轮都要重读」是这条通知唯一需要模型知道代价的理由，放在 cost 里。
+  pending = modelNote('parallel', [
+    ['main_writes', String(files)],
+    ['main_bytes', `${kb}KB`],
+    ['delegations', '0'],
+    ['cost', 'every-future-round-rereads-own-transcript'],
+    ['action', 'decide-split-before-next-module'],
+    ['if_split', 'pin-contract-then-batch-code_editor'],
+    ['if_coupled', 'continue-solo'],
+  ]);
 }
 
 /**

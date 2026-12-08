@@ -42,25 +42,25 @@ describe('createWriteFeedbackWatch', () => {
   it('首次大写入给体量与拆分形状，且只给一次', () => {
     const watch = createWriteFeedbackWatch();
     const note = watch.note(write('src/app.js', big(12_340)));
-    expect(note).toContain('12,340 characters');
-    expect(note).toContain('≈12.3 KB');
-    expect(note).toContain('append:true');
+    expect(note).toContain('chars=12340');
+    expect(note).toContain('kb=12.3KB');
+    expect(note).toContain('append-chunks');
     expect(note).toContain('edit_file');
-    expect(note).toContain('one parallel batch');
+    expect(note).toContain('parallel-batch');
     // 同一路径的第二次大整写走「重写」分支，不再重复首次提示
     const second = watch.note(write('src/app.js', big(12_000)));
-    expect(second).not.toContain('This single write_file carried');
-    expect(second).toContain('from scratch again');
+    expect(second).not.toContain('kind=first');
+    expect(second).toContain('kind=rewrite');
   });
 
   it('同路径整写第二次：点明磁盘上已有内容，改走 edit_file', () => {
     const watch = createWriteFeedbackWatch();
     watch.note(write('src/styles.css', big(9_000)));
     const note = watch.note(write('src/styles.css', big(10_500)));
-    expect(note).toContain('src/styles.css');
-    expect(note).toContain('9,000 characters');
+    expect(note).toContain('path=src/styles.css');
+    expect(note).toContain('previous_chars=9000');
     expect(note).toContain('edit_file');
-    expect(note).toContain('append:true when adding to the end');
+    expect(note).toContain('end:append-chunks');
     // 同路径重写提示每会话只一条，避免长任务里刷屏
     expect(watch.note(write('src/styles.css', big(8_000)))).toBe('');
   });
@@ -71,7 +71,7 @@ describe('createWriteFeedbackWatch', () => {
     expect(watch.note(write('src/big.ts', big(7_000), { append: true }))).toBe('');
     const rewrite = watch.note(write('src/big.ts', big(14_000)));
     // append 之后是首次整写，给的是首次提示（此时确实还没整份重来过）
-    expect(rewrite).toContain('This single write_file carried');
+    expect(rewrite).toContain('kind=first');
   });
 
   it('append 之后的重写：用累计体量说明白写了多少', () => {
@@ -79,8 +79,8 @@ describe('createWriteFeedbackWatch', () => {
     watch.note(write('src/big.ts', big(14_000))); // 首次整写
     watch.note(write('src/big.ts', big(2_000), { append: true })); // 续写
     const rewrite = watch.note(write('src/big.ts', big(15_000)));
-    expect(rewrite).toContain('from scratch again');
-    expect(rewrite).toContain('16,000 characters');
+    expect(rewrite).toContain('kind=rewrite');
+    expect(rewrite).toContain('previous_chars=16000');
   });
 
   it('中等文档重写也提醒（2026-11-26 判例：1.2k–6k 曾因 6k 早退完全静默）', () => {
@@ -89,19 +89,19 @@ describe('createWriteFeedbackWatch', () => {
     expect(watch.note(write('docs/design.md', big(3_000)))).toBe('');
     // 「简化文档」→ 整篇重写到 2000 字符：文件里已有内容，必须给出事实与可选动作。
     const note = watch.note(write('docs/design.md', big(2_000)));
-    expect(note).toContain('from scratch again');
+    expect(note).toContain('kind=rewrite');
     expect(note).toContain('edit_file');
-    expect(note).toContain('previous write in this session: 3,000 characters');
+    expect(note).toContain('previous_chars=3000');
     // 缩小型重写额外点明「逐节删除可保住未改动部分原文」。
-    expect(note).toContain('shrinks it from 3,000 to 2,000 characters');
+    expect(note).toContain('shrink=true');
   });
 
   it('放大型重写不出现 shrink 措辞', () => {
     const watch = createWriteFeedbackWatch();
     watch.note(write('docs/plan.md', big(2_000)));
     const note = watch.note(write('docs/plan.md', big(2_400)));
-    expect(note).toContain('from scratch again');
-    expect(note).not.toContain('shrinks it from');
+    expect(note).toContain('kind=rewrite');
+    expect(note).not.toContain('shrink=true');
   });
 
   it('小补丁不计为重写：整写 12k 之后再来 800 字符不算重新生成', () => {
@@ -121,7 +121,7 @@ describe('createWriteFeedbackWatch', () => {
   it('MCP 前缀名按基础名识别（mcp__fs__write_file）', () => {
     const watch = createWriteFeedbackWatch();
     const note = watch.note({ toolName: 'mcp__fs__write_file', args: { path: 'a.txt', content: big(8_000) }, success: true });
-    expect(note).toContain('8,000 characters');
+    expect(note).toContain('chars=8000');
   });
 
   it('不同路径各自给首次提示；reset 清空会话账', () => {
@@ -129,7 +129,7 @@ describe('createWriteFeedbackWatch', () => {
     expect(watch.note(write('a.js', big(7_000)))).toContain('a.js');
     expect(watch.note(write('b.js', big(7_000)))).toContain('b.js');
     watch.reset();
-    expect(watch.note(write('a.js', big(7_000)))).toContain('This single write_file carried');
+    expect(watch.note(write('a.js', big(7_000)))).toContain('kind=first');
   });
 });
 
@@ -142,8 +142,9 @@ describe('getWriteFeedbackWatch 跨 run 共享账本（2026-11-26 文档修订�
     genRun.note(write('docs/design.md', big(4_200)));
     const reviseRun = getWriteFeedbackWatch();
     const note = reviseRun.note(write('docs/design.md', big(2_800)));
-    expect(note).toContain('from scratch again');
-    expect(note).toContain('shrinks it from 4,200 to 2,800 characters');
+    expect(note).toContain('kind=rewrite');
+    expect(note).toContain('previous_chars=4200');
+    expect(note).toContain('shrink=true');
   });
 
   it('reset() 仍可显式清场（新会话/换工作区）', () => {

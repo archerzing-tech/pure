@@ -2376,7 +2376,7 @@ describe('generate_image text-to-image wiring', () => {
 describe('subagent tool body renders the delegated output', () => {
   it('extracts SubagentResult.output instead of stringifying the object (bash_executor body fix)', () => {
     const src = readSource(new URL('../chat.ts', import.meta.url));
-    const candidate = src.indexOf("const resultText = rawResult && typeof rawResult === 'object'");
+    const candidate = src.indexOf("const resultTextRaw = rawResult && typeof rawResult === 'object'");
     expect(candidate).toBeGreaterThan(-1);
     // The object path must pull .output for subagents (bash conclusion, review
     // verdict), not fall through to String(object) === "[object Object]".

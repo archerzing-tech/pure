@@ -139,6 +139,8 @@ import { downloadHub } from '../shared/downloadHub';
 import { wireScrollPin, scrollChatToBottomIfPinned, forceScrollToBottom, setScrollPinObservers } from './scrollPin';
 import { isWindowResizing, onWindowResizeSettledOnce } from './windowResizeGate';
 import { createToolRow, updateToolRowArgs, finalizeToolRow, markToolRowStopped, appendToolStreamLine, truncateResultLines, failureResultPreview, formatSubagentTraceLine, isWebSearchLike, toolGridClass, toolDisplayName, extractPartialToolArgs, MAX_LIVE_STREAM_LINES, type ToolRowHandle, type ToolCardKind } from './toolRow';
+import { splitModelNotes } from '../shared/modelVoice';
+import { describeModelNote } from './modelNoteLabel';
 import { isToolEnabled } from './toolInventory';
 import type { AppSkillEntry } from '../shared/skillFiles';
 import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
@@ -8511,7 +8513,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // object is "[object Object]", so the real body text is extracted
             // here too, otherwise the bash_executor console panel renders
             // garbage instead of the command's conclusion.
-            const resultText = rawResult && typeof rawResult === 'object'
+            const resultTextRaw = rawResult && typeof rawResult === 'object'
               ? 'summary' in rawResult
                 ? String((rawResult as { summary?: unknown }).summary ?? '')
                 // SubagentResult always carries the `output` key; a missing
@@ -8527,6 +8529,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                     ? mcpContentText(rawResult)
                     : String(rawResult ?? '')
               : String(rawResult ?? '');
+            // 模型侧通知是给模型的方言（[reuse] executed=false · …）：卡片上换成一句
+            // 人话，不把键值串漏给读者。正文只去掉那几行，其余原样。
+            const { body: resultBody, notes: modelNotes } = splitModelNotes(resultTextRaw);
+            const modelNoteLabels = modelNotes.map((note) => describeModelNote(note)).filter(Boolean);
+            const resultText = modelNoteLabels.length > 0
+              ? `${modelNoteLabels.join('\n')}\n${resultBody}`.trimEnd()
+              : resultBody;
             // 消化笔记登记（2026-10-15）：大结果记 tool+体量，供工具间隔卡与
             // 首字卡点名「正在消化 read_file 的结果」；小结果不值得点名，
             // 不覆盖旧笔记（旧笔记比空笔记信息多）。
