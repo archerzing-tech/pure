@@ -31,13 +31,13 @@ describe('buildSessionNarrative', () => {
     expect(narrative.bullets).toHaveLength(1);
   });
 
-  it('后半段失败变少时说更顺，并给出前后失败率', () => {
+  it('后半段失败变少时说更好，并给出前后失败率', () => {
     const narrative = buildSessionNarrative({
       commands: commands([false, false, false, true, true, true]),
       ...base,
     });
     expect(narrative.tone).toBe('better');
-    expect(narrative.verdict).toContain('更顺');
+    expect(narrative.verdict).toBe('后半段更好');
     expect(narrative.bullets.join('\n')).toContain('前半段 100% → 后半段 0%');
   });
 
@@ -47,7 +47,7 @@ describe('buildSessionNarrative', () => {
       ...base,
     });
     expect(narrative.tone).toBe('worse');
-    expect(narrative.verdict).toContain('出错变多');
+    expect(narrative.verdict).toBe('后半段更差');
   });
 
   it('两段都在小幅失败时按持平处理，不把噪声当走势', () => {
@@ -64,10 +64,10 @@ describe('buildSessionNarrative', () => {
     const narrative = buildSessionNarrative({ commands: commands([true, false]), ...base });
     expect(narrative.tone).toBe('insufficient');
     const text = narrative.bullets.join('\n');
-    expect(text).toContain(`至少要有 ${MIN_COMMANDS_FOR_SESSION_VERDICT} 条命令`);
+    expect(text).toContain(`前后各 ${MIN_COMMANDS_FOR_SESSION_VERDICT} 条命令`);
     // 样本不足时报原始计数（1/2 条失败），而不是「0% → 100%」这种伪对照。
     expect(text).toContain('1/2 条命令失败');
-    expect(text).not.toContain('前半段');
+    expect(text).not.toContain('→');
   });
 
   it('复用命中、改动文件、压缩次数各补一条要点', () => {

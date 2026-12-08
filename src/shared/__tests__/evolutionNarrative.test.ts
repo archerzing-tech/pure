@@ -77,7 +77,7 @@ describe('buildEvolutionNarrative', () => {
     expect(narrative.headline).toContain('还没有跑过任务');
     expect(narrative.tone).toBe('empty');
     expect(narrative.bullets).toHaveLength(1);
-    expect(narrative.bullets[0]).toContain('先跑一次');
+    expect(narrative.bullets[0]).toContain('跑一次多步任务');
   });
 
   it('后半段完成率与步数都变好时给出方向，而不是罗列数字', () => {
@@ -87,10 +87,10 @@ describe('buildEvolutionNarrative', () => {
     ]);
     const narrative = buildEvolutionNarrative({ dashboard, ...emptyInput });
     expect(narrative.headline).toContain('跑了 6 次');
-    expect(narrative.verdict).toContain('全面变好');
+    expect(narrative.verdict).toContain('后半段全面更好');
     expect(narrative.tone).toBe('better');
-    expect(narrative.bullets.join('\n')).toContain('完成率从 0% 到 100%');
-    expect(narrative.bullets.join('\n')).toContain('降到 4 步');
+    expect(narrative.bullets.join('\n')).toContain('完成率 前半段 0% → 后半段 100%');
+    expect(narrative.bullets.join('\n')).toContain('平均步数 前半段 12 → 后半段 4');
   });
 
   it('后半段全面退步时说的也是退步', () => {
@@ -99,9 +99,9 @@ describe('buildEvolutionNarrative', () => {
       failedRun(2, 9), failedRun(1, 9), failedRun(0, 9),
     ]);
     const narrative = buildEvolutionNarrative({ dashboard, ...emptyInput });
-    expect(narrative.verdict).toContain('变差');
+    expect(narrative.verdict).toContain('后半段全面更差');
     expect(narrative.tone).toBe('worse');
-    expect(narrative.bullets.join('\n')).toContain('完成率从 100% 到 0%');
+    expect(narrative.bullets.join('\n')).toContain('完成率 前半段 100% → 后半段 0%');
   });
 
   it('样本各段不足时不下结论，并说清还差多少', () => {
@@ -118,9 +118,9 @@ describe('buildEvolutionNarrative', () => {
       completedRun(2, 10), completedRun(1, 10), completedRun(0, 10),
     ]);
     const narrative = buildEvolutionNarrative({ dashboard, ...emptyInput });
-    expect(narrative.verdict).toContain('基本没变化');
+    expect(narrative.verdict).toContain('前后基本持平');
     expect(narrative.tone).toBe('flat');
-    expect(narrative.bullets.join('\n')).toContain('持平');
+    expect(narrative.bullets.join('\n')).toContain('前后都是');
   });
 
   it('把经验、应用过的建议、角色转正与归档各补一条要点', () => {

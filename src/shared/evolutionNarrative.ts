@@ -51,7 +51,7 @@ export type NarrativeTone = 'better' | 'mixed' | 'worse' | 'flat' | 'insufficien
 export interface EvolutionNarrative {
   /** 数据句：窗口天数与样本量。 */
   headline: string;
-  /** 一句话总评（"比前半段有改进" 之类），渲染成标题旁那枚徽标。 */
+  /** 一句话总评（"后半段更好" 之类），渲染成标题旁那枚徽标。 */
   verdict: string;
   tone: NarrativeTone;
   /** 2–5 条要点；空窗口时只有一条「为什么没有」。 */
@@ -108,12 +108,12 @@ function compareRate(earlier: HalfSlice, later: HalfSlice): string | null {
   const b = later.completionRate;
   if (b === null) return null;
   const a = earlier.completionRate;
-  if (a === null) return t('evolution.narrative.rate.solo', '完成率 {b}%（前半段没跑过，没有对照）').replace('{b}', num(b));
+  if (a === null) return t('evolution.narrative.rate.solo', '完成率 {b}%（只有一半有样本，没有对照）').replace('{b}', num(b));
   const diff = round1(b - a);
   if (Math.abs(diff) < RATE_THRESHOLD_PP) {
-    return t('evolution.narrative.rate.same', '完成率 {b}%，与前半段持平').replace('{b}', num(b));
+    return t('evolution.narrative.rate.same', '完成率 前后都是 {b}%').replace('{b}', num(b));
   }
-  return t('evolution.narrative.rate', '完成率从 {a}% 到 {b}%（{diff} 个百分点）')
+  return t('evolution.narrative.rate', '完成率 前半段 {a}% → 后半段 {b}%（{diff} 个百分点）')
     .replace('{a}', num(a)).replace('{b}', num(b)).replace('{diff}', signed(diff));
 }
 
@@ -121,13 +121,13 @@ function compareSteps(earlier: HalfSlice, later: HalfSlice): string | null {
   const b = later.stepsPerRun;
   if (b === null) return null;
   const a = earlier.stepsPerRun;
-  if (a === null) return t('evolution.narrative.steps.solo', '平均每单 {b} 步（前半段没跑过）').replace('{b}', num(b));
+  if (a === null) return t('evolution.narrative.steps.solo', '平均步数 {b} 步（只有一半有样本，没有对照）').replace('{b}', num(b));
   const diff = round1(b - a);
   if (Math.abs(diff) < STEPS_THRESHOLD) {
-    return t('evolution.narrative.steps.same', '平均每单 {b} 步，与前半段持平').replace('{b}', num(b));
+    return t('evolution.narrative.steps.same', '平均步数 前后都是 {b} 步').replace('{b}', num(b));
   }
-  return t(diff < 0 ? 'evolution.narrative.steps.down' : 'evolution.narrative.steps.up',
-    diff < 0 ? '平均每单从 {a} 步降到 {b} 步（{diff}）' : '平均每单从 {a} 步升到 {b} 步（{diff}）')
+  // 方向由 diff 的正负带着，不再分「升到 / 降到」两个键——同一件事不该有两句话。
+  return t('evolution.narrative.steps', '平均步数 前半段 {a} → 后半段 {b}（{diff} 步）')
     .replace('{a}', num(a)).replace('{b}', num(b)).replace('{diff}', signed(diff));
 }
 
@@ -139,21 +139,22 @@ function compareFailures(earlier: HalfSlice, later: HalfSlice): string | null {
   if (a === 0 && b === 0) return null;
   const diff = round1(b - a);
   if (Math.abs(diff) < FAILURES_THRESHOLD) {
-    return t('evolution.narrative.failures.same', '每单失败 {b} 次，与前半段持平').replace('{b}', num(b));
+    return t('evolution.narrative.failures.same', '每单失败 前后都是 {b} 次').replace('{b}', num(b));
   }
-  return t(diff < 0 ? 'evolution.narrative.failures.down' : 'evolution.narrative.failures.up',
-    diff < 0 ? '每单失败从 {a} 次降到 {b} 次（{diff}）' : '每单失败从 {a} 次升到 {b} 次（{diff}）')
+  return t('evolution.narrative.failures', '每单失败 前半段 {a} 次 → 后半段 {b} 次（{diff} 次）')
     .replace('{a}', num(a)).replace('{b}', num(b)).replace('{diff}', signed(diff));
 }
 
+// 徽标只描述「后半段相对前半段的方向」，措辞与统计面板的小结共用同一套词汇
+// （两处都写在同一个界面里，同一件事不该有两种说法）。
 const VERDICT_KEYS: Record<string, [string, string]> = {
-  improved: ['evolution.narrative.verdict.improved', '比前半段有改进'],
-  allBetter: ['evolution.narrative.verdict.allBetter', '比前半段全面变好（{n} 项）'],
-  regressed: ['evolution.narrative.verdict.regressed', '比前半段退了一步'],
-  allWorse: ['evolution.narrative.verdict.allWorse', '几项都在变差'],
-  mixed: ['evolution.narrative.verdict.mixed', '有得有失，好坏相反'],
-  flat: ['evolution.narrative.verdict.flat', '和前半段比基本没变化'],
-  insufficient: ['evolution.narrative.verdict.insufficient', '样本还太少，先不下结论'],
+  improved: ['evolution.narrative.verdict.improved', '后半段更好'],
+  allBetter: ['evolution.narrative.verdict.allBetter', '后半段全面更好（{n} 项）'],
+  regressed: ['evolution.narrative.verdict.regressed', '后半段更差'],
+  allWorse: ['evolution.narrative.verdict.allWorse', '几项都更差'],
+  mixed: ['evolution.narrative.verdict.mixed', '有得有失'],
+  flat: ['evolution.narrative.verdict.flat', '前后基本持平'],
+  insufficient: ['evolution.narrative.verdict.insufficient', '样本太少，先不下结论'],
 };
 
 function verdictText(kind: keyof typeof VERDICT_KEYS, better = 0): string {
@@ -197,9 +198,9 @@ export function buildEvolutionNarrative(input: EvolutionNarrativeInput): Evoluti
   if (dashboard.windowRuns === 0) {
     return {
       headline: t('evolution.narrative.headline.empty', '最近 {days} 天还没有跑过任务').replace('{days}', String(days)),
-      verdict: t('evolution.narrative.verdict.empty', '还没有数据'),
+      verdict: t('evolution.narrative.verdict.empty', '没有数据'),
       tone: 'empty',
-      bullets: [t('evolution.narrative.empty.hint', '完成率、步数、失败密度都要有 run 才谈得上变化——先跑一次多步任务，这里就有对照了。')],
+      bullets: [t('evolution.narrative.empty.hint', '跑一次多步任务后，这里就有对照了——完成率、步数、失败密度都要有 run 才谈得上变化。')],
     };
   }
 
@@ -217,7 +218,7 @@ export function buildEvolutionNarrative(input: EvolutionNarrativeInput): Evoluti
   }
 
   if (!verdict.enough) {
-    bullets.push(t('evolution.narrative.samples', '判断「变好还是变差」至少要前后各 {n} 次运行（现在 {a} / {b}）。')
+    bullets.push(t('evolution.narrative.samples', '判断走势至少要前后各 {n} 次运行，现在前半段 {a} 次、后半段 {b} 次。')
       .replace('{n}', String(MIN_RUNS_FOR_VERDICT))
       .replace('{a}', String(earlier.runs))
       .replace('{b}', String(later.runs)));

@@ -65,20 +65,22 @@ export function splitSessionHalves<T>(entries: readonly T[]): { earlier: T[]; la
   return { earlier: entries.slice(0, mid), later: entries.slice(mid) };
 }
 
+// 徽标词汇与仪表盘那段窗口摘要共用（同一界面里同一件事只有一种说法）：
+// 只说「后半段相对前半段的方向」，细节在要点里。
 function verdictOf(earlier: HalfSlice, later: HalfSlice): { text: string; tone: NarrativeTone } {
   const enough = earlier.count >= 3 && later.count >= 3;
   if (!enough) {
-    return { tone: 'insufficient', text: t('stats.narrative.verdict.insufficient', '命令还太少，看不出走势') };
+    return { tone: 'insufficient', text: t('stats.narrative.verdict.insufficient', '样本太少，先不下结论') };
   }
   const a = earlier.failureRate ?? 0;
   const b = later.failureRate ?? 0;
   const diff = round1(b - a);
   if (Math.abs(diff) < SESSION_FAILURE_THRESHOLD_PP) {
-    return { tone: 'flat', text: t('stats.narrative.verdict.flat', '前后半段差不多') };
+    return { tone: 'flat', text: t('stats.narrative.verdict.flat', '前后基本持平') };
   }
   return diff < 0
-    ? { tone: 'better', text: t('stats.narrative.verdict.better', '后半段更顺：失败变少') }
-    : { tone: 'worse', text: t('stats.narrative.verdict.worse', '后半段出错变多') };
+    ? { tone: 'better', text: t('stats.narrative.verdict.better', '后半段更好') }
+    : { tone: 'worse', text: t('stats.narrative.verdict.worse', '后半段更差') };
 }
 
 /**
@@ -95,7 +97,7 @@ export function buildSessionNarrative(input: SessionNarrativeInput): SessionNarr
       headline: t('stats.narrative.headline.empty', '本会话还没有动过工具'),
       verdict: t('stats.narrative.verdict.empty', '没有数据'),
       tone: 'empty',
-      bullets: [t('stats.narrative.empty.hint', '跑一次带工具调用的任务后，这里会说清本会话跑得顺不顺。')],
+      bullets: [t('stats.narrative.empty.hint', '跑一次带工具调用的任务后，这里就有对照了。')],
     };
   }
 
@@ -119,19 +121,20 @@ export function buildSessionNarrative(input: SessionNarrativeInput): SessionNarr
       bullets.push(t('stats.narrative.failures.total', '{failed}/{total} 条命令失败')
         .replace('{failed}', String(failed)).replace('{total}', String(total)));
     } else if (a === null || b === null) {
-      bullets.push(t('stats.narrative.failures.solo', '命令失败率 {b}%（仅一半有样本，没有对照）').replace('{b}', num(b ?? 0)));
+      bullets.push(t('stats.narrative.failures.solo', '命令失败率 {b}%（只有一半有样本，没有对照）').replace('{b}', num(b ?? 0)));
     } else {
       const diff = round1(b - a);
       bullets.push(Math.abs(diff) < 0.1
-        ? t('stats.narrative.failures.same', '命令失败率前后都是 {b}%').replace('{b}', num(b))
-        : t('stats.narrative.failures.compare', '命令失败率前半段 {a}% → 后半段 {b}%（{diff} 个百分点）')
+        ? t('stats.narrative.failures.same', '命令失败率 前后都是 {b}%').replace('{b}', num(b))
+        : t('stats.narrative.failures.compare', '命令失败率 前半段 {a}% → 后半段 {b}%（{diff} 个百分点）')
           .replace('{a}', num(a)).replace('{b}', num(b)).replace('{diff}', signed(diff)));
     }
   }
   if (verdict.tone === 'insufficient') {
-    bullets.push(t('stats.narrative.samples', '至少要有 {n} 条命令（前后各 3 条）才谈得上走势，现在 {total} 条。')
+    bullets.push(t('stats.narrative.samples', '判断走势至少要前后各 {n} 条命令，现在前半段 {a} 条、后半段 {b} 条。')
       .replace('{n}', String(MIN_COMMANDS_FOR_SESSION_VERDICT))
-      .replace('{total}', String(total)));
+      .replace('{a}', String(earlierSlice.count))
+      .replace('{b}', String(laterSlice.count)));
   }
   const reuse = input.reuseHits + input.subagentReuseHits;
   if (reuse > 0) {
