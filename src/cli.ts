@@ -87,7 +87,10 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
     promptParts = positional.slice(1);
   } else if (positional[0] === 'errors') {
     command = 'errors';
-    promptParts = positional.slice(1);
+    // `--json` / `--clear` 是 errors 子命令自己的开关，必须从原始 argv 取：
+    // 统一 flag 解析会把它们当全局 flag 收走，而 runErrorLogCommand 只看
+    // args.prompt，于是 `pure errors --clear` 静默无效（2026-12-08 判例）。
+    promptParts = raw.slice(raw.indexOf(positional[0]) + 1);
   } else if (positional[0] === 'salvage') {
     command = 'salvage';
     promptParts = positional.slice(1);
