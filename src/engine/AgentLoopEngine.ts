@@ -16,7 +16,8 @@ import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { createGreenWatch, stopAtGreenEnabled } from '../shared/stopAtGreen';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
-import { buildModelNote, stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
+import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
+import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE } from '../shared/reuseNotes';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
@@ -107,45 +108,6 @@ function isBackgroundCommand(argsJson: string): boolean {
     return false;
   }
 }
-// 下面四条都是写给模型的运行时通知，不是给人读的句子：一行、键值、无代词无礼貌语
-// （方言规则见 shared/modelVoice）。界面会把同一行翻成一句人话（ui/modelNoteLabel）。
-const DEDUPE_NOTE = buildModelNote('reuse', [
-  ['executed', 'false'],
-  ['reason', 'identical-call'],
-  ['scope', 'turn'],
-  ['workspace_changed', 'false'],
-  ['next', 'change-args-or-state-why'],
-]);
-// 同回合重复命令短路（2026-12-06 用户判例：同一回合重复全量测试/重复跑同一条
-// 命令，只靠提示词纪律治不住）：成功跑过、且之后没有任何成功写入的同一条
-// 命令，再发一次就是重复校验——直接复用上次真实输出。
-const REPEAT_COMMAND_NOTE = buildModelNote('reuse', [
-  ['executed', 'false'],
-  ['reason', 'ran-this-turn'],
-  ['scope', 'turn'],
-  ['workspace_changed', 'false'],
-  ['next', 'change-args-or-state-why'],
-]);
-// 跨回合重复命令（2026-12-06 第 3 步，灰度）：同一会话里上一回合真跑过、且
-// 之后没有任何改世界的动作，这条命令的输出仍代表当前工作区——复用旧输出，
-// 不再烧一遍 wall time。措辞与同回合同源，只把时间范围讲清楚。
-const SESSION_REPEAT_COMMAND_NOTE = buildModelNote('reuse', [
-  ['executed', 'false'],
-  ['reason', 'ran-earlier-turn'],
-  ['scope', 'session'],
-  ['workspace_changed', 'false'],
-  ['next', 'change-args-or-state-why'],
-]);
-/** 同回合重复读的说明：内容已经在上一跳的工具结果里，重读一遍只是多付一次 I/O
- *  与一份上下文；要另一段就换 offset/limit，要新内容就先说清为什么要重读。 */
-const REPEAT_READ_NOTE = buildModelNote('reuse', [
-  ['executed', 'false'],
-  ['reason', 'read-this-turn'],
-  ['scope', 'turn'],
-  ['workspace_changed', 'false'],
-  ['next', 'different-offset-or-state-why'],
-]);
-
 /** 参数字符串是不是结构完整的 JSON——截断检测专用（刀 3）：parse 失败 +
  * finish_reason=截断 ⇒ 参数被输出上限砍半；parse 失败但非截断 ⇒ 模型真写
  * 错 JSON，维持原 invalid-arguments 口径。空串算合法（无参调用）。 */

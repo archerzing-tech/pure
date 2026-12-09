@@ -182,7 +182,7 @@ catch (e) { console.log('THROWS:', e.message); }"
 | P2 正文扫描误吞 | 已止 | 引擎只发结构（`ToolResult.notes`），事件正文用 `stripTrailingNoteLines` 去尾；`splitModelNotes` 标 deprecated，只剩回放/旧测试 |
 | P2 可见性靠约定 | 已类型化 | `shared/engineEventAudience.ts`：`Record<EngineEvent['type'], EventAudience>` 缺键即编译错误；IM 渲染器先问它再 switch |
 | P2 译文硬编码无注册表 | 已收口 | `ui/modelNoteLabel.ts` 的 `RENDERERS` 是 tag → 人话的唯一事实；测试按 `MODEL_NOTE_TAGS` 断言每个域都有渲染器 |
-| P2 字段名/顺序与承诺不符 | 已对齐 | `modelVoice.ts` 头注释改成实际词表（reuse / write / parallel 三段），不再声称统一 `result/ok/scope` |
+| P2 字段名/顺序与承诺不符 | 已对齐 + 已锁 | `modelVoice.ts` 头注释改成实际词表；`shared/__tests__/modelNoteVocabulary.test.ts` 按三个域的真实生产者逐条比对 key 与顺序（reuse 四条共用一张表，write 首次/重写/空白路径，parallel 一条），改字段名两侧都会先红 |
 | 回放把方言漏给人 | 本轮修 | `buildTranscriptToolExec` / `projectSessionEvents` / `toolRowRenderText` 三处落盘读侧统一走 `stripTrailingModelNotes`（只去尾部，正文中间同形行保留） |
 | P3 效果度量 | 已落 | `shared/noteFollowThrough.ts` + 统计面板与导出；见 §8.5 |
 
