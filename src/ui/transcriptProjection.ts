@@ -2,6 +2,7 @@ import type { IntentAssessment } from '../coding-agent/types';
 import type { MessageAttachment, MessageImage } from '../shared/types';
 import { parseDeliveryMarkers } from '../shared/delivery';
 import { DETACHED_RESUME_TAG } from '../shared/detachedResume';
+import { stripTrailingModelNotes } from '../shared/modelVoice';
 import type { PathRepair } from './pathIndex';
 import {
   buildTranscriptToolExec,
@@ -329,7 +330,8 @@ export function projectSessionEvents(
       case 'tool_result': {
         const call = event.toolCallId ? pending.get(event.toolCallId) : undefined;
         const stored = event.toolExec;
-        const resultText = event.content ?? '';
+        // 事件日志里的正文是模型上下文原文（尾部带方言通知）：投影给人看之前去掉。
+        const resultText = stripTrailingModelNotes(event.content ?? '');
         const exec: ToolExecMeta = stored
           ? {
               ...stored,

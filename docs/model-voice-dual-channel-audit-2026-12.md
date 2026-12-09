@@ -1,6 +1,6 @@
 # 对内方言 / 对外呈现双通道审计（2026-12）
 
-> 状态：**审计记录（2026-12-08），待用户定调后转施工计划**。基线 `6372de0`（「模型侧通知改说方言：一行键值给模型，人话留给界面」，2026-12-08）。
+> 状态：**审计 + 落地记录（2026-12-09 复核并施工，见 §八）**。审计基线 `6372de0`（「模型侧通知改说方言：一行键值给模型，人话留给界面」，2026-12-08），复核基线 `f77f116`（含空格路径崩溃修复）。
 > 范围：`src/shared/modelVoice.ts`、`src/ui/modelNoteLabel.ts`、`PromptAssembler.ts` / `promptLayers.ts`、`src/ui/chat.ts`、`src/cliRepl.ts`、`src/channels/renderer.ts`、`src/engine/AgentLoopEngine.ts`，以及与呈现/决策边界相关的 `docs/`。
 > 源头：用户提问——「对内用大模型能听懂的方言（效率、准确、无歧义、结果准确），对外用人类看得懂的话（所见即所得、过程清晰、结果显而易见）；审计当前实现是否合适、是否最优」。
 > 纪律：本文只审计现状、列证据与判据，**不直接施工**；文内结论与实现冲突时，以代码为准。判据来源见 [decision-boundary-2026-11](decision-boundary-2026-11.md)。
@@ -170,3 +170,54 @@ catch (e) { console.log('THROWS:', e.message); }"
 - 消费端：`src/ui/chat.ts:7920-9446,8532-8538,9134-9147`、`src/ui/transcriptProjection.ts:189-193,291-294`、`src/cliRepl.ts:574-769`、`src/channels/renderer.ts:53-99`
 - 测试：`src/shared/__tests__/modelVoice.test.ts`、`src/ui/__tests__/modelNoteLabel.test.ts`、`src/shared/__tests__/PromptAssembler.test.ts`、`src/shared/__tests__/promptLayers.test.ts`
 - 基线提交：`6372de0`（方言刀），前序 `05bf091`（摘要措辞收敛成一套模板）
+
+## 八、复核与落地（2026-12-09）
+
+### 8.1 复核：本文当时的问题现在到哪了
+
+| 审计项 | 现状 | 落地证据 |
+|---|---|---|
+| P1 含空格路径崩溃 | 已修 | `writeFeedback.pathFields` 把空白 percent 编码并附 `path_encoding=ws-percent`，单测「含空白的路径不抛错」；提交 `f77f116` |
+| P1 双通道只覆盖一半 | 已接上 | `[write]` 随 `ToolResult.notes` 到 GUI/CLI；`[parallel]` 单独发 `ModelNote` 事件；IM 按能力静默（§8.3） |
+| P2 正文扫描误吞 | 已止 | 引擎只发结构（`ToolResult.notes`），事件正文用 `stripTrailingNoteLines` 去尾；`splitModelNotes` 标 deprecated，只剩回放/旧测试 |
+| P2 可见性靠约定 | 已类型化 | `shared/engineEventAudience.ts`：`Record<EngineEvent['type'], EventAudience>` 缺键即编译错误；IM 渲染器先问它再 switch |
+| P2 译文硬编码无注册表 | 已收口 | `ui/modelNoteLabel.ts` 的 `RENDERERS` 是 tag → 人话的唯一事实；测试按 `MODEL_NOTE_TAGS` 断言每个域都有渲染器 |
+| P2 字段名/顺序与承诺不符 | 已对齐 | `modelVoice.ts` 头注释改成实际词表（reuse / write / parallel 三段），不再声称统一 `result/ok/scope` |
+| 回放把方言漏给人 | 本轮修 | `buildTranscriptToolExec` / `projectSessionEvents` / `toolRowRenderText` 三处落盘读侧统一走 `stripTrailingModelNotes`（只去尾部，正文中间同形行保留） |
+| P3 效果度量 | 未做 | 见 §8.5 |
+
+### 8.2 两套语言的边界（定稿口径）
+
+- **对内**：只有运行期事实说方言（`[tag] k=v · …`，值无空白，字段顺序见 `modelVoice.ts` 词表）。读者是模型、每轮重读，所以句子必须短且可枚举。
+- **对外**：界面永不显示方言原文。GUI/CLI 用 `describeModelNote` 翻一句人话；IM 按能力降级为静默。
+- **提示词不是方言**：system 稳定区 / L1 契约 / DSL 闸门给模型的是判据而非事实，保持英文散文，不加流程句（决策边界）。
+- **思考是对外过程**，不是对内私语：默认展示，不折算成方言。它在 `LLMChunk` 里已与 content 物理隔离，不会污染对外正文。
+
+### 8.3 渲染矩阵（事件 × surface）
+
+| 事件 | GUI | CLI | IM |
+|---|---|---|---|
+| TokenDelta / ReasoningDelta | 流式正文 / thinking 卡 | 流式 / 原地重绘 | 文本流 / 不展示 |
+| ToolStarted | 工具卡 | `🔧 tool` 行 | `正在调用 X…` |
+| ToolResult 正文 | 工具卡 | 只打失败原因 | 静默（清空进度行） |
+| ToolResult.notes（reuse） | 卡首行人话 | `↳ 人话` | 静默 |
+| ToolResult.notes（write） | 卡首行人话 | `↳ 人话` | 静默 |
+| ModelNote（parallel） | 独立旁注行 | 一行 dim | 静默 |
+| BudgetWarning / SteerInjected | 未接（内部） | 未接 | 静默 |
+
+三端不追求对等：平台能力不同，降级是有意的；对等的是**事件契约**——同一结构，谁愿意渲染都能渲染，不需要新通道层。
+
+### 8.4 施工顺序（本轮已落）
+
+1. 修崩溃：值来自不可控输入时先编码，`path_encoding` 显式声明，不静默改写。
+2. 生产端产出结构：`buildModelNote` → `ToolResult.notes` / `ModelNote`；`messages` 仍收原文（模型照旧读同一行）。
+3. 消费端零扫描：GUI/CLI 按结构渲染；IM 先用 `isUserFacingEvent` 裁决。
+4. 译文单一注册表 + 覆盖测试（白名单新增 tag 不补译文，测试先红）。
+5. 回放读侧去方言：snapshot / 事件日志 / 工具行留底三个入口统一收口。
+6. 本文 §八 + `docs/README.md` 状态行。
+
+### 8.5 未落项（明确挂账）
+
+- **效果度量**：note 投递后模型是否真改用 `edit_file` / 真委派，需要真机 A/B。建议统计面板加两列（write note 触达数、其后 3 次工具调用内 edit_file 占比），不阻塞本轮。
+- **IM 过程可见**：若产品要，消费 `ModelNote` 即可；当前按平台消息成本取舍，保持静默。
+- **提示词结构化**（P3）：按决策边界不加流程句，留给「事实结构化」单独立项。

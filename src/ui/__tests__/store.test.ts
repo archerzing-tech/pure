@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { projectSessionEvents, projectTranscript } from '../transcriptProjection';
 import { projectCanonicalSession } from '../sessionEvents';
 import type { SessionEvent } from '../store';
-import { createSessionSnapshot, createSessionSnapshotFromLegacy, createSessionPlanProgressPersistence, dedupeFileWrites, groupFileWrites, lastSavedTranscript, limitRenderHistory, limitStoredMessages, loadSession, loadSessionStats, mergeSessionLogTail, mergeSessionSnapshotMetadata, mergeTranscriptDeltaWithLog, mergeStoredMetadata, normalizeFileWritePath, saveSession, saveSessionStats, turnCheckpointGateMs, upsertFileWrite, MAX_PERSISTED_MESSAGES, SESSION_LOG_TAIL_MAX_BYTES, type StoredMessage, type TranscriptDraft } from '../store';
+import { buildTranscriptToolExec, createSessionSnapshot, createSessionSnapshotFromLegacy, createSessionPlanProgressPersistence, dedupeFileWrites, groupFileWrites, lastSavedTranscript, limitRenderHistory, limitStoredMessages, loadSession, loadSessionStats, mergeSessionLogTail, mergeSessionSnapshotMetadata, mergeTranscriptDeltaWithLog, mergeStoredMetadata, normalizeFileWritePath, saveSession, saveSessionStats, turnCheckpointGateMs, upsertFileWrite, MAX_PERSISTED_MESSAGES, SESSION_LOG_TAIL_MAX_BYTES, type StoredMessage, type TranscriptDraft } from '../store';
+import { modelNote } from '../../shared/modelVoice';
 import type { Message } from '../../shared/types';
 import type { Plan } from '../../coding-agent/types';
 
@@ -16,6 +17,14 @@ describe('long text attachment metadata', () => {
     expect(snapshot.transcript[0].attachments).toEqual(attachments);
   });
 });
+describe('回放工具结果去掉模型方言（2026-12-09）', () => {
+  it('快照兜底正文尾部的通知原文不进人看的历史', () => {
+    const note = modelNote('reuse', [['executed', 'false'], ['reason', 'identical-call']]);
+    const exec = buildTranscriptToolExec({ toolName: 'read_file', content: `file body\n\n${note}` });
+    expect(exec.resultText).toBe('file body');
+  });
+});
+
 describe('session stats persistence', () => {
   it('round-trips the number of LLM interaction turns', () => {
     const previousStorage = (globalThis as any).localStorage;

@@ -15,7 +15,7 @@
 // 每条路径每个回合至多两条（首次 + 重写各一），避免长任务里逐次刷屏。
 // shared 层不碰存储、不读 i18n（parallelNudge / providerSelfHeal 同构）。
 
-import { modelNote } from './modelVoice';
+import { buildModelNote, type ModelNote } from './modelVoice';
 
 /** 单次 write_file 正文到这个体量才提醒（≈ 一篇长文档或一个中等模块）。 */
 export const LARGE_WRITE_CHARS = 6_000;
@@ -41,6 +41,11 @@ export interface WriteFeedbackWatch {
    * 配对结果里读到，不占额外一轮）。
    */
   note(facts: WriteCallFacts): string;
+  /**
+   * 结构版本：同 `note`，但保留 tag/字段/audience，供界面直接渲染而不解析字符串。
+   * 无提醒时返回 null。
+   */
+  noteModel(facts: WriteCallFacts): ModelNote | null;
   /** 会话边界清场（新会话/换工作区）。 */
   reset(): void;
 }
@@ -115,72 +120,76 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
   const seen = new Map<string, PathRecord>();
   const announced = new Set<string>();
 
+  const noteModel = (facts: WriteCallFacts): ModelNote | null => {
+    if (!facts.success) return null;
+    if (baseName(facts.toolName) !== 'write_file') return null;
+
+    const record = asRecord(facts.args);
+    if (!record) return null;
+    const path = typeof record.path === 'string' ? record.path : '';
+    if (!path) return null;
+    const content = typeof record.content === 'string' ? record.content : '';
+    const isAppend = record.append === true;
+
+    const entry = seen.get(path) ?? { chars: 0, writes: 0 };
+    seen.set(path, entry);
+
+    if (isAppend) {
+      // 分段续写是被鼓励的形状：只记账，不说话（结果里已有 file now 锚点）。
+      entry.chars += content.length;
+      return null;
+    }
+
+    const firstWrite = entry.writes === 0;
+    const previousChars = entry.chars;
+    entry.chars += content.length;
+    entry.writes += 1;
+
+    if (firstWrite) {
+      // 首次提示只管「大写入」：几百到几千字符的首次写入不值得讲拆分形状。
+      if (content.length < LARGE_WRITE_CHARS) return null;
+      const key = `first:${path}`;
+      if (announced.has(key)) return null;
+      announced.add(key);
+      // 模型侧方言（见 shared/modelVoice）：体量、代价与下一个动作各一个字段。
+      return buildModelNote('write', [
+        ...pathFields(path),
+        ['chars', String(content.length)],
+        ['kb', kb(content.length)],
+        ['kind', 'first'],
+        ['cost', 'body-stays-in-transcript-every-round'],
+        ['next', 'independent-files:parallel-batch,large-file:append-chunks,edits:edit_file'],
+      ]);
+    }
+
+    // 同路径再整写：判据只看「文件里是否已有内容」（REWRITE_MIN_CHARS），与本次
+    // 体量解耦——2026-11-26 判例：旧实现把这条挂在 LARGE_WRITE_CHARS(6k) 的早退
+    // 之后，1.2k–6k 之间的中等文档（设计文档/说明页的典型体量）重写时模型一条
+    // 成本信号都收不到，于是「简化文档」直接整篇重写且毫无提示。
+    // 本次体量也要过 REWRITE_MIN_CHARS，避免几百字符的小补丁被判成重写。
+    if (previousChars >= REWRITE_MIN_CHARS && content.length >= REWRITE_MIN_CHARS) {
+      const key = `rewrite:${path}`;
+      if (announced.has(key)) return null;
+      announced.add(key);
+      return buildModelNote('write', [
+        ...pathFields(path),
+        ['chars', String(content.length)],
+        ['kb', kb(content.length)],
+        ['kind', 'rewrite'],
+        ['previous_chars', String(previousChars)],
+        ['shrink', content.length < previousChars ? 'true' : 'false'],
+        ['next', 'changed-regions:edit_file,end:append-chunks'],
+      ]);
+    }
+
+    return null;
+  };
+
   return {
     note(facts: WriteCallFacts): string {
-      if (!facts.success) return '';
-      if (baseName(facts.toolName) !== 'write_file') return '';
-
-      const record = asRecord(facts.args);
-      if (!record) return '';
-      const path = typeof record.path === 'string' ? record.path : '';
-      if (!path) return '';
-      const content = typeof record.content === 'string' ? record.content : '';
-      const isAppend = record.append === true;
-
-      const entry = seen.get(path) ?? { chars: 0, writes: 0 };
-      seen.set(path, entry);
-
-      if (isAppend) {
-        // 分段续写是被鼓励的形状：只记账，不说话（结果里已有 file now 锚点）。
-        entry.chars += content.length;
-        return '';
-      }
-
-      const firstWrite = entry.writes === 0;
-      const previousChars = entry.chars;
-      entry.chars += content.length;
-      entry.writes += 1;
-
-      if (firstWrite) {
-        // 首次提示只管「大写入」：几百到几千字符的首次写入不值得讲拆分形状。
-        if (content.length < LARGE_WRITE_CHARS) return '';
-        const key = `first:${path}`;
-        if (announced.has(key)) return '';
-        announced.add(key);
-        // 模型侧方言（见 shared/modelVoice）：体量、代价与下一个动作各一个字段。
-        return modelNote('write', [
-          ...pathFields(path),
-          ['chars', String(content.length)],
-          ['kb', kb(content.length)],
-          ['kind', 'first'],
-          ['cost', 'body-stays-in-transcript-every-round'],
-          ['next', 'independent-files:parallel-batch,large-file:append-chunks,edits:edit_file'],
-        ]);
-      }
-
-      // 同路径再整写：判据只看「文件里是否已有内容」（REWRITE_MIN_CHARS），与本次
-      // 体量解耦——2026-11-26 判例：旧实现把这条挂在 LARGE_WRITE_CHARS(6k) 的早退
-      // 之后，1.2k–6k 之间的中等文档（设计文档/说明页的典型体量）重写时模型一条
-      // 成本信号都收不到，于是「简化文档」直接整篇重写且毫无提示。
-      // 本次体量也要过 REWRITE_MIN_CHARS，避免几百字符的小补丁被判成重写。
-      if (previousChars >= REWRITE_MIN_CHARS && content.length >= REWRITE_MIN_CHARS) {
-        const key = `rewrite:${path}`;
-        if (announced.has(key)) return '';
-        announced.add(key);
-        return modelNote('write', [
-          ...pathFields(path),
-          ['chars', String(content.length)],
-          ['kb', kb(content.length)],
-          ['kind', 'rewrite'],
-          ['previous_chars', String(previousChars)],
-          ['shrink', content.length < previousChars ? 'true' : 'false'],
-          ['next', 'changed-regions:edit_file,end:append-chunks'],
-        ]);
-      }
-
-      return '';
+      return noteModel(facts)?.raw ?? '';
     },
-
+    noteModel,
     reset(): void {
       seen.clear();
       announced.clear();

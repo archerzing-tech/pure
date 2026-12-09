@@ -2366,7 +2366,10 @@ describe('AgentLoopEngine', () => {
     expect(String(results[0]!.payload.result.result)).not.toContain('reason=identical-call');
     expect(results[1]!.payload.result.success).toBe(true);
     expect(String(results[1]!.payload.result.result)).toContain('executed read_file with {"path":"src/a.ts"}');
-    expect(String(results[1]!.payload.result.result)).toContain('reason=identical-call');
+    // P2：通知以结构随事件到达，正文不再拼原文（人按结构渲染）。
+    expect(results[1]!.payload.notes?.map((n) => n.tag)).toEqual(['reuse']);
+    expect(results[1]!.payload.notes?.[0]?.raw).toContain('reason=identical-call');
+    expect(String(results[1]!.payload.result.result)).not.toContain('reason=identical-call');
   });
 
   it('re-executes a duplicate when the anchor execution failed', async () => {
@@ -2500,7 +2503,7 @@ describe('AgentLoopEngine', () => {
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
     expect(String(results[2]!.payload.result.result)).toContain('executed execute_command');
-    expect(String(results[2]!.payload.result.result)).toContain('reason=ran-this-turn');
+    expect(results[2]!.payload.notes?.[0]?.raw).toContain('reason=ran-this-turn');
   });
 
   it('re-runs the same command after a successful write — a post-change rerun is verification, not repetition', async () => {
@@ -2566,7 +2569,7 @@ describe('AgentLoopEngine', () => {
     expect(secondRes[0]!.payload.result.success).toBe(true);
     expect(secondRes[0]!.payload.result.reusedFrom).toBe('session');
     expect(String(secondRes[0]!.payload.result.result)).toContain('executed execute_command');
-    expect(String(secondRes[0]!.payload.result.result)).toContain('reason=ran-earlier-turn');
+    expect(secondRes[0]!.payload.notes?.[0]?.raw).toContain('reason=ran-earlier-turn');
   });
 
   it('re-runs a session-cached command after a successful write in between', async () => {
@@ -2698,8 +2701,9 @@ describe('AgentLoopEngine', () => {
     expect(adapter.executions).toHaveLength(2);
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
-    expect(String(results[2]!.payload.result.result)).toContain('reason=read-this-turn');
-    expect(String(results[1]!.payload.result.result)).not.toContain('reason=read-this-turn');
+    expect(results[2]!.payload.notes?.[0]?.raw).toContain('reason=read-this-turn');
+    expect(String(results[2]!.payload.result.result)).not.toContain('reason=read-this-turn');
+    expect(results[1]!.payload.notes).toBeUndefined();
   });
 
   it('re-reads for real after a successful write (the write invalidates the read cache)', async () => {

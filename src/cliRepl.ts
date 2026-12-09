@@ -49,6 +49,7 @@ import { blockedHosts } from './shared/netGuard';
 import { detectNetworkSummary, detectRuntimeVersions } from './adapter/node/NodeToolAdapter';
 import { buildTaskContract, discoverWorkspace, formatTaskContract, workspaceProfileSummary, type TaskContract, type WorkspaceProfile } from './shared/delivery';
 import { buildRepairPrompt, hasRepairableQualityFindings, qualityGateSummary, runProjectQualityGate, type ProjectQualityGateResult } from './ui/projectQualityGate';
+import { describeModelNote } from './ui/modelNoteLabel';
 import type { Harness } from './harness/Harness';
 import type { MCPClient } from './harness/mcp/MCPClient';
 import { parseMcpPromptCommand, describeMcpPrompt, MCP_PROMPT_COMMAND } from './shared/mcpPrompt';
@@ -700,8 +701,18 @@ async function consumeTurn(
             const reason = formatToolErrorLine(toolResult.error);
             if (reason) process.stdout.write(`  ${dim('  ↳')} ${red(reason)}\n`);
           }
+          // 结构化模型通知翻成人话（P2）：终端也是人类界面，正文零扫描。
+          for (const note of event.payload.notes ?? []) {
+            const label = describeModelNote(note);
+            if (label) process.stdout.write(`  ${dim(`  ↳ ${label}`)}\n`);
+          }
           streamMgr.start();
           break;
+        case 'ModelNote': {
+          const label = describeModelNote(event.payload.note);
+          if (label) process.stdout.write(`  ${dim(label)}\n`);
+          break;
+        }
         case 'Completed':
           endThinking();
           streamMgr.stop();

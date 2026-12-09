@@ -5,6 +5,7 @@
 import type { UserHooksConfig } from './userHooks';
 import type { UserHookRunner } from './userHookRunner';
 import type { CompactionSchedule } from './cacheWindow';
+import type { ModelNote } from './modelVoice';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -896,7 +897,13 @@ export type EngineEvent =
   // "thinking" card (animation while collapsed, streaming text when expanded).
   | { type: 'ReasoningDelta'; payload: { content: string; stateId: string }; timestamp: number }
   | { type: 'StateChange'; payload: { from: AgentStateType; to: AgentStateType; stateId: string; reason?: string }; timestamp: number }
-  | { type: 'ToolResult'; payload: { toolName: string; result: ToolResult; duration: number; toolCallId: string; /** 后台委派结算送达（2026-11-18 档二）：同 toolCallId 的委派卡从「后台运行中」结算成真结果，不是新执行（不新开卡、不进失败账/去重游标）。 */ backgroundSettle?: true; /** 同参重派收执的 callId：宿主把那些卡一并结算（产出仍是同一份，不再开新卡）。 */ aliasToolCallIds?: string[] }; timestamp: number }
+  // 结构化模型通知（2026-12-08 P2）：这条结果附带的通知（如 [reuse]）以结构
+  // 传递，界面按 tag/字段渲染人话译文，不再逐行扫描正文猜通知。payload.result
+  // 已被去掉这些通知原文，正文保持工具真实输出。
+  | { type: 'ToolResult'; payload: { toolName: string; result: ToolResult; duration: number; toolCallId: string; /** 后台委派结算送达（2026-11-18 档二）：同 toolCallId 的委派卡从「后台运行中」结算成真结果，不是新执行（不新开卡、不进失败账/去重游标）。 */ backgroundSettle?: true; /** 同参重派收执的 callId：宿主把那些卡一并结算（产出仍是同一份，不再新开卡）。 */ aliasToolCallIds?: string[]; notes?: ModelNote[] }; timestamp: number }
+  // 不属于某条工具结果的模型通知（[write] 写成本、[parallel] 拆分提醒）：生产
+  // 时机在工具结果之后，单独成事件。audience='model' 的通知界面不渲染。
+  | { type: 'ModelNote'; payload: { note: ModelNote; toolCallId?: string }; timestamp: number }
   // 回合中途检查点（2026-11-09 强杀丢会话判例）：工具结果配平进消息账后
   // 发出，payload 是引擎侧此刻的完整会话消息（浅拷贝，含本轮已配对的
   // assistant/tool 行）。GUI 据此节流落盘中间态——强杀最多丢最后一个工具

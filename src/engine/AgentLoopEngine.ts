@@ -16,10 +16,10 @@ import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { createGreenWatch, stopAtGreenEnabled } from '../shared/stopAtGreen';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
-import { modelNote } from '../shared/modelVoice';
+import { buildModelNote, stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
-import { createTurnWriteTracker } from '../shared/parallelNudge';
+import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
 import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge } from '../shared/reasoningNudge';
 import { estimateTextTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
@@ -109,7 +109,7 @@ function isBackgroundCommand(argsJson: string): boolean {
 }
 // 下面四条都是写给模型的运行时通知，不是给人读的句子：一行、键值、无代词无礼貌语
 // （方言规则见 shared/modelVoice）。界面会把同一行翻成一句人话（ui/modelNoteLabel）。
-const DEDUPE_NOTE = modelNote('reuse', [
+const DEDUPE_NOTE = buildModelNote('reuse', [
   ['executed', 'false'],
   ['reason', 'identical-call'],
   ['scope', 'turn'],
@@ -119,7 +119,7 @@ const DEDUPE_NOTE = modelNote('reuse', [
 // 同回合重复命令短路（2026-12-06 用户判例：同一回合重复全量测试/重复跑同一条
 // 命令，只靠提示词纪律治不住）：成功跑过、且之后没有任何成功写入的同一条
 // 命令，再发一次就是重复校验——直接复用上次真实输出。
-const REPEAT_COMMAND_NOTE = modelNote('reuse', [
+const REPEAT_COMMAND_NOTE = buildModelNote('reuse', [
   ['executed', 'false'],
   ['reason', 'ran-this-turn'],
   ['scope', 'turn'],
@@ -129,7 +129,7 @@ const REPEAT_COMMAND_NOTE = modelNote('reuse', [
 // 跨回合重复命令（2026-12-06 第 3 步，灰度）：同一会话里上一回合真跑过、且
 // 之后没有任何改世界的动作，这条命令的输出仍代表当前工作区——复用旧输出，
 // 不再烧一遍 wall time。措辞与同回合同源，只把时间范围讲清楚。
-const SESSION_REPEAT_COMMAND_NOTE = modelNote('reuse', [
+const SESSION_REPEAT_COMMAND_NOTE = buildModelNote('reuse', [
   ['executed', 'false'],
   ['reason', 'ran-earlier-turn'],
   ['scope', 'session'],
@@ -138,7 +138,7 @@ const SESSION_REPEAT_COMMAND_NOTE = modelNote('reuse', [
 ]);
 /** 同回合重复读的说明：内容已经在上一跳的工具结果里，重读一遍只是多付一次 I/O
  *  与一份上下文；要另一段就换 offset/limit，要新内容就先说清为什么要重读。 */
-const REPEAT_READ_NOTE = modelNote('reuse', [
+const REPEAT_READ_NOTE = buildModelNote('reuse', [
   ['executed', 'false'],
   ['reason', 'read-this-turn'],
   ['scope', 'turn'],
@@ -580,6 +580,21 @@ export class AgentLoopEngine {
     // 实例按本次 run 存活——一次构建通常在一个回合内完成，跨回合同路径的重写
     // 由下一回合重新记账（宁可少报一次，也不把上一段会话的账带进新任务）。
     const writeFeedback = writeFeedbackEnabled() ? getWriteFeedbackWatch() : null;
+    // 结构化写入通知（2026-12-08 P2）：一条结果只算一次记账，事件与 messages
+    // 共用同一个 ModelNote——否则 noteModel 的「首次/重写」计数会被调用两次。
+    const writeNoteByCallId = new Map<string, ModelNote | null>();
+    const takeWriteNote = (tr: ExecutedToolResult, call?: ToolCall): ModelNote | null => {
+      if (writeNoteByCallId.has(tr.toolCallId)) return writeNoteByCallId.get(tr.toolCallId) ?? null;
+      const note = writeFeedback && !tr.synthetic
+        ? writeFeedback.noteModel({
+            toolName: tr.toolName,
+            args: call?.function.arguments,
+            success: tr.result.success === true,
+          })
+        : null;
+      writeNoteByCallId.set(tr.toolCallId, note);
+      return note;
+    };
     // 并行提醒的回合账（2026-11-23 收口）：宿主的重复记账已删，统一在这里记。
     const turnWrites = createTurnWriteTracker();
     // 思考体量的回合账（2026-12-06）：单轮 reasoning 越阈 → 下个配平点提醒一次。
@@ -1515,7 +1530,14 @@ export class AgentLoopEngine {
         for await (const step of this.runBatch(toExecute, ctx, budget)) {
           if (step.kind === 'tool') {
             executedResults.push(step.tr);
-            yield { type: 'ToolResult', payload: step.tr, timestamp: Date.now() };
+            const writeNote = takeWriteNote(step.tr, toolCalls.find((c) => c.id === step.tr.toolCallId));
+            yield {
+              type: 'ToolResult',
+              payload: writeNote
+                ? { ...step.tr, notes: [writeNote] }
+                : step.tr,
+              timestamp: Date.now(),
+            };
           } else {
             yield { type: 'SubagentActivity', payload: step.event, timestamp: Date.now() };
           }
@@ -1637,7 +1659,14 @@ export class AgentLoopEngine {
             for await (const step of this.runBatch(retried, ctx, budget)) {
               if (step.kind === 'tool') {
                 executedResults.push(step.tr);
-                yield { type: 'ToolResult', payload: step.tr, timestamp: Date.now() };
+                const writeNote = takeWriteNote(step.tr, toolCalls.find((c) => c.id === step.tr.toolCallId));
+                yield {
+                  type: 'ToolResult',
+                  payload: writeNote
+                    ? { ...step.tr, notes: [writeNote] }
+                    : step.tr,
+                  timestamp: Date.now(),
+                };
               } else {
                 yield { type: 'SubagentActivity', payload: step.event, timestamp: Date.now() };
               }
@@ -1705,21 +1734,27 @@ export class AgentLoopEngine {
         // a failed anchor already re-executed in the second pass and keep
         // their own result.
         const reusedTextByCallId = new Map<string, string | null>();
+        // 与复用正文同源的结构化通知：事件里带结构（人不扫描正文），messages
+        // 里仍带原文（模型照旧读到同一行）。两者由同一次判定产生，不会漂。
+        const reusedNotesByCallId = new Map<string, ModelNote[]>();
         for (const dup of dedupedCalls) {
           // lastExecuted is immutable across the execution above — safe here.
           const snap = lastExecuted && lastExecuted.key === dup.key ? lastExecuted : null;
-          reusedTextByCallId.set(dup.call.id, snap ? `${snap.text}\n\n${DEDUPE_NOTE}` : null);
+          reusedTextByCallId.set(dup.call.id, snap ? `${snap.text}\n\n${DEDUPE_NOTE.raw}` : null);
+          if (snap) reusedNotesByCallId.set(dup.call.id, [DEDUPE_NOTE]);
         }
         // 复用来源可追溯：跨回合命中的结果带 reusedFrom:'session'（UI/遥测据此
         // 把账本复用与真实执行分开计数）；同回合短路不标记，保持旧形状。
         const sessionReusedCallIds = new Set<string>();
         for (const reuse of turnReusedReads) {
-          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_READ_NOTE}`);
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_READ_NOTE.raw}`);
+          reusedNotesByCallId.set(reuse.call.id, [REPEAT_READ_NOTE]);
         }
         for (const reuse of turnReusedCalls) {
           const note = reuse.source === 'session' ? SESSION_REPEAT_COMMAND_NOTE : REPEAT_COMMAND_NOTE;
           if (reuse.source === 'session') sessionReusedCallIds.add(reuse.call.id);
-          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${note}`);
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${note.raw}`);
+          reusedNotesByCallId.set(reuse.call.id, [note]);
         }
         for (const dup of sameRoundDups) {
           const anchor = executedByCallId.get(dup.anchorId);
@@ -1727,7 +1762,8 @@ export class AgentLoopEngine {
           // 后台委派的受理收执同样不复用：它不是产出，同参重派必须真派——
           // 编排器会认出那支还在后台跑，回来一份指向它的收执。
           if (anchor?.result.success && branchOutcomeOf(anchor) === undefined && anchor.result.deferred !== true) {
-            reusedTextByCallId.set(dup.call.id, `${textOfResult(anchor)}\n\n${DEDUPE_NOTE}`);
+            reusedTextByCallId.set(dup.call.id, `${textOfResult(anchor)}\n\n${DEDUPE_NOTE.raw}`);
+            reusedNotesByCallId.set(dup.call.id, [DEDUPE_NOTE]);
           }
         }
         const toolResults: ExecutedToolResult[] = [];
@@ -1759,7 +1795,21 @@ export class AgentLoopEngine {
         const liveEmitted = new Set(executedResults.map((tr) => tr.toolCallId));
         for (const result of toolResults) {
           if (liveEmitted.has(result.toolCallId)) continue;
-          yield { type: 'ToolResult', payload: result, timestamp: Date.now() };
+          const notes = reusedNotesByCallId.get(result.toolCallId);
+          // 事件正文去掉通知原文（人按结构渲染），messages 仍用带原文的版本。
+          const payload = notes?.length
+            ? {
+                ...result,
+                notes,
+                result: {
+                  ...result.result,
+                  result: typeof result.result.result === 'string'
+                    ? stripTrailingNoteLines(result.result.result, notes)
+                    : result.result.result,
+                },
+              }
+            : result;
+          yield { type: 'ToolResult', payload, timestamp: Date.now() };
         }
         // Advance the consecutive-call cursor from the last REAL execution
         // (second-pass retries included). 合成拒绝不进游标：它没碰世界，
@@ -1799,14 +1849,10 @@ export class AgentLoopEngine {
           // 合成结果（同参复用）不算真实写入：去重已经避免了重复执行，再记一次
           // 会把「同一路径第几次写」算错。
           const writeCall = toolCalls.find((c) => c.id === tr.toolCallId);
-          const writeNote = writeFeedback && !tr.synthetic
-            ? writeFeedback.note({
-                toolName: tr.toolName,
-                args: writeCall?.function.arguments,
-                success: tr.result.success === true,
-              })
-            : '';
-          const resultContent = writeNote ? `${resultText}\n\n${writeNote}` : resultText;
+          // 事件已经先算过这一条（completion 顺序）；这里取同一个 memo，保证
+          // 「首次/重写」计数只记一次，但 messages 仍按原始调用顺序装配。
+          const writeNote = takeWriteNote(tr, writeCall);
+          const resultContent = writeNote ? `${resultText}\n\n${writeNote.raw}` : resultText;
           // 同步回合账：委派现身就不再催拆分；同参复用的合成结果不重复记账。
           if (!tr.synthetic) {
             turnWrites.observe(
@@ -1882,10 +1928,15 @@ export class AgentLoopEngine {
         // 不给（体量过阈+零委派），每次配平点拉一次；空串＝无事。
         const parallelNudge = ctx.pullTurnParallelNudge?.();
         if (parallelNudge?.trim()) {
+          // 结构化版本与字符串同源；宿主读走字符串后仍能给人看一条人话。
+          const structuredParallel = takeBuildParallelNudgeNote();
           const note = instructionNote(parallelNudge.trim());
           if (note) {
             messages.push({ role: 'user' as const, content: note, internal: true });
             budget.addTokens(note);
+            if (structuredParallel) {
+              yield { type: 'ModelNote', payload: { note: structuredParallel }, timestamp: Date.now() };
+            }
           }
         }
 

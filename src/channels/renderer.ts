@@ -7,6 +7,7 @@
 // 2) 进度帧可丢（按节流只会发最新快照），最终结果 / 错误不可丢（由 outbox 投递）。
 import type { ChannelCapabilities, OutboundMessage } from './types';
 import type { EngineEvent } from '../shared/types';
+import { isUserFacingEvent } from '../shared/engineEventAudience';
 
 export interface TurnRendererOptions {
   capabilities: ChannelCapabilities;
@@ -52,6 +53,9 @@ export class TurnRenderer {
 
   push(event: EngineEvent): void {
     if (!this.started) this.started = true;
+    // 事件级可见性由 shared/engineEventAudience 统一裁决：内部观测事件不再靠
+    // switch 的 default 顺手忽略，未来新增内部事件也不会被误渲染。
+    if (!isUserFacingEvent(event)) return;
     switch (event.type) {
       case 'TokenDelta': {
         if (event.payload.isToolCall) return;
@@ -66,7 +70,14 @@ export class TurnRenderer {
         return;
       }
       case 'ToolResult': {
+        // 人类面只保留「正在调用 X…」的消失；工具结果正文与结构化通知都不进
+        // IM 聊天流（平台消息成本/噪声，属于有意的过程降级，见 docs/README.md
+        // 的对齐时点）。事件契约仍完整携带，未来平台可自行决定渲染。
         this.toolLine = '';
+        return;
+      }
+      case 'ModelNote': {
+        // 回合级模型通知（写入成本 / 拆分建议）：IM 不渲染，原因同上。
         return;
       }
       case 'Completed': {

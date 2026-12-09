@@ -46,7 +46,7 @@
 | [two-legs-plan-2026-11.md](two-legs-plan-2026-11.md) | 双腿定位（能力供给 × 模型代际）差距判定与 W1–W5 施工计划；含可复现基线（2026-11-03） |
 | [agents-md-design-review.md](agents-md-design-review.md) | AGENTS.md 设计评审：与 Claude Code / opencode 2.x 的加载机制与职责对照，pure 的优缺点与 P0–P2 改进（P0 已落地） |
 | [pure-positioning-audit-2026-11.md](pure-positioning-audit-2026-11.md) | 定位审计（外部视角五维差距扫描，2026-11-04） | 大部分 Phase 建议已是完成时；净增量「模型主导自进化」与 11-03 定调同向，作 P3 候选参考而非施工单 |
-| [model-voice-dual-channel-audit-2026-12.md](model-voice-dual-channel-audit-2026-12.md) | 审计记录（2026-12-08，基线 `6372de0`；待用户定调转施工） | 对内方言 / 对外呈现双通道审计：四层分离的边界、P1 含空格路径崩溃、三端覆盖落差、可见性契约化建议 |
+| [model-voice-dual-channel-audit-2026-12.md](model-voice-dual-channel-audit-2026-12.md) | 审计 + 落地记录（2026-12-08 审，2026-12-09 落 §八） | 对内方言 / 对外呈现双通道：四层边界、含空格路径崩溃、结构通知与可见性契约、译文注册表、回放去方言、渲染矩阵（§8.3） |
 | [evals/ab-short-request-2026-11-20.md](evals/ab-short-request-2026-11-20.md) | 短请求思考档真实任务 A/B（v4.9.6 vs main）：确认不再降档；一次性记录，5 题两档全过、评测集已饱和，下一缺口是验收绿后的停止纪律 |
 | [evals/ab-stop-at-green-2026-11-21.md](evals/ab-stop-at-green-2026-11-21.md) | 验收即停提醒的真实 A/B（`8175fa8`）：300 文件 fixture 两臂绿后回合都是 1，**未测出收益**；长尾需多失败任务形态才能显形 |
 | [evals/turn-progress-baseline-2026-11-21.md](evals/turn-progress-baseline-2026-11-21.md) | 回合级「无进展」基线（`5ac6329`，17 个 fixture）：重复调用几乎不存在（>=3 次 0/17），无写入连中位 3——重复类判据不加、无写入阈值会误报 |

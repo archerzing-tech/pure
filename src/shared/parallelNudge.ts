@@ -11,11 +11,14 @@
 // （sticky，读过即清）。
 // shared 层不碰存储，也不读 i18n（providerSelfHeal 同构）。
 
-import { modelNote } from './modelVoice';
+import { buildModelNote, type ModelNote } from './modelVoice';
 
 const THRESHOLD_BYTES = 24_000;
 
 let pending: string | null = null;
+// 与 pending 同生共死的结构版本：宿主拉走字符串后，引擎仍可取结构化通知发
+// ModelNote 事件（界面渲染人话用）。两者由同一处生产，读即一起清。
+let pendingNote: ModelNote | null = null;
 // 2026-12-06 真机判例（appwall 构建，同一 user 回合 3 次注入）：引擎在每个
 // 工具配平点都会 pull 一次，"读过即清"只保证 pending 不覆盖，不保证同一回合
 // 不再记——10→12→14 个文件的累计体量让每次重记都带着新数字，于是三条近似
@@ -25,19 +28,21 @@ let deliveredThisTurn = false;
 /** 回合边界清场：引擎每次 run 建 tracker 时调用。 */
 export function beginParallelNudgeTurn(): void {
   pending = null;
+  pendingNote = null;
   deliveredThisTurn = false;
 }
 
 /** 回合中途记账：主线 write_file 每次成功后调用。累计越过阈值且本回合尚未
- *  送达过提醒时落一条处方（之后同回合的写入不再触发）。 */
-export function recordMainThreadWriteBytes(bytes: number, files: number): void {
-  if (deliveredThisTurn) return;
-  if (pending !== null) return;
-  if (!(bytes >= THRESHOLD_BYTES)) return;
+ *  送达过提醒时落一条处方（之后同回合的写入不再触发）。返回刚产出的结构化
+ *  通知（没有则 null），供引擎发 ModelNote 事件。 */
+export function recordMainThreadWriteBytes(bytes: number, files: number): ModelNote | null {
+  if (deliveredThisTurn) return null;
+  if (pending !== null) return null;
+  if (!(bytes >= THRESHOLD_BYTES)) return null;
   const kb = Math.round(bytes / 1024);
   // 模型侧方言（见 shared/modelVoice）：只报数字与可执行分支，不劝说。
   // 「每轮都要重读」是这条通知唯一需要模型知道代价的理由，放在 cost 里。
-  pending = modelNote('parallel', [
+  pendingNote = buildModelNote('parallel', [
     ['main_writes', String(files)],
     ['main_bytes', `${kb}KB`],
     ['delegations', '0'],
@@ -46,6 +51,8 @@ export function recordMainThreadWriteBytes(bytes: number, files: number): void {
     ['if_split', 'pin-contract-then-batch-code_editor'],
     ['if_coupled', 'continue-solo'],
   ]);
+  pending = pendingNote.raw;
+  return pendingNote;
 }
 
 /**
@@ -99,8 +106,19 @@ export function takeBuildParallelNudge(): string {
   return p ?? '';
 }
 
+/**
+ * 取走与 `takeBuildParallelNudge` 同一处方的结构化通知（读即清）。宿主已把
+ * 字符串读走时，引擎仍能发一条 ModelNote 事件给人类界面。
+ */
+export function takeBuildParallelNudgeNote(): ModelNote | null {
+  const n = pendingNote;
+  pendingNote = null;
+  return n;
+}
+
 /** 测试与跨回合清场用（进程级状态，flaky-quartet 判例）。 */
 export function resetParallelNudgeForTests(): void {
   pending = null;
+  pendingNote = null;
   deliveredThisTurn = false;
 }

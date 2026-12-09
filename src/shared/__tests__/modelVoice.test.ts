@@ -3,7 +3,16 @@
 // 标签，否则工具输出里恰好长得像通知的行会被从卡片上吞掉。
 
 import { describe, it, expect } from 'bun:test';
-import { isModelNote, modelNote, modelNoteField, splitModelNotes } from '../modelVoice';
+import {
+  buildModelNote,
+  isModelNote,
+  modelNote,
+  modelNoteField,
+  parseModelNoteLine,
+  splitModelNotes,
+  stripTrailingModelNotes,
+  stripTrailingNoteLines,
+} from '../modelVoice';
 
 describe('modelNote', () => {
   it('一行一事实：标签 + 键值对，字段用 · 分隔', () => {
@@ -57,5 +66,51 @@ describe('splitModelNotes', () => {
     expect(isModelNote('[reuse] executed=false')).toBe(true);
     expect(isModelNote('[info] executed=false')).toBe(false);
     expect(isModelNote('[reuse] 这条没有键值对')).toBe(false);
+  });
+});
+
+describe('stripTrailingModelNotes（回放路径）', () => {
+  it('落盘正文尾部的通知原文被去掉，回放不把方言漏给人', () => {
+    const note = modelNote('reuse', [['executed', 'false'], ['reason', 'ran-this-turn']]);
+    const stored = `file now 1200 bytes\n\n${note}`;
+    expect(stripTrailingModelNotes(stored)).toBe('file now 1200 bytes');
+  });
+
+  it('正文中间同形行与白名单外标签都保留', () => {
+    const mid = '[write] path=a.ts · kind=first';
+    const stored = `${mid}\nreal output\n\n[info] code=0`;
+    expect(stripTrailingModelNotes(stored)).toBe(stored);
+  });
+
+  it('没有通知时原样返回（不重排空白）', () => {
+    expect(stripTrailingModelNotes('plain output\n')).toBe('plain output\n');
+  });
+});
+
+describe('结构化通知', () => {
+  it('buildModelNote 保留 tag/字段顺序/原文，默认 audience=user', () => {
+    const note = buildModelNote('reuse', [['executed', 'false'], ['reason', 'identical-call']]);
+    expect(note.tag).toBe('reuse');
+    expect(note.fields).toEqual([['executed', 'false'], ['reason', 'identical-call']]);
+    expect(note.raw).toBe('[reuse] executed=false · reason=identical-call');
+    expect(note.audience).toBe('user');
+    expect(buildModelNote('reuse', [['a', '1']], 'model').audience).toBe('model');
+  });
+
+  it('parseModelNoteLine 还原白名单通知，非白名单返回 undefined', () => {
+    const parsed = parseModelNoteLine('[write] path=a.ts · kb=3KB · kind=rewrite');
+    expect(parsed?.tag).toBe('write');
+    expect(parsed?.fields).toEqual([['path', 'a.ts'], ['kb', '3KB'], ['kind', 'rewrite']]);
+    expect(parseModelNoteLine('[info] code=0')).toBeUndefined();
+    expect(parseModelNoteLine('not a note')).toBeUndefined();
+  });
+
+  it('stripTrailingNoteLines 只去尾部通知，正文中间同形行保留', () => {
+    const note = buildModelNote('reuse', [['executed', 'false'], ['reason', 'identical-call']]);
+    const text = `[reuse] executed=false · reason=identical-call\nreal body\n\n${note.raw}`;
+    const stripped = stripTrailingNoteLines(text, [note]);
+    // 中间那行是工具真实输出，不能被当成通知删掉。
+    expect(stripped).toContain('[reuse] executed=false · reason=identical-call\nreal body');
+    expect(stripped.endsWith(note.raw)).toBe(false);
   });
 });

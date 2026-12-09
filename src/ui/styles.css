@@ -2061,6 +2061,16 @@ body.window-maximized .win-resize-zone { display: none; }
    pure read the draft as (the bubble above keeps the user's own words), so it
    reads as a footnote, not as a warning, with the one action that matters —
    putting the original draft back — sitting next to it. */
+/* 模型侧过程提示（2026-12-08 P2）：写成本、拆分建议这类不属于某张工具卡的
+   通知，翻成一句人话单独成行。与路径修复注脚同一语气——是旁注，不是警告。 */
+.model-note-line {
+  margin: 4px 0 6px;
+  padding-left: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  white-space: pre-wrap;
+}
 .path-repair-note {
   display: flex;
   align-items: baseline;

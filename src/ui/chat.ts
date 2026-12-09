@@ -139,8 +139,8 @@ import { downloadHub } from '../shared/downloadHub';
 import { wireScrollPin, scrollChatToBottomIfPinned, forceScrollToBottom, setScrollPinObservers } from './scrollPin';
 import { isWindowResizing, onWindowResizeSettledOnce } from './windowResizeGate';
 import { createToolRow, updateToolRowArgs, finalizeToolRow, markToolRowStopped, appendToolStreamLine, truncateResultLines, failureResultPreview, formatSubagentTraceLine, isWebSearchLike, toolGridClass, toolDisplayName, extractPartialToolArgs, MAX_LIVE_STREAM_LINES, type ToolRowHandle, type ToolCardKind } from './toolRow';
-import { splitModelNotes } from '../shared/modelVoice';
 import { describeModelNote } from './modelNoteLabel';
+import { stripTrailingModelNotes } from '../shared/modelVoice';
 import { isToolEnabled } from './toolInventory';
 import type { AppSkillEntry } from '../shared/skillFiles';
 import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
@@ -4370,7 +4370,10 @@ export class ChatController {
    *  上的委派结果也擦掉）。原状来源：本进程剔除时留底 → reload 后从已持久化
    *  的 toolExec 回灌 → 兜底取委派卡读数 agentActivities.output（仍非墓碑）。 */
   private toolRowRenderText(callId: string | undefined, content: string): string | undefined {
-    if (!callId || content !== settledBranchCancelNote()) return content || undefined;
+    // 落盘的 tool 消息尾部带着引擎写给模型的方言通知（[reuse]/[write] 那一行）；
+    // 这是要给人看、也要留底给回放的一层，只保留工具真实输出。
+    const visible = stripTrailingModelNotes(content);
+    if (!callId || visible !== settledBranchCancelNote()) return visible || undefined;
     const original = this.strippedBranchOriginals.get(callId);
     if (original !== undefined && original !== settledBranchCancelNote()) return original;
     const branch = this.agentActivities.find((item) => item.callId === callId);
@@ -8475,6 +8478,19 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             );
             break;
           }
+          case 'ModelNote': {
+            // 回合级过程提示（写入成本 / 拆分建议）：不属于某张工具卡，单独一行。
+            // audience='model' 的通知 describeModelNote 返回空串，界面保持安静。
+            const label = describeModelNote(event.payload.note);
+            if (label) {
+              const line = document.createElement('div');
+              line.className = 'model-note-line';
+              line.textContent = label;
+              this.appendToTranscript(line);
+              this.scrollUi(chatEl);
+            }
+            break;
+          }
           case 'ToolResult': {
             if (event.payload.result.success) hasToolSuccess = true;
             // 代执行回合的兑现回写（2026-09-22 重设计）：foldin_* 调用成功
@@ -8530,12 +8546,14 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                     : String(rawResult ?? '')
               : String(rawResult ?? '');
             // 模型侧通知是给模型的方言（[reuse] executed=false · …）：卡片上换成一句
-            // 人话，不把键值串漏给读者。正文只去掉那几行，其余原样。
-            const { body: resultBody, notes: modelNotes } = splitModelNotes(resultTextRaw);
-            const modelNoteLabels = modelNotes.map((note) => describeModelNote(note)).filter(Boolean);
+            // 人话，不把键值串漏给读者。P2 起通知以结构随事件到达，正文零扫描——
+            // 真实工具输出里恰好长得像通知的行不再被误吞。
+            const modelNoteLabels = (event.payload.notes ?? [])
+              .map((note) => describeModelNote(note))
+              .filter(Boolean);
             const resultText = modelNoteLabels.length > 0
-              ? `${modelNoteLabels.join('\n')}\n${resultBody}`.trimEnd()
-              : resultBody;
+              ? `${modelNoteLabels.join('\n')}\n${resultTextRaw}`.trimEnd()
+              : resultTextRaw;
             // 消化笔记登记（2026-10-15）：大结果记 tool+体量，供工具间隔卡与
             // 首字卡点名「正在消化 read_file 的结果」；小结果不值得点名，
             // 不覆盖旧笔记（旧笔记比空笔记信息多）。

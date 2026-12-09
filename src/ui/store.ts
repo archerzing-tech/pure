@@ -20,6 +20,7 @@ import { recordGuiDiagnostic } from './errorLedger';
 import type { ToolDiffData } from './toolDiff';
 import { relocatePreflightNarration } from '../shared/conversation';
 import { stripUserTurnContext } from '../shared/promptLayers';
+import { stripTrailingModelNotes } from '../shared/modelVoice';
 import { mergeFoldWithLogDetailed, parseSessionEvents } from '../shared/sessionEventLog';
 import { chunkMessagesByBytes, createSessionMessageCache, isMessageOffsetMismatch, type MessageWritePlan } from './sessionMessagePersistence';
 
@@ -387,10 +388,13 @@ export function getTranscriptContent(message: Partial<TranscriptEntry>): string 
 export function buildTranscriptToolExec(
   message: Partial<TranscriptEntry>,
 ): ToolExecMeta {
-  const resultText = typeof message.content === 'string' ? message.content : '';
+  const rawResultText = typeof message.content === 'string' ? message.content : '';
+  // 落盘的工具消息正文带着引擎写给模型的通知（[reuse]/[write] 那一行）。回放
+  // 是人看的历史，这里只去掉尾部通知原文；正文中间同形行保持原样。
+  const resultText = stripTrailingModelNotes(rawResultText);
   return {
     toolName: message.toolName || message.toolExec?.toolName || 'tool',
-    success: message.toolExec?.success ?? !/^Error:\s/i.test(resultText),
+    success: message.toolExec?.success ?? !/^Error:\s/i.test(rawResultText),
     duration: message.toolExec?.duration ?? 0,
     args: message.toolExec?.args ?? message.toolCalls?.[0]?.args,
     resultText: message.toolExec?.resultText ?? (resultText || undefined),
