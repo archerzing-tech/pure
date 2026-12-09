@@ -4,7 +4,7 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
-## Unreleased（2026-12-09 交叉复核补强）
+## v4.13.1
 
 **双通道边界从「已落地」收紧到「契约与实现一致」**
 
@@ -12,7 +12,9 @@ v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起�
 
 写入通知的事件侧补了引擎回归测试，GUI 冒烟把「无方言泄漏」扩到工具卡的 `controls` 并把通知译文上屏纳入硬断言。边界定稿另立 `docs/adr-model-voice-dual-channel-2026-12.md`；审计文档的基线、行号、测试例数与旧代码块全部校正，§九列出仍挂账项（CLI/IM 不采集效果度量、grammar 未写、GUI 冒烟真机回归未跑）。
 
-验证：`typecheck`、`lint:conventions` 通过；12 个相关文件 477 pass / 0 fail；全量 `bun test` 9 例 Harness 超时（单跑该文件全绿），与本次改动无关。
+随后审计 ADR 落地时又发现：渲染矩阵把 `StateChange` / `FailurePolicyDecision` / `ContextCompactRetry` / `YieldControl` 与纯内部事件并列为「不渲染」，但 GUI 实际用它们驱动 thinking 卡阶段、重试/压缩文案与回合计数。矩阵按「事件正文」和「状态信号」拆行，决策 4 明确 `audience` 只管内容可见性、不管消费权；`engineEventAudience` 的一行注释同步收窄，测试例数按实际 15 例校正。这轮只动文档与注释，不改运行时行为。
+
+验证：`typecheck`、`lint:conventions` 通过；12 个相关文件 477 pass / 0 fail，ADR 修正后三个方言测试文件 28 pass / 0 fail；全量 `bun test` 9 例 Harness 超时（单跑该文件全绿），与本次改动无关。
 
 ## v4.13.0
 
