@@ -184,7 +184,7 @@ catch (e) { console.log('THROWS:', e.message); }"
 | P2 译文硬编码无注册表 | 已收口 | `ui/modelNoteLabel.ts` 的 `RENDERERS` 是 tag → 人话的唯一事实；测试按 `MODEL_NOTE_TAGS` 断言每个域都有渲染器 |
 | P2 字段名/顺序与承诺不符 | 已对齐 | `modelVoice.ts` 头注释改成实际词表（reuse / write / parallel 三段），不再声称统一 `result/ok/scope` |
 | 回放把方言漏给人 | 本轮修 | `buildTranscriptToolExec` / `projectSessionEvents` / `toolRowRenderText` 三处落盘读侧统一走 `stripTrailingModelNotes`（只去尾部，正文中间同形行保留） |
-| P3 效果度量 | 未做 | 见 §8.5 |
+| P3 效果度量 | 已落 | `shared/noteFollowThrough.ts` + 统计面板与导出；见 §8.5 |
 
 ### 8.2 两套语言的边界（定稿口径）
 
@@ -219,6 +219,6 @@ catch (e) { console.log('THROWS:', e.message); }"
 ### 8.5 未落项（明确挂账）
 
 - ~~**效果度量**~~（已落）：`src/shared/noteFollowThrough.ts` 按「通知投递后 3 次工具调用」计跟做，进统计面板与 JSON/Markdown/CSV 导出。
-- **界面回归**：`bun run smoke:gui-write` 跑一轮真机写文件任务，截图工具卡与终态并断言「文件落盘 / 无方言泄漏」。
+- ~~**界面回归**~~（已落）：`bun run smoke:gui-write` 跑一轮真机写文件任务，截图工具卡与终态并断言「文件落盘 / 无方言泄漏」。
 - **IM 过程可见**：若产品要，消费 `ModelNote` 即可；当前按平台消息成本取舍，保持静默。
 - **提示词结构化**（P3）：按决策边界不加流程句，留给「事实结构化」单独立项。
