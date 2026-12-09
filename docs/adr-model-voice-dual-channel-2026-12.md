@@ -1,6 +1,6 @@
 # ADR：对内方言 / 对外人话的双通道边界
 
-> 状态：**生效（2026-12-09）**。实现基线 `d494e50`；同日交叉复核后的补强见 [双通道审计 §九](model-voice-dual-channel-audit-2026-12.md)。
+> 状态：**生效（2026-12-09）**。实现基线 `d494e50`；同日交叉复核后的补强落在 `6fb59e0`，明细见 [双通道审计 §九](model-voice-dual-channel-audit-2026-12.md)。
 > 本文是边界定稿，不是功能清单；现状与本文冲突时以代码为准。
 
 ## 背景
@@ -12,7 +12,7 @@
 1. **方言只装运行期事实。** 形状 `[tag] k=v · k=v`，一行、值无空白、tag 走白名单 `{reuse, write, parallel}`。读者是模型、每轮重读，所以句子必须短且可枚举。字段命名/顺序以 `src/shared/modelVoice.ts:18-22` 的**逐域词表**为准；不存在跨所有域统一的字段顺序。
 2. **人格、语气、做事方式不进方言。** 它们仍在提示词层，保持英文散文与判据式表达；不新增流程句、不把方言写成更啰嗦的说明书（见 [decision-boundary-2026-11](decision-boundary-2026-11.md)）。
 3. **界面永不显示方言原文。** 引擎以结构（`ToolResult.notes` / `ModelNote`）传递通知，正文不裸吐；事件正文与回放正文只在**尾部**按 `note.raw` 或白名单词法去尾，正文中间同形行按真实输出保留。GUI/CLI 按结构翻人话；未知 tag 给 `ⓘ 系统提示（tag，详情省略）`，不静默丢弃。
-4. **可见性分两级。** 事件级用 `engineEventAudience.ts` 的 `Record<EngineEvent['type'], EventAudience>`（缺键编译报错）；通知级用 `ModelNote.audience`。后者目前是预留字段（无 `'model'` 生产者），但界面与跟做率计数都必须先读它，防止未来纯模型私语被算成一次投递。
+4. **可见性分两级。** 事件级用 `engineEventAudience.ts` 的 `Record<EngineEvent['type'], EventAudience>`（缺键编译报错）；通知级用 `ModelNote.audience`。`audience` 管的是「这条事件本身是不是给人读的内容」，不是「界面能不能消费它」：`internal` 事件（`StateChange` / `FailurePolicyDecision` / `ContextCompactRetry` 等）可以被 GUI 用来驱动 thinking 卡阶段或状态文案，但不得作为正文渲染。通知级 `ModelNote.audience` 目前是预留字段（无 `'model'` 生产者），但界面与跟做率计数都必须先读它，防止未来纯模型私语被算成一次投递。
 5. **思考是对外过程。** 默认展示，不折算成方言；`LLMChunk` 里 reasoning 与 content 物理隔离，不污染对外正文。
 6. **三端不对等是有意降级。** 契约对等，渲染量不对等：GUI 富渲染、CLI `↳ 人话`、IM 按平台消息成本静默。产品承诺的不是"三端看到一样的"，而是"同一结构，谁愿意渲染都能渲染，不需要新通道层"。
 7. **提示词缓存不变量是硬约束。** 不带细则的 system prompt 必须是带细则版本的逐字前缀（`chart.startsWith(chat)`、`paint.startsWith(chat)`）；DSL 不得改回常驻或移到中部。
@@ -26,7 +26,9 @@
 | `ModelNote`（parallel） | 独立旁注行 | 一行 dim | 静默 |
 | `BudgetWarning` | 状态气泡 | 未接 | 静默 |
 | `TransportStatus` / `StreamResuming` / `SubagentActivity` | 已接 | 未接 | 静默 |
-| `SteerInjected` / `ContextCompactRetry` / 其他内部事件 | 不渲染 | 未接 | 静默（audience 早退） |
+| `SteerInjected` / `TurnCheckpoint` | 不渲染（观测 / 落盘） | 未接 | 静默（audience 早退） |
+| `StateChange` / `FailurePolicyDecision` / `ContextCompactRetry` | 不显示事件正文；驱动 thinking 卡阶段 / 重试 / 压缩文案 | 未接 | 静默 |
+| `YieldControl` | 仅更新回合计数 | 未接 | 静默 |
 
 ## 后果与已知缺口
 

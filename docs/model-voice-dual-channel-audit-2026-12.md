@@ -1,6 +1,6 @@
 # 对内方言 / 对外呈现双通道审计（2026-12）
 
-> 状态：**审计 + 落地 + 交叉复核补强记录（2026-12-09）**。审计基线 `6372de0`（「模型侧通知改说方言：一行键值给模型，人话留给界面」，2026-12-08）；落地复核基线 `d494e50`（覆盖 §八涉及的 `5ae5368` / `714b7d4` / `fc74c0f` / `d587b36`）。§九的补强为同日交叉审计后的改动，尚未包含在基线锚内。
+> 状态：**审计 + 落地 + 交叉复核补强记录（2026-12-09）**。审计基线 `6372de0`（「模型侧通知改说方言：一行键值给模型，人话留给界面」，2026-12-08）；落地复核基线 `d494e50`（覆盖 §八涉及的 `5ae5368` / `714b7d4` / `fc74c0f` / `d587b36`）。§九的补强为同日交叉审计后的改动（落在 `6fb59e0`），尚未包含在基线锚内。
 > 读法：§一–七是 **12-08 审计时的快照**，保留作为判据与证据，其中「现状」均指基线 `6372de0`；§八是 12-09 的落地记录；§九是交叉复核后的修正与剩余挂账。文内结论与实现冲突时，以代码为准。
 > 范围：`src/shared/modelVoice.ts`、`src/ui/modelNoteLabel.ts`、`PromptAssembler.ts` / `promptLayers.ts`、`src/ui/chat.ts`、`src/cliRepl.ts`、`src/channels/renderer.ts`、`src/engine/AgentLoopEngine.ts`，以及与呈现/决策边界相关的 `docs/`。
 > 源头：用户提问——「对内用大模型能听懂的方言（效率、准确、无歧义、结果准确），对外用人类看得懂的话（所见即所得、过程清晰、结果显而易见）；审计当前实现是否合适、是否最优」。
@@ -74,7 +74,7 @@
 ## 三、做得好的地方（应当保留）
 
 1. **读者分离是机械保证，不是提示词劝告。** 白名单拆解 + 「绝不把方言漏到卡片上」比在 system prompt 里写「请用人类语言回答」可靠得多。
-2. **方言形状有契约测试锁死（数字已按现行代码校正）**：`src/shared/__tests__/modelVoice.test.ts` **14 例**（一行形状、tag 校验、值含空白抛错、`[info]` 不误吞、结构化通知、回放去尾）；`src/ui/__tests__/modelNoteLabel.test.ts` **8 例**（四种 reason、写入/并行、未知域、`audience=model`、白名单覆盖）；另有 `modelNoteVocabulary.test.ts` 5 例锁字段名与顺序。
+2. **方言形状有契约测试锁死（数字已按现行代码校正）**：`src/shared/__tests__/modelVoice.test.ts` **15 例**（一行形状、tag 校验、值含空白抛错、`[info]` 不误吞、结构化通知、回放去尾、未知 tag 形状兜底）；`src/ui/__tests__/modelNoteLabel.test.ts` **8 例**（四种 reason、写入/并行、未知域、`audience=model`、白名单覆盖）；另有 `modelNoteVocabulary.test.ts` 5 例锁字段名与顺序。
 3. **决策边界干净**：`writeFeedback.ts`、`parallelNudge.ts` 只给事实与可选动作，何时拆归模型；DSL 闸门只注入语法与判据。
 4. **前缀缓存纪律是隐藏骨架，测试已钉死**；把 DSL 改回常驻或移到中部会同时打破「非可视提示词是可视提示词前缀」的不变量。
 5. **GUI 流式所见 = 终稿所得有代码保证**：渲染的是用户看着流进来的 `seg.text`，引擎 `finalOutput` 只作最后一段兜底。
@@ -144,7 +144,7 @@
 - 生产端：`src/shared/writeFeedback.ts:88-93,123-186`、`src/shared/parallelNudge.ts:38-56,101-117`、`src/shared/reuseNotes.ts:14-52`、`src/engine/AgentLoopEngine.ts:545-559,1492-1502,1698-1774,1813-1817,1891-1903`。
 - 装配层：`src/shared/PromptAssembler.ts`、`src/shared/promptLayers.ts`、`docs/decision-boundary-2026-11.md`。
 - 消费端：`src/ui/chat.ts:8048-8062`（BudgetWarning）、`8512-8529`（ModelNote）、`8531-8595`（ToolResult.notes）、`4387-4396`（`toolRowRenderText`）、`src/ui/toolRow.ts:786-796,1106-1114`、`src/cliRepl.ts:654-746`、`src/channels/renderer.ts:54-99`、`src/ui/store.ts:394-411`、`src/ui/transcriptProjection.ts:168-185,330-351`。
-- 测试：`src/shared/__tests__/modelVoice.test.ts`（14 例）、`src/shared/__tests__/modelNoteVocabulary.test.ts`（5 例）、`src/shared/__tests__/noteFollowThrough.test.ts`（9 例）、`src/ui/__tests__/modelNoteLabel.test.ts`（8 例）、`src/ui/__tests__/toolRow.test.ts`、`src/ui/__tests__/store.test.ts`、`src/engine/__tests__/AgentLoopEngine.test.ts`。
+- 测试：`src/shared/__tests__/modelVoice.test.ts`（15 例）、`src/shared/__tests__/modelNoteVocabulary.test.ts`（5 例）、`src/shared/__tests__/noteFollowThrough.test.ts`（9 例）、`src/ui/__tests__/modelNoteLabel.test.ts`（8 例）、`src/ui/__tests__/toolRow.test.ts`、`src/ui/__tests__/store.test.ts`、`src/engine/__tests__/AgentLoopEngine.test.ts`。
 - 冒烟：`scripts/gui-smoke-write.ts`、`package.json` 的 `smoke:gui-write`。
 - 基线提交：`6372de0`（方言刀）、`05bf091`（摘要措辞收敛）；落地 `5ae5368` / `714b7d4` / `fc74c0f` / `d587b36` / `e7e0c95`；复核基线 `d494e50`。
 
@@ -183,7 +183,9 @@
 | BudgetWarning | **状态气泡（已接，§九 B5）** | 未接 | 静默 |
 | TransportStatus / StreamResuming / SubagentActivity | 已接（重连 / 续跑 / 子代理轨道） | 未接 | 静默 |
 | Error | 已接 | 已接 | `kind:'error'` 终态 |
-| SteerInjected / ContextCompactRetry / StateChange / TurnCheckpoint / YieldControl / FailurePolicyDecision | 内部观测，不渲染 | 未接 | 静默（audience=internal 早退） |
+| SteerInjected / TurnCheckpoint | 不渲染（观测 / 落盘） | 未接 | 静默（audience=internal 早退） |
+| StateChange / FailurePolicyDecision / ContextCompactRetry | 不显示事件正文；驱动 thinking 卡阶段 / 重试 / 压缩文案 | 未接 | 静默 |
+| YieldControl | 仅更新回合计数 | 未接 | 静默 |
 
 三端不追求对等：平台能力不同，降级是有意的；对等的是**事件契约**——同一结构，谁愿意渲染都能渲染，不需要新通道层。事件级 `audience` 表见 `src/shared/engineEventAudience.ts`。
 
@@ -218,8 +220,9 @@
 | B6 | 字符串路径的未知 tag 被 `parseModelNoteLine` 白名单挡掉，`describeModelNote` 静默返回 `''` | **已修**：新增 `parseNoteLineShape` 只认形状，字符串路径兜底出 `UNKNOWN` | `modelVoice.ts:100-117`、`modelNoteLabel.ts:19,102-117`、`modelVoice.test.ts`、`modelNoteLabel.test.ts` |
 | B7 | GUI 冒烟「无方言泄漏」只扫 AX `texts`，不扫 `controls`；`noteLabelSeen` 非硬断言 | **已修脚本**：`texts + controls` 合并扫，`noteLabelSeen` 进 `ok`；**真机未跑**（需 macOS 前台 + AX/屏幕录制权限） | `scripts/gui-smoke-write.ts` |
 | B8 | 词表头注释的跨域伞式顺序与实际不符（reuse 的 `reason` 在 `scope` 前；rewrite 无 `cost`） | **文档收窄**：§8.1 改成「逐域已锁，伞式顺序不成立」；代码头注释已是逐域词表，未再改代码 | `modelVoice.ts:14-22` |
-| B9 | 文档数字/行号/旧代码块过时（测试 8/3 实为 14/8、`splitModelNotes` 片段已退役、i18n 行号漂移） | **本文已全量校正**（§三、§七、§2.1） | 本文件 |
+| B9 | 文档数字/行号/旧代码块过时（测试 8/3 实为 14/8，B6 补例后现为 15/8；`splitModelNotes` 片段已退役、i18n 行号漂移） | **本文已全量校正**（§三、§七、§2.1） | 本文件 |
 | B10 | §五建议 #3 的 ADR 未落 | **已补**：新建 `docs/adr-model-voice-dual-channel-2026-12.md`，`docs/README.md` 加索引 | 两份文档 |
+| B11 | ADR 渲染矩阵把 `StateChange` / `FailurePolicyDecision` / `ContextCompactRetry` / `YieldControl` 与纯内部事件并列为「不渲染」，与 GUI 实际驱动 thinking 卡阶段、重试/压缩文案及回合计数冲突；决策 4 的 `audience` 语义也未说清「内容可见性 vs 消费权」 | **文档修正**：矩阵按「事件正文」与「状态信号」拆行；决策 4 明确 `audience` 只管内容可见性、不管消费权；基线锚补 `6fb59e0`；`engineEventAudience` 注释同步收窄 | 本文 §8.3、ADR 决策 4 与矩阵、`engineEventAudience.ts:14` |
 
 ## 十、当前状态总表（一句话版）
 

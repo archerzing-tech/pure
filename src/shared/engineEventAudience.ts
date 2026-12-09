@@ -11,7 +11,7 @@
 
 import type { EngineEvent } from './types';
 
-/** user = 人类界面（GUI/CLI/IM 按各自能力渲染）；internal = 只给观测/测试。 */
+/** user = 人类界面（GUI/CLI/IM 按各自能力渲染）；internal = 不是给人读的内容事件（仍可驱动状态 UI 或遥测）。 */
 export type EventAudience = 'user' | 'internal';
 
 const EVENT_AUDIENCE: Record<EngineEvent['type'], EventAudience> = {
