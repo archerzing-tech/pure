@@ -88,6 +88,23 @@ describe('session ledger · 协议与素材（第 4 期刀 4/5）', () => {
     expect(assembly.budget.includedFragmentIds).toContain('language_directive');
     expect(assembly.budget.omittedFragmentIds).not.toContain('language_directive');
   });
+
+  it('未显式给指令时按请求文本兜底：中文提问→中文思考，显式指令优先', () => {
+    // 2026-12-09 回归锚：11-06 把指令搬进 user-turn 后三个装配调用点都没接线，
+    // 指令从那天起没进过请求（真机：中文提问、thinking 整段英文）。兜底放在
+    // assemble 里，任何新 surface 都不会再漏。
+    const zh = assembler.assemble({ surface: 'gui', capabilities: 'capabilities' }, '帮我修一下这个空指针');
+    expect(zh.userPrompt).toContain('用中文思考与输出');
+    const en = assembler.assemble({ surface: 'gui', capabilities: 'capabilities' }, 'Please fix this null pointer for me');
+    expect(en.userPrompt).toContain('Think and answer in English');
+    const explicit = assembler.assemble(
+      { surface: 'gui', capabilities: 'capabilities' },
+      '帮我修一下这个空指针',
+      { languageDirective: 'CUSTOM-DIRECTIVE' },
+    );
+    expect(explicit.userPrompt).toContain('CUSTOM-DIRECTIVE');
+    expect(explicit.userPrompt).not.toContain('用中文思考与输出');
+  });
 });
 
 describe('output_style · 折叠长引用素材(details 卡)', () => {
@@ -669,7 +686,9 @@ describe('PromptAssembler', () => {
     expect(assembly.budget.includedFragmentIds).toContain('user_request');
     expect(assembly.budget.omittedFragmentIds).toContain('skills');
     expect(assembly.budget.omittedFragmentIds).toContain('plan');
-    expect(assembly.userPrompt).toBe('do the task');
+    // 语言指令由装配层兜底注入（2026-12-09）：英文请求 → 英文思考指令，与请求正文同在。
+    expect(assembly.userPrompt).toContain('do the task');
+    expect(assembly.userPrompt).toContain('Think and answer in English');
   });
 
   it('charges tool schemas against the provider window without duplicating them in system text', () => {

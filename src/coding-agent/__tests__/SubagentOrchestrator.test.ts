@@ -96,6 +96,32 @@ describe('SubagentOrchestrator', () => {
     expect(typeof sub.duration).toBe('number');
   });
 
+  it('子 agent 的 user prompt 带语言指令：按委派任务原文判定（子 agent 不走 turnRoute）', async () => {
+    const seen: Message[][] = [];
+    const llm: LLMAdapter = {
+      async *stream(messages: Message[]) {
+        seen.push([...messages]);
+        yield { type: 'done' as const, content: 'ok', toolCalls: [] };
+      },
+      async complete() {
+        return { content: 'ok', toolCalls: [] };
+      },
+    };
+    const orch = new SubagentOrchestrator({
+      llm,
+      parentTools: stubAdapter,
+      parentToolsDefs: [],
+      defaultBudget: BUDGET,
+    });
+    orch.register(subagentDef('test_researcher'));
+    const result = await orch.execute(toolCall('test_researcher', { prompt: '帮我调研一下这个方案的两处取舍' }));
+    expect(result.success).toBe(true);
+    const userTexts = seen.flat().filter((m) => m.role === 'user').map((m) => String(m.content));
+    // 中文任务 → 中文思考指令；英文任务不该被塞中文尾巴。
+    expect(userTexts.some((t) => t.includes('用中文思考与输出'))).toBe(true);
+    expect(userTexts.every((t) => !t.includes('Think and answer in English'))).toBe(true);
+  });
+
   it('emits live progress events (start / state / done) keyed by the parent call id', async () => {
     const seen: SubagentActivity[] = [];
     const progress: SubagentProgress = {

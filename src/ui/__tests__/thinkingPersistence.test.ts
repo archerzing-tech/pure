@@ -76,4 +76,15 @@ describe('stored thinking replay', () => {
       resultText: 'Error: permission denied',
     });
   });
+
+  it('strips a trailing model dialect note from stored tool bodies', () => {
+    // 旧档（或换墓碑前留底）的正文尾部可能还带着 [write] 那行：造 meta 时就去尾，
+    // 与 buildTranscriptToolExec 同口径。
+    const exec = buildStoredToolExec({
+      role: 'tool',
+      content: 'Wrote 7000 bytes\n\n[write] path=src/a.ts · chars=7000 · kb=7KB · kind=first · cost=x · next=y',
+      name: 'write_file',
+    });
+    expect(exec.resultText).toBe('Wrote 7000 bytes');
+  });
 });

@@ -828,7 +828,9 @@ export function buildStoredToolExec(
   message: Partial<StoredMessage>,
   call?: StoredToolCallInfo,
 ): ToolExecMeta {
-  const resultText = typeof message.content === 'string' ? message.content : '';
+  // 与 buildTranscriptToolExec 同一道闸：落盘正文的尾部可能还留着模型方言通知
+  // （旧档，或换墓碑前留底的原文）。造 meta 时就去尾，别指望每个渲染端都记得洗。
+  const resultText = stripTrailingModelNotes(typeof message.content === 'string' ? message.content : '');
   const toolName = message.name || call?.toolName || 'tool';
   return {
     toolName,

@@ -7,6 +7,7 @@ import {
 } from './providers';
 import type { ToolDefinition } from './types';
 import { closeDanglingFence } from './fenceHygiene';
+import { detectReplyLanguage, replyLanguageDirective } from './langDetect';
 import { activeCharacterCore, activeCharacterExpression } from '../character';
 import { promptObservability, promptVersion, type PromptObservability } from './promptObservability';
 import {
@@ -791,6 +792,13 @@ export class PromptAssembler {
   }
 
   assemble(context: PromptAssemblyContext, userText?: string, userContext: UserTurnContext = {}): PromptAssembly {
+    // 语言指令兜底（2026-12-09 真机判例）：11-06 把指令搬进 user-turn 之后，三个
+    // 装配调用点（GUI / CLI / 通道）都没把它传进来，指令从那天起就没进过请求——
+    // 表现是中文提问、thinking 整段英文。放在装配层而不是各调用点，新 surface
+    // 不会再漏接；调用方显式给的指令仍然优先。
+    const turnContext: UserTurnContext = userContext.languageDirective || !userText
+      ? userContext
+      : { ...userContext, languageDirective: replyLanguageDirective(detectReplyLanguage(userText)) };
     const budget = resolvePromptBudget(context.budget);
     const estimatedToolTokens = estimateToolDefinitionTokens(context.toolDefinitions);
     const messageBudget = Math.max(1, budget.availableInputTokens - estimatedToolTokens);
@@ -801,7 +809,7 @@ export class PromptAssembler {
       ? { prompt: undefined, fragments: [] as PromptFragment[], omitted: [] as string[] }
       : composeSelectedUserPrompt(
           userText,
-          userContext,
+          turnContext,
           Math.max(1, messageBudget - systemTokens),
         );
     const userTokens = userSelection.prompt ? estimatePromptTokens(userSelection.prompt) : 0;

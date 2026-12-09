@@ -47,6 +47,16 @@ describe('DEFAULT_AGENTS_MD parity', () => {
     expect(script).toContain('src-tauri/AGENTS.md');
     expect(script).not.toContain('`${ROOT}AGENTS.md`');
   });
+
+  it('生成脚本用 fileURLToPath 解析根目录（Windows 判例：URL.pathname 给 /D:/ 前缀，脚本 ENOENT）', () => {
+    // 2026-12-09：脚本用 URL.pathname 时在 Windows 上直接退出，模板改了孪生
+    // 文件却从没重生过——GUI 按旧版孪生把用户全局文件降级，下一次 CLI 又升
+    // 回 v4，两边拉锯，几乎每次启动都打印「默认约定已更新」。
+    const root = join(import.meta.dir, '..', '..', '..');
+    const script = readFileSync(join(root, 'scripts', 'sync-default-agents-md.ts'), 'utf8');
+    expect(script).toContain('fileURLToPath(new URL(');
+    expect(script).not.toContain('.pathname;');
+  });
 });
 
 describe('conventions merge (two-layer AGENTS.md)', () => {
@@ -286,6 +296,16 @@ describe('default upgrade (version marker + seed state)', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('升级基线带版本号（GUI 若先剥掉头部标记，基线就成了 v0）', () => {
+    // 2026-12-09 拉锯判例：GUI 侧曾把默认文本先 stripDefaultMarkers 再传进来，
+    // 版本读不到 → 基线写 v0，与 CLI 写的 v4 来回覆盖。
+    const v7 = '<!-- pure:default version=7 -->\n## 语言\n\nv7 language';
+    const result = upgradeSeededAgentsMd('## 语言\n\nold', v7, { version: 6, sections: { 语言: '## 语言\n\nold' } });
+    expect(result.version).toBe(7);
+    expect(result.state.version).toBe(7);
+    expect(result.adopted).toContain('语言');
   });
 });
 

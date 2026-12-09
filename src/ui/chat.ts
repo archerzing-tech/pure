@@ -1017,7 +1017,10 @@ async function readGuiConventions(userWorkspace?: string, mentionText?: string):
     // logic as the CLI's syncSeededAgentsMd; the renderer cannot reach
     // node:fs, so the I/O goes through invoke. Best-effort throughout: a
     // read-only home must never break prompt assembly.
-    const appDefault = stripDefaultMarkers(appMd?.text ?? DEFAULT_AGENTS_MD);
+    // 不能先 stripDefaultMarkers：升级函数要从同一段文本里读版本号，剥掉标记会让
+    // GUI 把基线写成 v0，和 CLI 写的 v4 来回覆盖——两边都判定「有更新」，每次
+    // 启动都打印/重写一遍（2026-12-09 乒乓判例）。1、2 分隔线由 upgrade 内部剥。
+    const appDefault = appMd?.text ?? DEFAULT_AGENTS_MD;
     let effectiveGlobal = globalMd?.text ?? null;
     try {
       const stateRaw = await invoke<string>('read_file', {
@@ -4389,10 +4392,17 @@ export class ChatController {
     // 这是要给人看、也要留底给回放的一层，只保留工具真实输出。
     const visible = stripTrailingModelNotes(content);
     if (!callId || visible !== settledBranchCancelNote()) return visible || undefined;
+    // 留底是换墓碑**之前**的整段原文，尾部同样可能带着引擎写给模型的方言通知
+    // （[reuse]/[write] 那一行）。回退分支不重走去尾，就等于在「界面永不显示
+    // 方言原文」上开了个窄口：这行既进工具卡，也随落盘结果被持久化。委派卡
+    // 读数同一口径处理。
     const original = this.strippedBranchOriginals.get(callId);
-    if (original !== undefined && original !== settledBranchCancelNote()) return original;
+    const originalVisible = original === undefined ? undefined : stripTrailingModelNotes(original);
+    if (originalVisible !== undefined && originalVisible !== settledBranchCancelNote()) {
+      return originalVisible || undefined;
+    }
     const branch = this.agentActivities.find((item) => item.callId === callId);
-    return branch?.output || undefined;
+    return branch?.output ? stripTrailingModelNotes(branch.output) || undefined : undefined;
   }
 
   /** 回合收尾/下一轮装配的补剔（缺口②）：this.messages 是**回合级**重建的

@@ -73,4 +73,16 @@ describe('replyLanguageDirective（user-turn 注入指令）', () => {
     expect(replyLanguageDirective('zh')).toContain('中文');
     expect(replyLanguageDirective('en')).toContain('English');
   });
+
+  it('指令是可核查约束，不是一句祈使：首句语言 + 术语照抄', () => {
+    // 真机判例：单句软指令拦不住 reasoning 跑英文（中文提问、thinking 整段英文）。
+    // 这里锁住三条可回读的验收条件，改文案时不能把它们删掉。
+    const zh = replyLanguageDirective('zh');
+    expect(zh).toContain('第一句');
+    expect(zh).toContain('照抄');
+    expect(zh).toContain('思考');
+    const en = replyLanguageDirective('en');
+    expect(en).toContain('start the reasoning');
+    expect(en).toContain('verbatim');
+  });
 });

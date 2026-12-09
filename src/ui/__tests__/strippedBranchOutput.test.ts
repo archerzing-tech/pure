@@ -334,6 +334,18 @@ describe('B · 四通道整体离场，渲染通道不动', () => {
     expect(chat.agentActivities[0].output).toBe(ORIGINAL_OUTPUT);
     expect(chat.toolRowRenderText(CALL, settledBranchCancelNote())).toBe(ORIGINAL_OUTPUT);
   });
+
+  it('渲染留底尾部带方言通知时同样去尾：回退分支不把方言原文漏到卡片', () => {
+    const chat = makeChat();
+    withFourChannelsPresent(chat);
+    // 引擎写进 messages 的 tool 正文尾部带着 [reuse] 那一行；剔除时留底的是原文，
+    // 回退分支必须和正常分支过同一道闸（双通道审计：界面永不显示方言原文）。
+    const withNote = `${ORIGINAL_OUTPUT}\n\n[reuse] executed=false · reason=identical-call · scope=turn · workspace_changed=false · next=change-args-or-state-why`;
+    chat.messages = settledMessages(CALL, withNote);
+    chat.stripSettledBranchOutput(CALL);
+    expect(chat.strippedBranchOriginals.get(CALL)).toBe(withNote);
+    expect(chat.toolRowRenderText(CALL, settledBranchCancelNote())).toBe(ORIGINAL_OUTPUT);
+  });
 });
 
 describe('C · 时序：同回合/迟到/缺账都在装配点兑现', () => {

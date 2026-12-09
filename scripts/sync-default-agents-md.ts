@@ -9,8 +9,12 @@
 // 用法：bun run agents:sync
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('../', import.meta.url).pathname;
+// 用 fileURLToPath 而不是 URL.pathname：Windows 上后者给 `/D:/...`，拼出来的
+// 路径打不开，脚本直接 ENOENT——模板改了、孪生文件却从没重新生成过，GUI 读到
+// 旧版默认又把它同步进用户全局文件，和 CLI 的 v4 来回拉锯（2026-12-09 判例）。
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TEMPLATE = `${ROOT}templates/default-agents.md`;
 const OUT_TS = `${ROOT}src/shared/defaultAgentsMd.ts`;
 const OUT_TAURI = `${ROOT}src-tauri/AGENTS.md`;
