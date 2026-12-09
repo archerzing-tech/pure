@@ -312,6 +312,11 @@ export interface ToolExecMeta {
    */
   resultText?: string;
   /**
+   * 模型侧通知的界面译文（一行，2026-12-09）。折叠态摘要行直接显示它，
+   * 重放不用再扫正文；旧快照没有这个字段，卡片就保持安静。
+   */
+  noteLabel?: string;
+  /**
    * Generated images for `resultKind: 'image'` (the generate_image tool).
    * Desktop generations persist only the content-addressed disk `path` — the
    * MB-scale base64 never enters the snapshot; replay renders from disk via

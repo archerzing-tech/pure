@@ -2407,6 +2407,9 @@ body.window-maximized .win-resize-zone { display: none; }
   cursor: pointer;
   padding: 7px 0;
   display: flex;
+  /* 通知摘要（.tool-row-note）靠 flex-basis:100% 换到第二行；不换行时它会被
+     挤成一条不可读的窄条。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   user-select: none;
@@ -2474,6 +2477,21 @@ body.window-maximized .win-resize-zone { display: none; }
      first, then the args, never the other way round. */
   flex: 1 1 auto;
   min-width: 0;
+}
+/* 模型侧通知的人话摘要：独占摘要行第二行，折叠态也可见。左缩进对齐到工具名
+   （箭头 14px + gap 8px），否则它看起来像另一张卡的开头。 */
+.tool-row-note {
+  flex: 1 0 100%;
+  padding-left: 22px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tool-row-note[hidden] {
+  display: none;
 }
 .tool-row-status {
   margin-left: auto;

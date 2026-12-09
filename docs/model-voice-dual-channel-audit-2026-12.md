@@ -200,8 +200,8 @@ catch (e) { console.log('THROWS:', e.message); }"
 | TokenDelta / ReasoningDelta | 流式正文 / thinking 卡 | 流式 / 原地重绘 | 文本流 / 不展示 |
 | ToolStarted | 工具卡 | `🔧 tool` 行 | `正在调用 X…` |
 | ToolResult 正文 | 工具卡 | 只打失败原因 | 静默（清空进度行） |
-| ToolResult.notes（reuse） | 卡首行人话 | `↳ 人话` | 静默 |
-| ToolResult.notes（write） | 卡首行人话 | `↳ 人话` | 静默 |
+| ToolResult.notes（reuse） | 摘要行人话（折叠态可见） | `↳ 人话` | 静默 |
+| ToolResult.notes（write） | 摘要行人话（折叠态可见） | `↳ 人话` | 静默 |
 | ModelNote（parallel） | 独立旁注行 | 一行 dim | 静默 |
 | BudgetWarning / SteerInjected | 未接（内部） | 未接 | 静默 |
 
@@ -218,6 +218,7 @@ catch (e) { console.log('THROWS:', e.message); }"
 
 ### 8.5 未落项（明确挂账）
 
-- **效果度量**：note 投递后模型是否真改用 `edit_file` / 真委派，需要真机 A/B。建议统计面板加两列（write note 触达数、其后 3 次工具调用内 edit_file 占比），不阻塞本轮。
+- ~~**效果度量**~~（已落）：`src/shared/noteFollowThrough.ts` 按「通知投递后 3 次工具调用」计跟做，进统计面板与 JSON/Markdown/CSV 导出。
+- **界面回归**：`bun run smoke:gui-write` 跑一轮真机写文件任务，截图工具卡与终态并断言「文件落盘 / 无方言泄漏」。
 - **IM 过程可见**：若产品要，消费 `ModelNote` 即可；当前按平台消息成本取舍，保持静默。
 - **提示词结构化**（P3）：按决策边界不加流程句，留给「事实结构化」单独立项。

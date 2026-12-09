@@ -255,6 +255,9 @@ export interface ToolRowResultMeta {
    * after the result wipe so finalize never shrinks the panel, and by session
    * replay so restored delegation cards show the same run narrative. */
   subagentTrace?: string[];
+  /** 模型侧通知的界面译文（一行）。折叠态摘要行直接显示它；会话重放从
+   *  ToolExecMeta 同名字段继承，旧快照没有就保持安静。 */
+  noteLabel?: string;
 }
 
 export interface ToolRowHandle {
@@ -265,6 +268,8 @@ export interface ToolRowHandle {
   inputSection: HTMLElement;
   resultEl: HTMLElement;
   expandButton: HTMLButtonElement;
+  /** 折叠态也可见的一行人话摘要（模型侧通知的译文）；无通知时 hidden。 */
+  noteEl: HTMLElement;
   toolName: string;
   // The card's interior scroll window (.tool-row-scroll — Input+Output live
   // in it). appendToolStreamLine follow-tails it while a sub-agent's trace
@@ -778,7 +783,17 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
     setToolRowExpanded(handle, !handle.el.classList.contains('tool-row-expanded'));
   });
 
-  summary.append(...summaryItems, argsEl, statusEl, expandButton);
+  // 模型侧通知的人话摘要（写入成本 / 复用原因 / 拆分建议）。放在 summary 里
+  // 而不是 Output 面板：折叠态也要看得到——译文藏在 7000 字符的 INPUT 下面
+  // 等于没有（2026-12-09 真机核对）。flex-basis:100% 让它独占一行。
+  // 用 span 而不是 div：WKWebView 只把 summary 里的内联文本汇进
+  // AXDisclosureTriangle 的标题，块级子元素整段不进无障碍树，GUI 冒烟就看不见
+  // 这行译文（2026-12-09 实测）。换行由 CSS 的 flex-basis 负责。
+  const noteEl = document.createElement('span');
+  noteEl.className = 'tool-row-note';
+  noteEl.hidden = true;
+
+  summary.append(...summaryItems, argsEl, statusEl, expandButton, noteEl);
 
   const body = document.createElement('div');
   body.className = 'tool-row-body';
@@ -864,7 +879,7 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
   // input/output as it executes; clicking the summary still toggles it.
   if (shouldExpandToolRowInitially(toolName)) details.open = true;
 
-  const handle: ToolRowHandle = { el: wrapper, details, statusEl, argsEl, inputSection, resultEl, expandButton, toolName, scrollEl: scroll };
+  const handle: ToolRowHandle = { el: wrapper, details, statusEl, argsEl, inputSection, resultEl, expandButton, noteEl, toolName, scrollEl: scroll };
   startElapsedTicker(handle);
   return handle;
 }
@@ -1086,6 +1101,16 @@ export function finalizeToolRow(row: ToolRowHandle, meta: ToolRowResultMeta): vo
     if (!meta.success && meta.resultText) {
       row.details.title = meta.resultText.slice(0, 300);
     }
+  }
+
+  // 折叠态摘要行：有译文就显示，重入结算时旧译文必须清掉（同一张卡可能先
+  // 挂起后结算，不能留着上一轮的提醒）。
+  if (meta.noteLabel) {
+    row.noteEl.textContent = meta.noteLabel;
+    row.noteEl.hidden = false;
+  } else {
+    row.noteEl.textContent = '';
+    row.noteEl.hidden = true;
   }
 
   // Result body (clear first so double-invocation never duplicates output)

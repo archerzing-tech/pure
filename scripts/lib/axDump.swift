@@ -5,7 +5,7 @@
 //
 // 编译：swiftc -O scripts/lib/axDump.swift -o /tmp/pure-ax-dump
 // 用法：/tmp/pure-ax-dump <appName>
-// 输出：{"texts":["..."],"areas":[{"x":0,"y":0,"w":0,"h":0,"focused":false,"value":"..."}]}
+// 输出：{"texts":["..."],"areas":[{"x":0,"y":0,"w":0,"h":0,"focused":false,"value":"..."}],"controls":["..."]}
 //
 // 窗口被别的 app 盖住时 WKWebView 的 AX 树会疲劳（偶尔整棵读空），调用方需要在每次
 // 读之前把目标 app 抬到前台——这份工具只负责读，不负责抢焦点。
@@ -44,6 +44,10 @@ func boolAttribute(_ element: AXUIElement, _ name: String) -> Bool? {
 
 var texts: [String] = []
 var areas: [[String: Any]] = []
+/// 摘要行 / 卡片按钮的标题与描述。工具卡的 <summary> 在 AX 里是一个
+/// AXDisclosureTriangle，正文不在 AXStaticText 里；冒烟脚本要靠这条判断卡片是否
+/// 上屏、折叠态摘要行写了什么。
+var controls: [String] = []
 /// 窗口外框。AX 会把隐藏的设置面板、离屏会话列表也报上来，只有带真实 frame 的节点
 /// 才算「屏幕上看得见」；设置面板收起后没有几何信息，正好被这条挡掉。
 var windowBounds = CGRect.zero
@@ -60,6 +64,12 @@ func walk(_ element: AXUIElement, depth: Int) {
     let role = stringAttribute(element, kAXRoleAttribute) ?? ""
     if role == kAXStaticTextRole {
         if isOnScreen(element), let value = stringAttribute(element, kAXValueAttribute) { texts.append(value) }
+    } else if role == kAXDisclosureTriangleRole || role == kAXButtonRole {
+        if isOnScreen(element) {
+            let title = stringAttribute(element, kAXTitleAttribute) ?? ""
+            let desc = stringAttribute(element, kAXDescriptionAttribute) ?? ""
+            if !title.isEmpty || !desc.isEmpty { controls.append(title.isEmpty ? desc : desc.isEmpty ? title : "\(title) | \(desc)") }
+        }
     } else if role == kAXTextAreaRole {
         let point = pointAttribute(element, kAXPositionAttribute) ?? .zero
         let size = sizeAttribute(element, kAXSizeAttribute) ?? .zero
@@ -106,7 +116,10 @@ walk(window, depth: 20)
 var seen = Set<String>()
 let uniqueTexts = texts.filter { seen.insert($0).inserted }
 
-let payload: [String: Any] = ["texts": uniqueTexts, "areas": areas]
+let uniqueControls = controls.reduce(into: [String]()) { acc, item in
+    if !acc.contains(item) { acc.append(item) }
+}
+let payload: [String: Any] = ["texts": uniqueTexts, "areas": areas, "controls": uniqueControls]
 guard let data = try? JSONSerialization.data(withJSONObject: payload),
       let json = String(data: data, encoding: .utf8) else {
     FileHandle.standardError.write("failed to encode json\n".data(using: .utf8)!)

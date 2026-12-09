@@ -1645,6 +1645,28 @@ describe('后台委派卡面三态', () => {
     }
   });
 
+  it('通知译文进摘要行：折叠态可见，重入结算时旧译文被清掉', () => {
+    const restore = installFakeDocument();
+    try {
+      const row = createToolRow('write_file', { path: 'a.ts' });
+      expect(row.noteEl.hidden).toBe(true);
+      finalizeToolRow(row, {
+        success: true,
+        duration: 900,
+        resultText: 'Wrote 3KB',
+        noteLabel: '✎ 整篇重写：a.ts 之前已有内容',
+      });
+      expect(row.noteEl.hidden).toBe(false);
+      expect(row.noteEl.textContent).toContain('整篇重写');
+      // 同一张卡再结算一次（后台委派）：上一轮的提醒不能留在摘要行上。
+      finalizeToolRow(row, { success: true, duration: 1200, resultText: 'done' });
+      expect(row.noteEl.hidden).toBe(true);
+      expect(row.noteEl.textContent).toBe('');
+    } finally {
+      restore();
+    }
+  });
+
   it('进程退出带走：灰态「已中断」，不是成功也不是失败', () => {
     const restore = installFakeDocument();
     try {

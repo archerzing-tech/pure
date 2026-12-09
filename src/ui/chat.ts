@@ -8568,12 +8568,14 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 模型侧通知是给模型的方言（[reuse] executed=false · …）：卡片上换成一句
             // 人话，不把键值串漏给读者。P2 起通知以结构随事件到达，正文零扫描——
             // 真实工具输出里恰好长得像通知的行不再被误吞。
+            //
+            // 译文进摘要行（.tool-row-note）而不是拼在 Output 前面：写入卡的
+            // INPUT 动辄几千字符，把提醒顶到视口外等于没写（2026-12-09 真机）。
             const modelNoteLabels = (event.payload.notes ?? [])
               .map((note) => describeModelNote(note))
               .filter(Boolean);
-            const resultText = modelNoteLabels.length > 0
-              ? `${modelNoteLabels.join('\n')}\n${resultTextRaw}`.trimEnd()
-              : resultTextRaw;
+            const noteLabel = modelNoteLabels.join(' · ');
+            const resultText = resultTextRaw;
             // 消化笔记登记（2026-10-15）：大结果记 tool+体量，供工具间隔卡与
             // 首字卡点名「正在消化 read_file 的结果」；小结果不值得点名，
             // 不覆盖旧笔记（旧笔记比空笔记信息多）。
@@ -8686,6 +8688,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               resultImages,
               resultDiff,
               resultText: resultPreview,
+              noteLabel: noteLabel || undefined,
               subagentTrace: subagentTraceByCall.get(event.payload.toolCallId),
               // 工作台跨链：恢复重放据此重建「工作台 ↗」入口（仅委派工具；
               // 旧快照无此字段=无入口，优雅降级）。
@@ -8810,6 +8813,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 resultItems,
                 resultImages,
                 resultText: resultPreview,
+                noteLabel: noteLabel || undefined,
                 // A deduped repeat has no trace of its own — fall back to the
                 // lines this collapsed card already streamed, so the synthetic
                 // finalize doesn't wipe them.
@@ -8843,6 +8847,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                     resultItems,
                     resultImages,
                     resultText: resultPreview,
+                    noteLabel: noteLabel || undefined,
                     subagentTrace: subagentTraceByCall.get(aliasId) ?? aliasRow.subagentTrace,
                   });
                   detachedRows.delete(aliasId);
