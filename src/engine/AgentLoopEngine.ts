@@ -1890,12 +1890,14 @@ export class AgentLoopEngine {
         // 不给（体量过阈+零委派），每次配平点拉一次；空串＝无事。
         const parallelNudge = ctx.pullTurnParallelNudge?.();
         if (parallelNudge?.trim()) {
-          // 结构化版本与字符串同源；宿主读走字符串后仍能给人看一条人话。
-          const structuredParallel = takeBuildParallelNudgeNote();
+          // 节流先于取结构：instructionNote 返回空串时不能把 pendingNote 读清，
+          // 否则这一条提醒模型没收到、人话也没发，下回合又只剩空账（审计 §三 B2）。
           const note = instructionNote(parallelNudge.trim());
           if (note) {
             messages.push({ role: 'user' as const, content: note, internal: true });
             budget.addTokens(note);
+            // 结构化版本与字符串同源；宿主读走字符串后仍能给人看一条人话。
+            const structuredParallel = takeBuildParallelNudgeNote();
             if (structuredParallel) {
               yield { type: 'ModelNote', payload: { note: structuredParallel }, timestamp: Date.now() };
             }

@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## Unreleased（2026-12-09 交叉复核补强）
+
+**双通道边界从「已落地」收紧到「契约与实现一致」**
+
+两轮独立审计逐条比对代码后，把文档里说得比实现满的地方收窄，并补上真实缺口：`parallel` 提醒被回合节流吞掉时不再先读清结构通知；回放里已经落盘的 `toolExec.resultText` 同样过一遍方言去尾，旧档不再绕过；`BudgetWarning` 在 GUI 接上状态气泡，与事件级 `audience='user'` 的契约对齐；字符串路径的未知通知域改为可辨认占位而不是静默丢弃。`audience='model'` 明确降级为预留字段，跟做率计数先看它，免得未来的纯模型私语被算成一次投递。
+
+写入通知的事件侧补了引擎回归测试，GUI 冒烟把「无方言泄漏」扩到工具卡的 `controls` 并把通知译文上屏纳入硬断言。边界定稿另立 `docs/adr-model-voice-dual-channel-2026-12.md`；审计文档的基线、行号、测试例数与旧代码块全部校正，§九列出仍挂账项（CLI/IM 不采集效果度量、grammar 未写、GUI 冒烟真机回归未跑）。
+
+验证：`typecheck`、`lint:conventions` 通过；12 个相关文件 477 pass / 0 fail；全量 `bun test` 9 例 Harness 超时（单跑该文件全绿），与本次改动无关。
+
 ## v4.13.0
 
 **模型侧通知改说方言，界面只出人话；提醒有没有被跟做现在能看数**

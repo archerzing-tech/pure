@@ -397,13 +397,15 @@ export function buildTranscriptToolExec(
   const rawResultText = typeof message.content === 'string' ? message.content : '';
   // 落盘的工具消息正文带着引擎写给模型的通知（[reuse]/[write] 那一行）。回放
   // 是人看的历史，这里只去掉尾部通知原文；正文中间同形行保持原样。
-  const resultText = stripTrailingModelNotes(rawResultText);
+  // 已存 toolExec.resultText 优先于 content，但**同样要过一遍去尾**——旧档或
+  // 外部写入的结果里藏着方言时，不能因为「已有结果」就绕过这道闸（审计 §三 B3）。
+  const resultText = stripTrailingModelNotes(message.toolExec?.resultText ?? rawResultText);
   return {
     toolName: message.toolName || message.toolExec?.toolName || 'tool',
     success: message.toolExec?.success ?? !/^Error:\s/i.test(rawResultText),
     duration: message.toolExec?.duration ?? 0,
     args: message.toolExec?.args ?? message.toolCalls?.[0]?.args,
-    resultText: message.toolExec?.resultText ?? (resultText || undefined),
+    resultText: resultText || undefined,
     resultKind: message.toolExec?.resultKind,
     resultItems: message.toolExec?.resultItems,
     resultImages: message.toolExec?.resultImages,

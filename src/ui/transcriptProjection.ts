@@ -174,7 +174,9 @@ export function projectTranscript(
             ...entry.toolExec,
             toolName: entry.toolExec.toolName || entry.toolName || call?.toolName || fallback.toolName,
             args: entry.toolExec.args ?? call?.args ?? fallback.args,
-            resultText: entry.toolExec.resultText ?? fallback.resultText,
+            // fallback 已经按「已存优先、但同样去尾」收口，不再让旧档的
+            // toolExec.resultText 直接透传（审计 §三 B3）。
+            resultText: fallback.resultText,
           }
         : {
             ...fallback,
@@ -337,7 +339,8 @@ export function projectSessionEvents(
               ...stored,
               toolName: stored.toolName || event.toolName || call?.toolName || 'tool',
               args: stored.args ?? call?.args,
-              resultText: stored.resultText ?? (resultText || undefined),
+              // 事件日志里的已存结果也要去尾：不能因为以前存过就信任它。
+              resultText: stripTrailingModelNotes(stored.resultText ?? event.content ?? '') || undefined,
             }
           : {
               toolName: event.toolName || call?.toolName || 'tool',

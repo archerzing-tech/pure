@@ -3635,6 +3635,11 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     expect(toolMsg.content).toContain('chars=7000');
     expect(toolMsg.content).toContain('append-chunks');
     expect(toolMsg.content).toContain('edit_file');
+    // 事件侧也带同一份结构（界面零扫描），且正文不重复藏方言原文。
+    const toolEvent = events.find(e => e.type === 'ToolResult' && e.payload.notes?.length) as Extract<EngineEvent, { type: 'ToolResult' }>;
+    expect(toolEvent.payload.notes?.[0]?.tag).toBe('write');
+    expect(toolEvent.payload.notes?.[0]?.fields).toEqual(expect.arrayContaining([['kind', 'first'], ['chars', '7000']]));
+    expect(String(toolEvent.payload.result.result)).not.toContain('[write]');
     const completed = events.find(e => e.type === 'Completed')!;
     expect(completed.payload.messages!.filter((m) => m.content.includes('[write]'))).toHaveLength(1);
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
@@ -3761,6 +3766,11 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     expect(nudges).toHaveLength(1);
     expect(nudges[0]!.content).toContain('main_bytes=29KB');
     expect(nudges[0]!.content).toContain('main_writes=3');
+    // 同一条处方还要以结构事件给人话界面（被 noteBudget 抑制时不能读清就丢）。
+    const noteEvents = events.filter(e => e.type === 'ModelNote') as Extract<EngineEvent, { type: 'ModelNote' }>[];
+    expect(noteEvents).toHaveLength(1);
+    expect(noteEvents[0]!.payload.note.tag).toBe('parallel');
+    expect(noteEvents[0]!.payload.note.raw).toContain('main_bytes=29KB');
     const completed = events.find(e => e.type === 'Completed')!;
     expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
     resetParallelNudgeForTests();

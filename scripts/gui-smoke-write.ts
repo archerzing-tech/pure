@@ -22,7 +22,8 @@
 // 不依赖像素：摘要行在 AXDisclosureTriangle 的标题里（noteLabelSeen）。
 //   stdout 一行 JSON：checks 里每一项都是可直接引用的结论。
 //
-// 退出码：0 = 文件落盘 + 终句命中 + 无方言泄漏；1 = 任一硬断言失败或超时；2 = 参数错误。
+// 退出码：0 = 文件落盘 + 工具卡上屏 + 无方言泄漏 + 通知译文上屏；
+//        1 = 任一硬断言失败或超时；2 = 参数错误。
 
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -109,6 +110,9 @@ async function main(): Promise<void> {
   // 回显的 prompt 里也有终句，所以要求出现次数比 prompt 本身多一次；再要求两次
   // 采样一致（流式停了），否则半句就过。
   let text = '';
+  // 方言泄漏的判据要同时覆盖 texts 与 controls：工具卡的摘要行就在 controls
+  // （AXDisclosureTriangle 标题），只扫 texts 会让「无泄漏」假绿。
+  let visibleText = '';
   let prev = '';
   let turnSettled = false;
   let toolCardShot: string | undefined;
@@ -119,6 +123,7 @@ async function main(): Promise<void> {
     await sleep(1_000);
     const ax = driver.dumpAx();
     text = ax.texts.join('\n');
+    visibleText = [...ax.texts, ...ax.controls].join('\n');
     // 工具卡的文字在 controls（AXDisclosureTriangle 标题）里，不在 texts 里；
     // 也不能拿路径当判据——它在用户回显里就有，首版冒烟就这么假绿过一次。
     const cardLine = ax.controls.find((c) => /Write path=/.test(c));
@@ -149,6 +154,7 @@ async function main(): Promise<void> {
   await sleep(1_200);
   const finalAx = driver.dumpAx();
   text = finalAx.texts.join('\n');
+  visibleText = [...finalAx.texts, ...finalAx.controls].join('\n');
   const finalCard = finalAx.controls.find((c) => /Write path=/.test(c));
   if (finalCard && /✎/.test(finalCard)) noteSeen = true;
   const finalShot = shot('02-final.png');
@@ -167,14 +173,14 @@ async function main(): Promise<void> {
     /** 工具卡与产物卡都上过屏。 */
     toolCard: !!toolCardShot,
     artifact: artifactSeen,
-    /** 方言原文不得漏到界面：这是双通道改造的底线。 */
-    noDialectLeak: !/(^|\n)\s*\[(write|reuse|parallel)\]/.test(text),
+    /** 方言原文不得漏到界面：texts + controls 都扫，这是双通道改造的底线。 */
+    noDialectLeak: !/(^|\n)\s*\[(write|reuse|parallel)\]/.test(visibleText),
     /** 通知的人话译文进过摘要行（工具卡标题里能看到 ✎）。
-     *  只作参照：AX 对 <summary> 里后置的 span 不保证上报，漏读时看截图。 */
+     *  硬断言：AX 对 <summary> 后置 span 不保证上报，漏读时按失败排查截图。 */
     noteLabelSeen: noteSeen,
   };
-  // 硬断言只看界面与本轮产出；reply 反映模型是否守约，不拿来判界面冒烟。
-  const ok = checks.fileWritten && checks.toolCard && checks.noDialectLeak;
+  // 硬断言只看界面与本轮产出；reply / artifact 反映模型行为，不拿来判界面冒烟。
+  const ok = checks.fileWritten && checks.toolCard && checks.noDialectLeak && checks.noteLabelSeen;
 
   console.log(JSON.stringify({
     ok,

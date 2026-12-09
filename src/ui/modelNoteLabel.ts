@@ -16,7 +16,7 @@
 // 逐一断言有渲染器——漏接会在测试里先红，而不是用户看到一句空文案。
 
 import { t } from '../shared/i18n';
-import { noteField, parseModelNoteLine, type ModelNote } from '../shared/modelVoice';
+import { noteField, parseModelNoteLine, parseNoteLineShape, type ModelNote } from '../shared/modelVoice';
 
 type FieldReader = (key: string) => string | undefined;
 type NoteRenderer = (field: FieldReader) => string;
@@ -100,7 +100,11 @@ export const LABELED_NOTE_TAGS: readonly string[] = Object.keys(RENDERERS);
 
 /** 一条通知对应的一句界面文案；纯模型私语或无法识别时返回空串。 */
 export function describeModelNote(note: ModelNote | string): string {
-  const parsed = typeof note === 'string' ? parseModelNoteLine(note) : note;
+  // 字符串路径：先按白名单还原，白名单外只认形状——新域/旧档也要出一句
+  // 「系统提示（tag，详情省略）」，不能静默吞掉。
+  const parsed = typeof note === 'string'
+    ? parseModelNoteLine(note) ?? parseNoteLineShape(note)
+    : note;
   if (!parsed) return '';
   // audience='model' 是明确的「只给模型看」：界面即使收到也保持安静。
   if (parsed.audience === 'model') return '';

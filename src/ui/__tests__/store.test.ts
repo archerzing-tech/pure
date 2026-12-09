@@ -23,6 +23,16 @@ describe('回放工具结果去掉模型方言（2026-12-09）', () => {
     const exec = buildTranscriptToolExec({ toolName: 'read_file', content: `file body\n\n${note}` });
     expect(exec.resultText).toBe('file body');
   });
+
+  it('已存的 resultText 同样去尾，不被「已有结果」绕过', () => {
+    const note = modelNote('write', [['path', 'a.ts'], ['kind', 'first']]);
+    const exec = buildTranscriptToolExec({
+      toolName: 'write_file',
+      content: 'raw body',
+      toolExec: { toolName: 'write_file', success: true, duration: 1, resultText: `stored body\n\n${note}` },
+    });
+    expect(exec.resultText).toBe('stored body');
+  });
 });
 
 describe('通知跟做率落盘（2026-12-09）', () => {

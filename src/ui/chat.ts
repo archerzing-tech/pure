@@ -8045,6 +8045,22 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             break;
           }
 
+          case 'BudgetWarning': {
+            // 可见性契约把它标成 user（engineEventAudience）：预算不是传输层的
+            // 静默自愈，长任务里用户该知道还剩多少余量，而不是等卡住才猜。
+            const { exhausted, reason, remaining } = event.payload;
+            const template = exhausted
+              ? t('chat.budget.exhausted', '⏳ 预算已用尽：{reason}。已完成的改动都在，继续时从检查点续跑。')
+              : t('chat.budget.warning', '⏳ 预算告警：{reason}（剩余 {turns} 轮 / {tokens} tokens / {minutes} 分钟）');
+            const text = template
+              .replace('{reason}', reason)
+              .replace('{turns}', String(remaining.turns))
+              .replace('{tokens}', String(remaining.tokens))
+              .replace('{minutes}', String(Math.ceil(remaining.time / 60_000)));
+            this.addStatusBubble(text, false, false, exhausted ? 'warn' : 'info');
+            break;
+          }
+
           case 'ContextCompactRetry': {
             // Context compaction hides one NON-streaming summary call (up to
             // 60s) that from the UI is indistinguishable from a hang. 'start'
@@ -8497,7 +8513,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 回合级过程提示（写入成本 / 拆分建议）：不属于某张工具卡，单独一行。
             // audience='model' 的通知 describeModelNote 返回空串，界面保持安静。
             const noteKind = event.payload.note.tag;
-            if (noteKind === 'write' || noteKind === 'parallel') {
+            // audience='model' 连计数都不进：界面没收到这条人话，就不能说投递过。
+            if (event.payload.note.audience !== 'model' && (noteKind === 'write' || noteKind === 'parallel')) {
               this.noteFollow().delivered(noteKind);
               this.persistStats();
             }
@@ -8702,6 +8719,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             let followChanged = !event.payload.backgroundSettle
               && follow.observe(toolName, resultArgs, subagentNames.has(toolName));
             for (const note of event.payload.notes ?? []) {
+              if (note.audience === 'model') continue;
               if (note.tag === 'write' || note.tag === 'parallel') {
                 follow.delivered(note.tag);
                 followChanged = true;

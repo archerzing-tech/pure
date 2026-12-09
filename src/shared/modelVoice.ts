@@ -94,6 +94,21 @@ export function isModelNote(line: string): boolean {
 export function parseModelNoteLine(line: string): ModelNote | undefined {
   const match = line.trim().match(NOTE_LINE);
   if (!match || !MODEL_NOTE_TAGS.has(match[1])) return undefined;
+  return noteFromMatch(match);
+}
+
+/**
+ * 旧字符串消费端的兜底：只按词法形状还原，不查白名单。白名单外的域也要能被
+ * 翻成一句可辨认的占位（ui/modelNoteLabel 的 UNKNOWN），而不是静默消失——
+ * 「绝不静默丢掉一条真实通知」对字符串路径同样成立。
+ * isModelNote / splitModelNotes 的过滤口径不变，仍然只认白名单。
+ */
+export function parseNoteLineShape(line: string): ModelNote | undefined {
+  const match = line.trim().match(NOTE_LINE);
+  return match ? noteFromMatch(match) : undefined;
+}
+
+function noteFromMatch(match: RegExpMatchArray): ModelNote {
   const fields = match[2].split(' · ').map((pair) => {
     const at = pair.indexOf('=');
     return [pair.slice(0, at), pair.slice(at + 1)] as const;

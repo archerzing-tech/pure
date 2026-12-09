@@ -901,8 +901,10 @@ export type EngineEvent =
   // 传递，界面按 tag/字段渲染人话译文，不再逐行扫描正文猜通知。payload.result
   // 已被去掉这些通知原文，正文保持工具真实输出。
   | { type: 'ToolResult'; payload: { toolName: string; result: ToolResult; duration: number; toolCallId: string; /** 后台委派结算送达（2026-11-18 档二）：同 toolCallId 的委派卡从「后台运行中」结算成真结果，不是新执行（不新开卡、不进失败账/去重游标）。 */ backgroundSettle?: true; /** 同参重派收执的 callId：宿主把那些卡一并结算（产出仍是同一份，不再新开卡）。 */ aliasToolCallIds?: string[]; notes?: ModelNote[] }; timestamp: number }
-  // 不属于某条工具结果的模型通知（[write] 写成本、[parallel] 拆分提醒）：生产
-  // 时机在工具结果之后，单独成事件。audience='model' 的通知界面不渲染。
+  // 不属于某条工具结果的模型通知：当前唯一生产者是 [parallel] 拆分提醒；
+  // [write] / [reuse] 随 ToolResult.notes 走，不进这个事件（审计 §八补强）。
+  // ModelNote.audience 是预留字段（目前生产者全用默认 'user'）；界面按它决定
+  // 是否渲染，跟做率计数也必须先看它，别把纯模型私语算成一次投递。
   | { type: 'ModelNote'; payload: { note: ModelNote; toolCallId?: string }; timestamp: number }
   // 回合中途检查点（2026-11-09 强杀丢会话判例）：工具结果配平进消息账后
   // 发出，payload 是引擎侧此刻的完整会话消息（浅拷贝，含本轮已配对的

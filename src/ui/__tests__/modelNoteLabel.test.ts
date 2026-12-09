@@ -43,11 +43,12 @@ describe('describeModelNote', () => {
     expect(text).toContain('零委派');
   });
 
-  it('未知域给可辨认占位，不静默丢弃', () => {
+  it('未知域给可辨认占位，不静默丢弃（结构化与字符串两条路径）', () => {
     const note = buildModelNote('future-domain', [['x', '1']]);
-    const text = describeModelNote(note);
-    expect(text).toContain('系统提示');
-    expect(text).toContain('future-domain');
+    for (const text of [describeModelNote(note), describeModelNote(note.raw)]) {
+      expect(text).toContain('系统提示');
+      expect(text).toContain('future-domain');
+    }
   });
 
   it('audience=model 的通知界面保持安静', () => {

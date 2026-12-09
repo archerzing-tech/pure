@@ -1,6 +1,6 @@
 # pure 文档索引
 
-> 对齐时点：2026-12-03（v4.11.8；本次复核 12 月压缩缓存与编排条目，其余条目保持上次对齐状态；2026-12-08 补 Windows 拖动取证清单与双通道审计索引）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
+> 对齐时点：2026-12-03（v4.11.8；本次复核 12 月压缩缓存与编排条目，其余条目保持上次对齐状态；2026-12-08 补 Windows 拖动取证清单与双通道审计索引；2026-12-09 补双通道审计落地/交叉复核与边界 ADR）。纪律：文档描述与实现冲突时，**以代码为准**；活文档要求文头带状态行 + commit 锚。已归档文档在 [`archive/`](archive/)，只作历史考据，**不得作为当前开发或更新的依据**（归档原因见 [archive/README.md](archive/README.md)）。
 
 ## 活跃蓝图（按需读，开发前对口径）
 
@@ -46,7 +46,8 @@
 | [two-legs-plan-2026-11.md](two-legs-plan-2026-11.md) | 双腿定位（能力供给 × 模型代际）差距判定与 W1–W5 施工计划；含可复现基线（2026-11-03） |
 | [agents-md-design-review.md](agents-md-design-review.md) | AGENTS.md 设计评审：与 Claude Code / opencode 2.x 的加载机制与职责对照，pure 的优缺点与 P0–P2 改进（P0 已落地） |
 | [pure-positioning-audit-2026-11.md](pure-positioning-audit-2026-11.md) | 定位审计（外部视角五维差距扫描，2026-11-04） | 大部分 Phase 建议已是完成时；净增量「模型主导自进化」与 11-03 定调同向，作 P3 候选参考而非施工单 |
-| [model-voice-dual-channel-audit-2026-12.md](model-voice-dual-channel-audit-2026-12.md) | 审计 + 落地记录（2026-12-08 审，2026-12-09 落 §八） | 对内方言 / 对外呈现双通道：四层边界、含空格路径崩溃、结构通知与可见性契约、译文注册表、回放去方言、渲染矩阵（§8.3） |
+| [model-voice-dual-channel-audit-2026-12.md](model-voice-dual-channel-audit-2026-12.md) | 审计 + 落地 + 交叉复核补强（2026-12-08 审，12-09 落 §八并补 §九，基线 `d494e50`） |
+| [adr-model-voice-dual-channel-2026-12.md](adr-model-voice-dual-channel-2026-12.md) | 对内方言 / 对外人话的边界定稿：词表、两级可见性、思考口径、三端降级、被否决方案 |
 | [evals/ab-short-request-2026-11-20.md](evals/ab-short-request-2026-11-20.md) | 短请求思考档真实任务 A/B（v4.9.6 vs main）：确认不再降档；一次性记录，5 题两档全过、评测集已饱和，下一缺口是验收绿后的停止纪律 |
 | [evals/ab-stop-at-green-2026-11-21.md](evals/ab-stop-at-green-2026-11-21.md) | 验收即停提醒的真实 A/B（`8175fa8`）：300 文件 fixture 两臂绿后回合都是 1，**未测出收益**；长尾需多失败任务形态才能显形 |
 | [evals/turn-progress-baseline-2026-11-21.md](evals/turn-progress-baseline-2026-11-21.md) | 回合级「无进展」基线（`5ac6329`，17 个 fixture）：重复调用几乎不存在（>=3 次 0/17），无写入连中位 3——重复类判据不加、无写入阈值会误报 |

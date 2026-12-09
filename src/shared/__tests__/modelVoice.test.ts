@@ -9,6 +9,7 @@ import {
   modelNote,
   modelNoteField,
   parseModelNoteLine,
+  parseNoteLineShape,
   splitModelNotes,
   stripTrailingModelNotes,
   stripTrailingNoteLines,
@@ -103,6 +104,13 @@ describe('结构化通知', () => {
     expect(parsed?.fields).toEqual([['path', 'a.ts'], ['kb', '3KB'], ['kind', 'rewrite']]);
     expect(parseModelNoteLine('[info] code=0')).toBeUndefined();
     expect(parseModelNoteLine('not a note')).toBeUndefined();
+  });
+
+  it('parseNoteLineShape 认形状不认白名单，给字符串兜底翻占位', () => {
+    const note = parseNoteLineShape('[future-domain] x=1 · y=2');
+    expect(note?.tag).toBe('future-domain');
+    expect(note?.fields).toEqual([['x', '1'], ['y', '2']]);
+    expect(parseNoteLineShape('not a note')).toBeUndefined();
   });
 
   it('stripTrailingNoteLines 只去尾部通知，正文中间同形行保留', () => {
