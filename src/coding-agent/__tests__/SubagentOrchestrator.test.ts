@@ -120,6 +120,32 @@ describe('SubagentOrchestrator', () => {
     // 中文任务 → 中文思考指令；英文任务不该被塞中文尾巴。
     expect(userTexts.some((t) => t.includes('用中文思考与输出'))).toBe(true);
     expect(userTexts.every((t) => !t.includes('Think and answer in English'))).toBe(true);
+    // 指令在主回合同一个 <task_context> 壳里、排在委派正文之前（真机对拍：
+    // 裸拼在正文后面的服从率更低）。
+    const first = userTexts[0];
+    expect(first.startsWith('<task_context>')).toBe(true);
+    expect(first).toContain('帮我调研一下这个方案的两处取舍');
+    expect(first.indexOf('用中文思考与输出')).toBeLessThan(first.indexOf('帮我调研'));
+  });
+
+  it('英文委派任务给英文思考指令（跟随输入语言，不是恒中文）', async () => {
+    const seen: Message[][] = [];
+    const llm: LLMAdapter = {
+      async *stream(messages: Message[]) {
+        seen.push([...messages]);
+        yield { type: 'done' as const, content: 'ok', toolCalls: [] };
+      },
+      async complete() {
+        return { content: 'ok', toolCalls: [] };
+      },
+    };
+    const orch = new SubagentOrchestrator({ llm, parentTools: stubAdapter, parentToolsDefs: [], defaultBudget: BUDGET });
+    orch.register(subagentDef('test_researcher'));
+    const result = await orch.execute(toolCall('test_researcher', { prompt: 'Review the retry budget in the engine loop' }));
+    expect(result.success).toBe(true);
+    const userTexts = seen.flat().filter((m) => m.role === 'user').map((m) => String(m.content));
+    expect(userTexts.some((t) => t.includes('Think and answer in English'))).toBe(true);
+    expect(userTexts.every((t) => !t.includes('用中文思考与输出'))).toBe(true);
   });
 
   it('emits live progress events (start / state / done) keyed by the parent call id', async () => {

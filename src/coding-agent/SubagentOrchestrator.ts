@@ -33,6 +33,7 @@ import { activeCharacterCore, activeWorkOrderNote } from '../character';
 import { retrieveDelegationMemory } from './subagentMemory';
 import { buildSkills, type PromptSkill } from '../shared/PromptAssembler';
 import { detectReplyLanguage, replyLanguageDirective } from '../shared/langDetect';
+import { composeUserTurn } from '../shared/promptLayers';
 import { THIRD_PARTY_SCOPE_NOTE_EN, THIRD_PARTY_SCOPE_NOTE_ZH } from '../shared/thirdPartyScope';
 import { currentTimeContext, formatResearchTimeBaseline } from '../shared/timeContext';
 import type { SubagentDefinition, SubagentResult } from './types';
@@ -1486,13 +1487,19 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
           ? `\n\n[branch worktree] You are running in an isolated git worktree at ${worktreeRecord.workspace} (branch ${worktreeRecord.branch}). read_file/write_file/edit_file and execute_command all act INSIDE that worktree, so tests and builds see your own edits. The session tree and other branches do NOT see this work: nothing is merged until the parent asks. Do not touch paths outside the worktree; report the paths you changed and what you verified in your final result.`
           : '';
       const systemPrompt = `${activeCharacterCore()}${skillBlock ? `\n\n${skillBlock}` : ''}\n\n${applyPersonaOverlay(def.createSystemPrompt(args), overlay)}${subagentReportNote(def.name)}${branchOverlayNote}${memoryBlock}${activeWorkOrderNote()}`;
-      // 思考语言与主回合同源：子 agent 不走 compileRequestWorkflow（语言指令的唯一
-      // 生产者在主回合装配里），这里按委派任务原文单独补一次。不补的话支线 thinking
-      // 常年英文，用户在委派卡里看到的推理与提问语言不一致（2026-12-09 真机判例）。
+      // 思考语言跟输入语言一致：子 agent 不走 compileRequestWorkflow（指令的唯一
+      // 生产者在主回合装配里），这里按委派任务原文单独判一次。不补的话支线 thinking
+      // 常年英文，用户在委派卡里看到的推理与提问语言不一致。
+      //
+      // 用主回合同一个 composeUserTurn 包成 <task_context>，而不是在正文后面裸拼
+      // 一句：真机对拍（GLM-5.3-flash，同一 systemPrompt，各 6 次）裸拼 2/6、3/6，
+      // 前置包块 5/6、4/6——模型把注入块当宿主给定的事实，位置和外壳都影响服从率。
       const rawUserPrompt = typeof args.prompt === 'string'
         ? args.prompt
         : JSON.stringify(args);
-      const userPrompt = `${rawUserPrompt}\n\n${replyLanguageDirective(detectReplyLanguage(rawUserPrompt))}`;
+      const userPrompt = composeUserTurn(rawUserPrompt, {
+        languageDirective: replyLanguageDirective(detectReplyLanguage(rawUserPrompt)),
+      });
 
       let tokensUsed = 0;
       let usage: TokenUsage | undefined;
