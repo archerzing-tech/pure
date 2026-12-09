@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.2
+
+**中文提问、思考跑英文：修的是接线，不是措辞**
+
+语言指令的生产者是 `compileRequestWorkflow`，但 GUI / CLI / 通道三个装配点谁都没把 `languageDirective` 传给 `assemble`——11-06 把指令搬进 user-turn 之后，它就再没进过请求。这版在 `PromptAssembler.assemble` 兜底注入（显式传入仍优先），子 agent 不走装配层，按委派原文单独判一次语言。指令文案也从一句祈使改成可核查约束（首句语言、术语照抄、禁止整段换语言），没有验收条件的文案改没改好无从判定。
+
+子 agent 侧进一步改用主回合同一个 `composeUserTurn`，把指令包进 `<task_context>` 放在委派正文之前：同一 systemPrompt、同题对照，中文任务首句中文从 8/24 抬到 24/30，英文任务 12/12 不受影响（判据是跟随输入语言，不是恒中文）。试过但否决的写法都记在文档里：system 末尾追加、`system`+`user` 双处、更硬的措辞（「不得先用英文搭框架」反而掉到 2/6）。仍非 100%，挂账写在文档。
+
+顺带修掉「每次启动都打印默认约定已更新到 v4」：同步脚本用 `URL.pathname` 取根目录，Windows 上拼出 `/D:/` 前缀直接 ENOENT，打包孪生文件 `src-tauri/AGENTS.md` 因此从没随模板重生；GUI 侧又把默认文本先剥掉版本标记再升级，基线被写成 v0。两边来回拉锯、基线文件每次被重写。改用 `fileURLToPath`，GUI 传未剥标记的原文，并补了两条回归用例。
+
+验证：`typecheck`、`lint:conventions` 通过；`conventions` 49 pass、`chat` 183 pass、`SubagentOrchestrator` 70 pass、语言相关三文件 151 pass。真机验证用 GLM-5.3-flash（默认模型当日欠费），主回合问答与动手回合的 thinking 首句已随输入语言切换。根因与判例见 `docs/language-directive-wiring-2026-12.md`。
+
 ## v4.13.1
 
 **双通道边界从「已落地」收紧到「契约与实现一致」**
