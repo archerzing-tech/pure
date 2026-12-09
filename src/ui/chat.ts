@@ -141,6 +141,7 @@ import { isWindowResizing, onWindowResizeSettledOnce } from './windowResizeGate'
 import { createToolRow, updateToolRowArgs, finalizeToolRow, markToolRowStopped, appendToolStreamLine, truncateResultLines, failureResultPreview, formatSubagentTraceLine, isWebSearchLike, toolGridClass, toolDisplayName, extractPartialToolArgs, MAX_LIVE_STREAM_LINES, type ToolRowHandle, type ToolCardKind } from './toolRow';
 import { describeModelNote } from './modelNoteLabel';
 import { stripTrailingModelNotes } from '../shared/modelVoice';
+import { createNoteFollowThrough, emptyNoteFollowThrough, type NoteFollowThroughPort } from '../shared/noteFollowThrough';
 import { isToolEnabled } from './toolInventory';
 import type { AppSkillEntry } from '../shared/skillFiles';
 import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
@@ -2905,6 +2906,10 @@ export class ChatController {
   // persisted to localStorage after every completed turn.
   private sessionStats: SessionStats = { searches: [], fileWrites: [], fileReads: [], commands: [] };
   private onStatsChanged?: (stats: SessionStats) => void;
+  /** 跟做率计数器绑定在哪个 sessionStats 对象上：会话切换会换对象，身份变了
+   *  就重建，窗口不会跨会话续账。 */
+  private noteFollowOwner?: SessionStats;
+  private noteFollowPort?: NoteFollowThroughPort;
   private snapshotPort?: WorkspaceSnapshotPort;
   private sessionToolAdapter?: ToolAdapter;
   private sessionToolAdapterKey = '';
@@ -3724,6 +3729,16 @@ export class ChatController {
   private makeCommandReuse(): CommandReusePort | undefined {
     if (crossTurnDedupeEnabled()) return createCommandReuseSession();
     return loadConfig()?.crossTurnDedupe === true ? createCommandReuseSession() : undefined;
+  }
+
+  /** 模型侧通知的跟做计数（审计 §8.5）：窗口状态跟着 sessionStats 对象走。 */
+  private noteFollow(): NoteFollowThroughPort {
+    if (this.noteFollowOwner !== this.sessionStats) {
+      this.noteFollowOwner = this.sessionStats;
+      this.sessionStats.noteFollowThrough = this.sessionStats.noteFollowThrough ?? emptyNoteFollowThrough();
+      this.noteFollowPort = createNoteFollowThrough(this.sessionStats.noteFollowThrough);
+    }
+    return this.noteFollowPort!;
   }
 
   /** Record a tool execution into the session's activity history (capped). */
@@ -8481,6 +8496,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           case 'ModelNote': {
             // 回合级过程提示（写入成本 / 拆分建议）：不属于某张工具卡，单独一行。
             // audience='model' 的通知 describeModelNote 返回空串，界面保持安静。
+            const noteKind = event.payload.note.tag;
+            if (noteKind === 'write' || noteKind === 'parallel') {
+              this.noteFollow().delivered(noteKind);
+              this.persistStats();
+            }
             const label = describeModelNote(event.payload.note);
             if (label) {
               const line = document.createElement('div');
@@ -8673,6 +8693,18 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             });
             // Feed the session's activity history (search / file / command records).
             const resultArgs = (pendingRows.get(event.payload.toolCallId) ?? pendingByName.get(toolName))?.args;
+            // 通知跟做率（审计 §8.5）：先看这次调用，再记本条结果带来的提醒——
+            // 触发提醒的那次写入不算进窗口，窗口只覆盖模型之后的做法。
+            const follow = this.noteFollow();
+            let followChanged = !event.payload.backgroundSettle
+              && follow.observe(toolName, resultArgs, subagentNames.has(toolName));
+            for (const note of event.payload.notes ?? []) {
+              if (note.tag === 'write' || note.tag === 'parallel') {
+                follow.delivered(note.tag);
+                followChanged = true;
+              }
+            }
+            if (followChanged) this.persistStats();
             // Keep the plan card informative even when the model omits its
             // phase heading: tool results provide a local progress signal and
             // successful verification commands advance the visible checklist.

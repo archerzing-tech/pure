@@ -21,6 +21,7 @@ import type { ToolDiffData } from './toolDiff';
 import { relocatePreflightNarration } from '../shared/conversation';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { stripTrailingModelNotes } from '../shared/modelVoice';
+import { normalizeNoteFollowThrough, type NoteFollowThroughStats } from '../shared/noteFollowThrough';
 import { mergeFoldWithLogDetailed, parseSessionEvents } from '../shared/sessionEventLog';
 import { chunkMessagesByBytes, createSessionMessageCache, isMessageOffsetMismatch, type MessageWritePlan } from './sessionMessagePersistence';
 
@@ -985,6 +986,10 @@ export interface SessionStats {
    *  分支自己的引擎里，宿主的 ToolResult 观测面看不到它；不分栏就等于把
    *  「子 agent 有没有真的省下执行」这件事藏起来。 */
   subagentCommandReuseHits?: number;
+  /** 模型侧通知的跟做率（2026-12-09，审计 §8.5）：write 成本提醒后是否改用
+   *  edit_file / append，parallel 拆分提醒后是否真的委派。只记计数不记内容，
+   *  面板据此回答「这些通知到底有没有用」而不是靠体感。 */
+  noteFollowThrough?: NoteFollowThroughStats;
 }
 
 /** Normalize the spelling used as the identity key for a written file. */
@@ -1051,7 +1056,15 @@ function normalizeStats(stats: SessionStats): SessionStats {
   const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
   const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
   const subagentCommandReuseHits = Number.isFinite(stats.subagentCommandReuseHits) ? Math.max(0, Math.floor(stats.subagentCommandReuseHits as number)) : 0;
-  return { ...stats, turns, compactions, commandReuseHits, subagentCommandReuseHits, fileWrites: dedupeFileWrites(stats.fileWrites ?? []) };
+  return {
+    ...stats,
+    turns,
+    compactions,
+    commandReuseHits,
+    subagentCommandReuseHits,
+    noteFollowThrough: normalizeNoteFollowThrough(stats.noteFollowThrough),
+    fileWrites: dedupeFileWrites(stats.fileWrites ?? []),
+  };
 }
 
 /** Update one file's activity without adding a duplicate sidebar row. */
@@ -1080,6 +1093,7 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     commands: data.commands ?? [],
     commandReuseHits: data.commandReuseHits,
     subagentCommandReuseHits: data.subagentCommandReuseHits,
+    noteFollowThrough: data.noteFollowThrough,
     // Latency records survive the load path like every other stat; entries
     // missing the ttft stamp still aggregate correctly (filtered by type).
     turnTimings: data.turnTimings ?? [],

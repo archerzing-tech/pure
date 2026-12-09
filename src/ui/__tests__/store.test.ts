@@ -25,6 +25,34 @@ describe('回放工具结果去掉模型方言（2026-12-09）', () => {
   });
 });
 
+describe('通知跟做率落盘（2026-12-09）', () => {
+  it('跟做计数随 stats.json 往返，旧档缺字段读成 0', () => {
+    const previousStorage = (globalThis as any).localStorage;
+    const values = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    try {
+      const sessionId = `stats-note-follow-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      saveSessionStats(sessionId, {
+        turns: 3,
+        noteFollowThrough: { writeNotes: 2, writeFollowed: 1, parallelNotes: 1, parallelFollowed: 1 },
+        searches: [], fileWrites: [], fileReads: [], commands: [],
+      });
+      expect(loadSessionStats(sessionId).noteFollowThrough)
+        .toEqual({ writeNotes: 2, writeFollowed: 1, parallelNotes: 1, parallelFollowed: 1 });
+      // 旧 stats.json 没有这一栏：读成 0，而不是 undefined 让面板报 NaN%。
+      saveSessionStats(`${sessionId}-legacy`, { turns: 1, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      expect(loadSessionStats(`${sessionId}-legacy`).noteFollowThrough)
+        .toEqual({ writeNotes: 0, writeFollowed: 0, parallelNotes: 0, parallelFollowed: 0 });
+    } finally {
+      (globalThis as any).localStorage = previousStorage;
+    }
+  });
+});
+
 describe('session stats persistence', () => {
   it('round-trips the number of LLM interaction turns', () => {
     const previousStorage = (globalThis as any).localStorage;

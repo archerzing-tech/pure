@@ -2707,6 +2707,20 @@ function renderSessionStats() {
   setText('stat-ttft-avg', avgTtftMs === null ? '—' : formatLatencyMs(avgTtftMs));
   setText('stat-ttft-last', !last || last.ttftMs === null ? t('stats.ttft.missing', '本轮未出字') : formatLatencyMs(last.ttftMs));
 
+  // 通知跟做率（审计 §8.5）：一条写给模型的提醒值不值，看它之后三次调用里
+  // 模型有没有换做法。样本不足时只报计数——一条提醒就 100% 会误导。
+  const follow = stats.noteFollowThrough;
+  const followNotes = (follow?.writeNotes ?? 0) + (follow?.parallelNotes ?? 0);
+  const followHit = (follow?.writeFollowed ?? 0) + (follow?.parallelFollowed ?? 0);
+  setText('stat-note-follow-rate', followNotes === 0 ? '—' : `${Math.round((followHit / followNotes) * 100)}%`);
+  const followDetail = document.getElementById('stat-note-follow');
+  if (followDetail) {
+    followDetail.textContent = followNotes === 0
+      ? t('stats.noteFollow.none', '尚无提醒')
+      : `${t('stats.noteFollow.write', '写入')} ${follow?.writeFollowed ?? 0}/${follow?.writeNotes ?? 0}`
+        + ` · ${t('stats.noteFollow.parallel', '拆分')} ${follow?.parallelFollowed ?? 0}/${follow?.parallelNotes ?? 0}`;
+  }
+
   const fileGroups = groupFileWrites(stats.fileWrites);
   setText('stat-search-count', String(stats.searches.length));
   setText('stat-write-count', String(fileGroups.length));
@@ -2911,6 +2925,7 @@ function buildStatsExportJson(stats: SessionStats, provider: string, meta?: Sess
       cacheHitRate: total > 0 ? Math.round((hit / total) * 1000) / 10 : null,
       turnTimings: stats.turnTimings ?? [],
       costUsd: cost,
+      noteFollowThrough: stats.noteFollowThrough ?? null,
       searches: stats.searches,
       fileWrites: stats.fileWrites,
       fileReads: stats.fileReads,
@@ -2953,6 +2968,12 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     `- **总 tokens**: ${usageKnown ? formatTokens((stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0)) : '—'}`,
     `- **估算花费**: ${usageKnown ? formatCostUsd(cost) : '—'}`,
     `- **首字延迟均值**: ${avgTtftMs === null ? '—' : formatLatencyMs(avgTtftMs)}`,
+    // 通知跟做（审计 §8.5）：与面板同一份读数，导出报告里也要能回答
+    // 「这些提醒到底有没有用」。样本为 0 时写“尚无”，不写 0%。
+    `- **提醒跟做**: ${((stats.noteFollowThrough?.writeNotes ?? 0) + (stats.noteFollowThrough?.parallelNotes ?? 0)) === 0
+      ? '尚无提醒'
+      : `写入 ${stats.noteFollowThrough?.writeFollowed ?? 0}/${stats.noteFollowThrough?.writeNotes ?? 0}`
+        + `、拆分 ${stats.noteFollowThrough?.parallelFollowed ?? 0}/${stats.noteFollowThrough?.parallelNotes ?? 0}`}`,
     ...(last
       ? [
           `- **上轮首字延迟**: ${last.ttftMs === null ? '未出字' : formatLatencyMs(last.ttftMs)}` +
@@ -3048,6 +3069,8 @@ function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: Sessi
   rows.push(['summary', 'cost_usd', '', cost > 0 ? cost.toFixed(6) : ''].map(csvField).join(','));
   rows.push(['summary', 'command_reuse_hits', '', String(stats.commandReuseHits ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'subagent_command_reuse_hits', '', String(stats.subagentCommandReuseHits ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'note_write_follow', '', `${stats.noteFollowThrough?.writeFollowed ?? 0}/${stats.noteFollowThrough?.writeNotes ?? 0}`].map(csvField).join(','));
+  rows.push(['summary', 'note_parallel_follow', '', `${stats.noteFollowThrough?.parallelFollowed ?? 0}/${stats.noteFollowThrough?.parallelNotes ?? 0}`].map(csvField).join(','));
 
   const pushRows = <T,>(
     category: string,
