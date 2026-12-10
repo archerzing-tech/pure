@@ -21,10 +21,14 @@ describe('compileRequestWorkflow', () => {
     // 判定源=用户原话（本函数是 GUI/CLI 共用的零污染单源），指令随
     // user-turn 注入件走，不再住 system 尾。
     const zh = compileRequestWorkflow('帮我看看这个崩溃怎么回事');
-    expect(zh.userContext.languageDirective).toBe('用户要求用中文来思考与输出。');
+    expect(zh.userContext.languageDirective).toBe(
+      '用中文思考与输出：思考的第一句就用中文，整段推理保持中文；代码、命令、路径、报错原文照抄，不翻译。',
+    );
 
     const en = compileRequestWorkflow('Please take a look at this crash stack and explain the root cause.');
-    expect(en.userContext.languageDirective).toBe('The user expects reasoning and output in English.');
+    expect(en.userContext.languageDirective).toBe(
+      'Think and answer in English: start the reasoning in English and keep it in English; copy code, commands, paths and error text verbatim.',
+    );
   });
 
   it('reads a declarative artifact request as build, a how-asking one as not', () => {

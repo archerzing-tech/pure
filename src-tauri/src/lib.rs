@@ -6920,9 +6920,10 @@ mod execute_command_timeout_tests {
             None,
             None,
             // 下限是 1000ms（command_timeout 夹紧），而 Windows 上 powershell
-            // 冷启动本身就能吃掉一秒多——给 2.5s 才能等到 `echo` 真的跑过、
-            // 又远小于 30s 的 sleep（2026-11-28 实测：400ms 下 stdout 恒为空）。
-            Some(2_500),
+            // 冷启动本身就能吃掉一秒多；CI runner 负载高时 2.5s 也会在 echo
+            // 产出前就撞超时（2026-12-09 判例：stdout 恒空、假红）。给 6s 既
+            // 留出冷启动余量，又远小于 30s 的 sleep，超时语义不变。
+            Some(6_000),
         )
         .await
         .unwrap();
