@@ -79,6 +79,7 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     try {
       switch (name) {
         case 'search_agent_skills': return await this.searchSkills(toolCall, args, start);
+        case 'read_agent_skill': return this.readAgentSkill(toolCall, args, start);
         case 'install_agent_skill': return await this.installSkill(toolCall, args, start, signal);
         case 'search_mcp_servers': return await this.searchMcp(toolCall, args, start, signal);
         case 'connect_mcp_server': return await this.connectMcp(toolCall, args, start, signal);
@@ -99,6 +100,41 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     const maxResults = typeof args.maxResults === 'number' && Number.isFinite(args.maxResults) ? Math.min(20, Math.max(1, Math.floor(args.maxResults))) : 8;
     const candidates = await searchHubSkills(query, maxResults);
     return { id: toolCall.id, toolName: 'search_agent_skills', result: JSON.stringify({ query, candidates }, null, 2), success: true, duration: Date.now() - start };
+  }
+
+  /** 索引行 → 正文的唯一读取通道。hub 正文只存在 config.json（同文件带
+   *  apiKey），绝不能把文件路径交给 read_file；装到盘上的技能仍走 read_file。
+   *  读 this.pureDir 而非模块常量，测试可注入临时目录。 */
+  private readAgentSkill(toolCall: ToolCall, args: Record<string, unknown>, start: number): ToolResult {
+    const requested = String(args.name ?? '').trim();
+    if (!requested) return { id: toolCall.id, toolName: 'read_agent_skill', error: 'read_agent_skill requires a name', success: false, duration: Date.now() - start };
+    let hub: Array<{ name: string; body?: string; enabled?: boolean; source?: string }> = [];
+    try {
+      const file = join(this.pureDir, 'config.json');
+      if (existsSync(file)) hub = (JSON.parse(readFileSync(file, 'utf8'))?.hubSkills ?? []) as typeof hub;
+    } catch {
+      hub = [];
+    }
+    const wanted = sanitizeSkillName(requested);
+    const skill = hub.find((s) => s.enabled !== false && (s.name === requested || s.name === wanted));
+    if (!skill?.body) {
+      const available = hub.filter((s) => s.enabled !== false).map((s) => s.name);
+      return {
+        id: toolCall.id,
+        toolName: 'read_agent_skill',
+        error: `No enabled Hub skill named "${requested}". Available Hub skills: ${available.join(', ') || '(none)'}. On-disk skills are loaded with read_file on their path instead.`,
+        success: false,
+        duration: Date.now() - start,
+      };
+    }
+    const body = skill.body.length > 30_000 ? `${skill.body.slice(0, 30_000)}\n[skill body truncated; continue following the visible part]` : skill.body;
+    return {
+      id: toolCall.id,
+      toolName: 'read_agent_skill',
+      result: `Hub skill ${skill.name}${skill.source ? ` (from ${skill.source})` : ''}. Apply these instructions to the current task, then verify the result:\n\n<skill name="${sanitizeSkillName(skill.name)}" source="hub">\n${body}\n</skill>`,
+      success: true,
+      duration: Date.now() - start,
+    };
   }
 
   private async installSkill(toolCall: ToolCall, args: Record<string, unknown>, start: number, signal?: AbortSignal): Promise<ToolResult> {

@@ -850,7 +850,15 @@ export class AgentLoopEngine {
               return compactor?.needsCompaction?.(messages) ?? false;
             }
           };
-          if (!proactiveCompactionDisabled && !deferCompaction && (scheduleCompact || legacyCompact) && compactBeforeSend) {
+          // 只有一条非 system 消息（当前用户回合）时主动压缩无事可做：系统
+          // 前缀与工具清单赶不走，最新消息又是受保护组，淘汰无从谈起。这不
+          // 只是白付一次扫描——小窗口（本地/自建端点的 8k–16k）上装配层
+          // 本来就把提示词填到输入预算上限，85% 软线被结构性越过，于是新
+          // 会话只发一句 hello 也会弹「上下文用得比较多，正在腾挪空间」，
+          // 压完还是同一份超线载荷（2026-12-10 判例）。真有历史时照旧压；
+          // 单条超大用户消息由 provider 拒绝后的反应式路径处理。
+          const hasEvictableHistory = messages.filter((m) => m.role !== 'system').length > 1;
+          if (!proactiveCompactionDisabled && hasEvictableHistory && !deferCompaction && (scheduleCompact || legacyCompact) && compactBeforeSend) {
             // attempt 0 distinguishes this from the reactive retries (1..N).
             yield { type: 'ContextCompactRetry', payload: { stage: 'start', attempt: 0, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }, timestamp: Date.now() };
             try {

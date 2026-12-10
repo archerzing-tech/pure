@@ -110,6 +110,31 @@ describe('resolvePromptBudget', () => {
     expect(family.outputReserveTokens).toBe(131_072);
   });
 
+  it('keeps a usable input budget on small windows instead of inheriting a large-window reserve (2026-12-10)', () => {
+    // 真机判例：自定义/本地端点只给 8k–16k 窗口，输出侧继承了出厂 8192 或
+    // 族天花的输出预留，扣完安全余量后可用输入只剩 1~1024 token。装配层把
+    // 提示词填满这个“预算”，新会话一句 hello 就过 85% 触发线，弹「上下文
+    // 用得比较多，正在腾挪空间」，压完仍是同一份系统前缀。
+    for (const window of [4_096, 8_192, 16_384]) {
+      const probed = resolvePromptBudget({ provider: 'custom001', model: 'local', probedBudget: { contextWindowTokens: window } });
+      // 未成对声明的输出预留夹到窗口的 25%（1024 地板），安全余量后输入仍有真实余量。
+      expect(probed.outputReserveTokens).toBeLessThanOrEqual(Math.floor(window * 0.25));
+      expect(probed.availableInputTokens).toBeGreaterThanOrEqual(Math.floor(window * 0.25));
+      // 三段仍精确等于窗口（输入 + 输出 + 安全余量 ≤ 窗口的旧不变量不变）。
+      expect(probed.availableInputTokens + probed.outputReserveTokens + probed.safetyMarginTokens).toBe(window);
+    }
+    // 显式窗口同样按小窗口分法，不再被 32k 输出保底吃掉。
+    const explicit = resolvePromptBudget({ provider: 'custom001', model: 'local', contextWindowTokens: 8_192 });
+    expect(explicit.outputReserveTokens).toBe(2_048);
+    expect(explicit.availableInputTokens).toBe(5_120);
+    // 成对声明不重分：族配对（moonshot-v1-8k）与显式 reserve 逐字节不变。
+    const curated = resolvePromptBudget({ provider: 'moonshot', model: 'moonshot-v1-8k' });
+    expect(curated.outputReserveTokens).toBe(4_096);
+    expect(curated.availableInputTokens).toBe(8_192 - 4_096 - 1_024);
+    // 大窗口行为不变。
+    expect(resolvePromptBudget({ provider: 'glm', model: 'glm-5.3-flash' }).outputReserveTokens).toBe(128_000);
+  });
+
   it('caps an output reserve that would eat the whole window (mis-paired override)', () => {
     // Explicit reserves are capped by the same share.
     const explicit = resolvePromptBudget({ contextWindowTokens: 10_000, outputReserveTokens: 9_500, safetyMarginTokens: 0 });

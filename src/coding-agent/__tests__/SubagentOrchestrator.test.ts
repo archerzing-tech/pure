@@ -1688,7 +1688,7 @@ describe('SubagentOrchestrator 继承性格内核（铁律 4）', () => {
 describe('SubagentOrchestrator skill index injection (skillsProvider)', () => {
   const SKILLS = [
     { name: 'pdf', path: '/home/x/.pure/skills/pdf/SKILL.md', description: 'Process PDF documents', enabled: true },
-    { name: 'hub-inline', body: 'Inline hub skill instructions.', enabled: true },
+    { name: 'hub-index', body: 'Inline hub skill instructions.', description: 'Hub skill description', enabled: true },
   ];
 
   it('spawn 的 systemPrompt 带渐进披露索引段，且排在角色 prompt 之前（内核之后）', async () => {
@@ -1703,9 +1703,10 @@ describe('SubagentOrchestrator skill index injection (skillsProvider)', () => {
     const spawned = llm.systemPrompts[0]!;
     // 单一出典：与主对话同一函数生成的头部指令
     expect(spawned).toContain('Installed skills (progressive disclosure)');
-    // path 型索引行 + hub 全文内联型都在
+    // path 型索引行 + hub 索引行都在；两种正文都不进 system prompt。
     expect(spawned).toContain('<skill name="pdf" path="/home/x/.pure/skills/pdf/SKILL.md">');
-    expect(spawned).toContain('<skill name="hub-inline">');
+    expect(spawned).toContain('<skill name="hub-index" source="hub">Hub skill description</skill>');
+    expect(spawned).not.toContain('Inline hub skill instructions.');
     // 位置：内核 → skill 索引 → 角色 prompt（共享缓存前缀最大化）
     expect(spawned.indexOf('<character_core>')).toBeLessThan(spawned.indexOf('Installed skills'));
     expect(spawned.indexOf('Installed skills')).toBeLessThan(spawned.indexOf('You are test_researcher'));
@@ -1760,12 +1761,12 @@ describe('SubagentOrchestrator skill index injection (skillsProvider)', () => {
 
   it('宿主接线在位（源级锁）：GUI 与 CLI 的 provider 都与各自主对话 skills 同源', () => {
     const chat = readFileSync(join(import.meta.dir, '../../ui/chat.ts'), 'utf8');
-    // GUI：hub 全文内联型 + app skills，与 assemble 的 skills 字段同源。
+    // GUI：hub 索引型 + app skills，与 assemble 的 skills 字段同源。
     expect(chat).toContain('subagentSkillsProvider: async () => [');
     expect(chat).toContain('...(config.hubSkills ?? []),');
     expect(chat.split('subagentSkillsProvider').length - 1).toBe(1); // CodingAgent 透传只有一处
     const cli = readFileSync(join(import.meta.dir, '../../cliHarness.ts'), 'utf8');
-    // CLI：hub 收窄三字段 + loadAppSkills，与 assembleCliPrompt 同源。
+    // CLI：hub 收窄四字段 + loadAppSkills，与 assembleCliPrompt 同源。
     expect(cli).toContain('skillsProvider: (): PromptSkill[] => [');
     expect(cli).toContain('...loadAppSkills()');
     // 单一出典：orchestrator 不手拼索引文本，只调 buildSkills。

@@ -63,6 +63,18 @@ const PROMPT_BUDGET_FALLBACK = {
 
 /** Output reserve may claim at most this share of the window; the rest stays input. */
 const OUTPUT_RESERVE_MAX_SHARE = 0.75;
+/** 小窗口（本地/自建端点常见的 4k–16k）分法：输出只拿 25%，把大头留给输入。
+ *
+ * 2026-12-10 判例：自定义 provider 的窗口只有 16k，输出侧继承了出厂 8192
+ * （50%），可用输入只剩 7168，而纯的系统提示词 + 工具清单本身约 6100 token——
+ * 新会话只发一句 hello 也越过 85% 软线，弹出「上下文用得比较多，正在腾挪
+ * 空间」，可压缩削不掉系统前缀，压完仍是同一份超线载荷，随后请求被端点拒绝。
+ * 只对**没有被成对声明**的预留生效（显式给 reserve，或窗口与 reserve 同来自
+ * 族表/端点探测，都是成对意图）；族默认配对与显式成对值逐字节不变。
+ * 1024 是输出地板：再小的窗口也要给模型留出说话的空间。 */
+const SMALL_WINDOW_TOKENS = 32_768;
+const SMALL_WINDOW_OUTPUT_SHARE = 0.25;
+const SMALL_WINDOW_MIN_OUTPUT = 1_024;
 /** 显式窗口的输出预留份额（2026-11-17 全 provider 审计）：用户把窗口显式
  *  调小是对**输入预算**的表达，族里动辄 128k 的输出天花板不该原样跟着
  *  扣（150k 窗口 − 131k 预留 = 输入只剩 36k 的真机判例）。显式窗口小于
@@ -135,16 +147,24 @@ export function resolvePromptBudget(config: PromptBudgetConfig = {}): ResolvedPr
         Math.max(EXPLICIT_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * EXPLICIT_WINDOW_OUTPUT_SHARE)),
       )
     : outputCeiling;
-  // At least a quarter of the window must stay available for input. An
-  // output reserve equal to the whole window — a mis-paired combination,
+  // An output reserve equal to the whole window — a mis-paired combination,
   // e.g. a 128_000 provider-level window override meeting glm's 128_000
   // default reserve — resolves to availableInputTokens = 1 and strips every
-  // assembled fragment. No shipped default exceeds this share (the highest
-  // is minimax at 64%), so the cap only fires on mis-paired overrides.
-  const outputReserveTokens = Math.max(0, Math.min(
-    pairedOutputReserve,
-    Math.max(1, Math.floor(contextWindowTokens * OUTPUT_RESERVE_MAX_SHARE)),
-  ));
+  // assembled fragment. No shipped default exceeds 75% (the highest is
+  // minimax at 64%), so that cap only fires on mis-paired combinations.
+  //
+  // 小窗口上 75% 仍不够：16k 窗口继承出厂 8192 输出 + 1024 安全余量只剩
+  // 7168 输入，而系统提示词本身就有约 5300 token + 工具清单约 780——一句
+  // hello 即越过 85% 触发线。未成对声明的预留在小窗口上按 25% 分，输入侧
+  // 才有真实工作余量；成对声明（显式 reserve、族配对、端点探测自带 reserve）
+  // 保持原份额不变。
+  const reserveIsPaired = config.outputReserveTokens !== undefined
+    || (!windowIsExplicit && defaults?.outputReserveTokens !== undefined)
+    || (!windowIsExplicit && config.probedBudget?.outputReserveTokens !== undefined);
+  const reserveShareCap = contextWindowTokens < SMALL_WINDOW_TOKENS && !reserveIsPaired
+    ? Math.max(SMALL_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * SMALL_WINDOW_OUTPUT_SHARE))
+    : Math.max(1, Math.floor(contextWindowTokens * OUTPUT_RESERVE_MAX_SHARE));
+  const outputReserveTokens = Math.max(0, Math.min(pairedOutputReserve, reserveShareCap));
   const safetyMarginTokens = Math.max(0, Math.min(
     config.safetyMarginTokens ?? PROMPT_BUDGET_FALLBACK.safetyMarginTokens,
     Math.max(0, contextWindowTokens - outputReserveTokens),

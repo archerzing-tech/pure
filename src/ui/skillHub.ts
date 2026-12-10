@@ -86,7 +86,9 @@ export interface HubSkill {
   description: string;
   /** Repository source, e.g. "vercel-labs/agent-skills". */
   source: string;
-  /** Full SKILL.md body (frontmatter stripped) injected when enabled. */
+  /** Full SKILL.md body (frontmatter stripped). The prompt carries only an
+   *  index line; read_agent_skill returns this body on demand (config.json
+   *  holds an apiKey, so the file itself is never exposed to the model). */
   body: string;
   /** Whether the skill is currently enabled. */
   enabled: boolean;

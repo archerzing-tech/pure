@@ -222,15 +222,15 @@ describe('PromptAssembler', () => {
     expect(prompt).toContain('Do not answer only "pure"');
   });
 
-  it('indexes on-disk skills by path while hub skills stay inline (progressive disclosure)', () => {
-    // 刀 1(2026-10-20):盘上技能(read_file 可达)只注入索引行,正文按需
-    // 读取;hub 技能 body 在 config.json 里(过 apiKey,不可指给模型)、无
-    // workspace 回合没有 read_file——两者保持全文内联,不开空头支票。
+  it('indexes both on-disk and hub skills by loading channel (progressive disclosure)', () => {
+    // 2026-12-10:hub 技能此前全文内联(body 在 config.json,路径不能交给
+    // read_file)。改为索引行 + read_agent_skill(name):正文只在命中任务时
+    // 进对话,常驻只剩 name + 一句描述。
     const assembly = assembler.buildSystemPrompt({
       surface: 'gui',
       capabilities: 'test',
       skills: [
-        { name: 'hub-skill', body: 'hub body', enabled: true },
+        { name: 'hub-skill', body: 'hub body', description: 'Render PDFs', enabled: true },
         {
           name: 'app-ocr',
           body: 'use tesseract for OCR and never do anything else',
@@ -240,9 +240,10 @@ describe('PromptAssembler', () => {
         },
       ],
     });
-    // hub 条目:旧形态逐字保留。
-    expect(assembly).toContain('hub body');
-    expect(assembly).toContain('<skill name="hub-skill">');
+    // hub 条目:只出索引行,正文绝不注入,读取通道是 read_agent_skill。
+    expect(assembly).toContain('<skill name="hub-skill" source="hub">Render PDFs</skill>');
+    expect(assembly).not.toContain('hub body');
+    expect(assembly).toContain('load the full text with read_agent_skill(name)');
     // app 条目:只出索引行——路径在场,正文绝不注入。
     expect(assembly).toContain('<skill name="app-ocr" path="/home/user/.pure/skills/app-ocr/SKILL.md">OCR images via tesseract</skill>');
     expect(assembly).not.toContain('use tesseract for OCR');
@@ -250,6 +251,16 @@ describe('PromptAssembler', () => {
     expect(assembly).toContain('FIRST use read_file on its path');
     expect(assembly).toContain('read ONLY the one skill that best matches');
     expect(assembly).toContain('which IS the skill root');
+  });
+
+  it('falls back to the body opening for a hub index line when the description is missing', () => {
+    const assembly = assembler.buildSystemPrompt({
+      surface: 'cli',
+      capabilities: 'test',
+      skills: [{ name: 'no-desc-hub', body: 'Convert legacy decks.\n\nDetails.', enabled: true }],
+    });
+    expect(assembly).toContain('<skill name="no-desc-hub" source="hub">Convert legacy decks.</skill>');
+    expect(assembly).not.toContain('Details.');
   });
 
   it('reduces workspace-free skill entries to awareness-only index lines (no body, no path)', () => {
@@ -261,7 +272,7 @@ describe('PromptAssembler', () => {
       capabilities: 'test',
       skills: [
         { name: 'dashi-ppt', description: 'Generate slide decks as HTML', enabled: true },
-        { name: 'hub-inline', body: 'hub instructions', enabled: true },
+        { name: 'hub-inline', body: 'hub instructions', description: 'Hub skill description', enabled: true },
         { name: 'no-desc', enabled: true },
         { name: 'yaml-desc', description: '>', enabled: true },
       ],
@@ -270,9 +281,10 @@ describe('PromptAssembler', () => {
     expect(assembly).toContain('<skill name="dashi-ppt">Generate slide decks as HTML</skill>');
     expect(assembly).not.toContain('FIRST use read_file');
     expect(assembly).toContain('never claim to have read a skill file');
-    // hub 条目照旧内联,头部说明内联条目即完整指令。
-    expect(assembly).toContain('hub instructions');
-    expect(assembly).toContain('entries carrying inline text are complete instructions');
+    // hub 条目是索引行(不是知晓行):正文不进 prompt,走 read_agent_skill。
+    expect(assembly).not.toContain('hub instructions');
+    expect(assembly).toContain('<skill name="hub-inline" source="hub">Hub skill description</skill>');
+    expect(assembly).toContain('read_agent_skill(name)');
     // body 与可读 description 皆无的条目整条丢弃(YAML 指示符同罪)。
     expect(assembly).not.toContain('no-desc');
     expect(assembly).not.toContain('yaml-desc');
@@ -491,8 +503,8 @@ describe('PromptAssembler', () => {
     expect(prompt).toContain('Environment: test-city');
     expect(prompt).not.toContain('Environment runtimes: bun 1.x');
     expect(prompt).not.toContain('domestic ok, international blocked');
-    expect(prompt).toContain('<skill name="skill__">');
-    expect(prompt).toContain('skill body');
+    // hub 条目只留索引行:description 缺失时回退 body 首段,正文本身不进段。
+    expect(prompt).toContain('<skill name="skill__" source="hub">skill body</skill>');
     expect(prompt).toContain('<task_mode>');
     expect(prompt).toContain('Operating mode: BUILD');
 
@@ -684,7 +696,10 @@ describe('PromptAssembler', () => {
     expect(assembly.systemPrompt).toContain('Tool-calling rules:');
     expect(assembly.budget.includedFragmentIds).toContain('system_core');
     expect(assembly.budget.includedFragmentIds).toContain('user_request');
-    expect(assembly.budget.omittedFragmentIds).toContain('skills');
+    // 2026-12-10 起 skill 正文不进 system、索引行逐条 160 字封顶——一个巨型
+    // 技能不再撑爆预算（此前 8k 字正文会把 skills 段整体挤掉）。
+    expect(assembly.budget.includedFragmentIds).toContain('skills');
+    expect(assembly.budget.omittedFragmentIds).not.toContain('skills');
     expect(assembly.budget.omittedFragmentIds).toContain('plan');
     // 语言指令由装配层兜底注入（2026-12-09）：英文请求 → 英文思考指令，与请求正文同在。
     expect(assembly.userPrompt).toContain('do the task');

@@ -396,7 +396,8 @@ Pure 的 Agent 不会假装拥有它没有的能力。当请求需要当前工�
 GUI 还支持 Agent 在当前任务中动态补齐能力：
 
 - `search_agent_skills(query)` 聚合公开 Skill Hub，返回候选来源和安装信息；
-- `install_agent_skill(source, name)` 自动下载并写入 `~/.pure/skills/<name>/SKILL.md`，当前轮通过工具结果加载，后续轮次自动注入；
+- `install_agent_skill(source, name)` 自动下载并写入 `~/.pure/skills/<name>/SKILL.md`，当前轮通过工具结果加载，后续轮次在提示词里只留索引行、正文按需读取；
+- `read_agent_skill(name)` 取回 Skill Hub 技能的完整正文（Hub 技能常驻的只有索引行，正文不占每轮上下文）；
 - `search_mcp_servers(query)` 聚合官方 MCP Registry 与 Smithery / mcp.so 等社区搜索结果；
 - `connect_mcp_server(candidateId)` 只接受刚搜索到的可验证候选，启动或连接前必须经过高风险权限确认，连接后的 MCP 工具会在当前轮下一次思考前动态注册。
 

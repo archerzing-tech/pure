@@ -52,8 +52,8 @@ export type { PromptBudgetConfig, ResolvedPromptBudget } from './providers';
 
 export interface PromptSkill {
   name: string;
-  /** Full skill text. Required for inline entries (hub skills); awareness
-   *  entries (workspace-free GUI turns) carry only name + description. */
+  /** Full skill text. Hub entries carry it (config.json is the only copy);
+   *  awareness entries (workspace-free GUI turns) carry only name + description. */
   body?: string;
   enabled?: boolean;
   /** One-line trigger description (from SKILL.md frontmatter). Index-mode
@@ -61,9 +61,9 @@ export interface PromptSkill {
   description?: string;
   /** Absolute path of the SKILL.md file. Present ⇒ progressive disclosure:
    *  only the index line is injected and the model reads the full body via
-   *  read_file when the task calls for it. Absent ⇒ legacy inline body
-   *  (hub skills whose body lives in config.json, and workspace-less GUI
-   *  turns whose tool list has no read_file). */
+   *  read_file when the task calls for it. Absent but body present ⇒ hub
+   *  entry: index line plus read_agent_skill(name) to load the body (config.json
+   *  holds an apiKey, so it must never be handed to read_file). */
   path?: string;
 }
 
@@ -489,8 +489,8 @@ function usableSkillDescription(skill: PromptSkill): string {
 
 /** Skill 索引段的单一出典：主对话走 fragment 管道（assemble → skills），
  *  子 agent（SubagentOrchestrator spawn）直接拼本函数——同一段文本、同一套
- *  三档条目语义（path 索引行 / hub 全文内联 / 知晓行）、同一份头部指令
- *  （read_file 按需加载 + 本回合安装即用），对子 agent 全部成立：子 agent
+ *  三档条目语义（path 索引行 / hub 索引行 / 知晓行）、同一份头部指令
+ *  （read_file 或 read_agent_skill 按需加载 + 本回合安装即用），对子 agent 全部成立：子 agent
  *  工具面 = 父工具面（read_file / install_agent_skill 都在）。空列表返回
  *  空串，拼接零痕迹。 */
 export function buildSkills(skills?: PromptSkill[]): string {
@@ -504,12 +504,14 @@ export function buildSkills(skills?: PromptSkill[]): string {
   // 常驻 ≈14k tokens/轮,一句 hello 也要先背完全部手册,还稀释注意力。
   // 条目按「读的通道」分三档,头部指令据实措辞,不开空头支票:
   // - 有 path:索引行,命中时 read_file SKILL.md;
-  // - 无 path 有 body:hub 技能,全文内联(body 在 config.json 里,读它要过
-  //   apiKey,不能指给模型);
+  // - 无 path 有 body:hub 技能,只出索引行,正文走 read_agent_skill(name)
+  //   (body 在 config.json 里,读它要过 apiKey,不能指给模型);
   // - 无 path 无 body:无 workspace 的 GUI 回合(连 read_file 工具都没有;
   //   2026-10-20 晚改)。此前这里整退全文内联,hello 回合为技能正文多背
   //   ≈10k tokens,现在只留知晓行。
-  const anyPath = enabled.some((skill) => skill.path);
+  const hasPath = enabled.some((skill) => skill.path);
+  const hasHub = enabled.some((skill) => !skill.path && skill.body);
+  const hasAwareness = enabled.some((skill) => !skill.path && !skill.body);
   const entries = enabled
     .map((skill) => {
       const name = sanitizeSkillName(skill.name);
@@ -517,15 +519,25 @@ export function buildSkills(skills?: PromptSkill[]): string {
         return `\n<skill name="${escapeXmlAttr(name)}" path="${escapeXmlAttr(skill.path)}">${escapeXmlText(effectiveSkillDescription(skill))}</skill>`;
       }
       if (skill.body) {
-        return `\n<skill name="${escapeXmlAttr(name)}">\n${skill.body}\n</skill>`;
+        return `\n<skill name="${escapeXmlAttr(name)}" source="hub">${escapeXmlText(effectiveSkillDescription(skill))}</skill>`;
       }
       return `\n<skill name="${escapeXmlAttr(name)}">${escapeXmlText(usableSkillDescription(skill))}</skill>`;
     })
     .join('');
-  if (!anyPath) {
-    return `Installed skills (awareness index): each <skill> line names one installed skill and what it is for; entries carrying inline text are complete instructions — use them directly. This turn has no file access, so indexed entries arrive without their bodies — never claim to have read a skill file. When the task clearly calls for one, apply the approach its description outlines and say you are doing so. When the user's message selects one explicitly as '@<name>', that is a direct instruction: apply that skill's approach to the task.\n${entries}`;
+  if (!hasPath && !hasHub) {
+    return `Installed skills (awareness index): each <skill> line names one installed skill and what it is for. This turn has no file access, so indexed entries arrive without their bodies — never claim to have read a skill file. When the task clearly calls for one, apply the approach its description outlines and say you are doing so. When the user's message selects one explicitly as '@<name>', that is a direct instruction: apply that skill's approach to the task.\n${entries}`;
   }
-  return `Installed skills (progressive disclosure): entries with a path are INDEX lines — when the current task clearly calls for one, FIRST use read_file on its path to load the full SKILL.md instructions, then follow them; read ONLY the one skill that best matches — do not pre-read skills for tasks that do not call for them. Entries with inline text are complete instructions — use them directly without any file access. If you installed a skill this very turn, its full instructions were already returned in the tool result — use them directly without re-reading. Relative paths inside a skill (e.g. <skill-root>/scripts/...) resolve from the SKILL.md's own directory, which IS the skill root. When the user's message selects one explicitly as '@<name>', that is a direct instruction, not a hint: read that skill's path (if it is an INDEX line) and follow it for the task.\n${entries}`;
+  const parts = [
+    'Installed skills (progressive disclosure):',
+    ...(hasPath ? ['entries with a path are INDEX lines — when the current task clearly calls for one, FIRST use read_file on its path to load the full SKILL.md instructions, then follow them;'] : []),
+    ...(hasHub ? ['entries marked source="hub" are INDEX lines too — their instructions live in the skill hub config, not on disk, so load the full text with read_agent_skill(name);'] : []),
+    'read ONLY the one skill that best matches — do not pre-read skills for tasks that do not call for them.',
+    ...(hasAwareness ? ['Entries with neither a path nor a source are awareness-only lines: apply the approach their description outlines and never claim to have read a skill file.'] : []),
+    'If you installed a skill this very turn, its full instructions were already returned in the tool result — use them directly without re-reading.',
+    ...(hasPath ? ['Relative paths inside a skill (e.g. <skill-root>/scripts/...) resolve from the SKILL.md\'s own directory, which IS the skill root.'] : []),
+    "When the user's message selects one explicitly as '@<name>', that is a direct instruction, not a hint: load that skill (read_file on its path, or read_agent_skill for a hub entry) and follow it for the task.",
+  ];
+  return `${parts.join(' ')}\n${entries}`;
 }
 
 function buildMcpResources(resources?: string): string {

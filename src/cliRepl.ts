@@ -386,10 +386,10 @@ async function assembleCliPrompt(
     toolDefinitions: toolsDefs,
     modelIdentity: args.model ? { provider: args.provider, model: args.model } : undefined,
     environment: buildEnvironmentContext(),
-    // hub 条目显式收窄为 PromptSkill 的字段(name/body/enabled),不把
-    // HubSkill 的 source/hash 带进装配上下文。
+    // hub 条目显式收窄为 PromptSkill 的字段(name/description/body/enabled),
+    // 不把 HubSkill 的 hash 带进装配上下文;description 是索引行的唯一内容。
     skills: [
-      ...(loadConfig()?.hubSkills ?? []).map(({ name, body, enabled }) => ({ name, body, enabled })),
+      ...(loadConfig()?.hubSkills ?? []).map(({ name, description, body, enabled }) => ({ name, description, body, enabled })),
       ...loadAppSkills(),
     ],
     // MCP resources share the optional-context tier with skills; the client

@@ -1,6 +1,6 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3a-1 已落（纯函数 + 20 例）与 B-P3a-2a 已落（账本 + 上限 + 摘要，16 例，2026-12-04）；B-P3a-2b（overlay 包装/结算 + GUI 开关）、B-P3a-3（`merge_branch` + CLI/GUI 两面原子写端口）与 B-P3a-4（工作台待合并/已合并披露）已落 2026-12-05；B-P3b-1（`isolate: 'worktree'` 支级 git 工作树 + 整支合并）已落 2026-12-05，B-P3c 不做**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3a-1 已落（纯函数 + 20 例）与 B-P3a-2a 已落（账本 + 上限 + 摘要，16 例，2026-12-04）；B-P3a-2b（overlay 包装/结算 + GUI 开关）、B-P3a-3（`merge_branch` + CLI/GUI 两面原子写端口）与 B-P3a-4（工作台待合并/已合并披露）已落 2026-12-05；B-P3b-1（`isolate: 'worktree'` 支级 git 工作树 + 整支合并）已落 2026-12-05，B-P3c 不做**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。A7（2026-12-10 小窗口预算与新会话压缩判例）已落，见 §A7。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[prompt-cache-blueprint-2026-11.md](prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
 > 锚口径（2026-12-04 复核）：文内 `file:line` 已逐条对过当时代码，**符号名是权威锚**（行号随提交漂移）；同日修正七处描述漂移——`noteCompaction` 实为两参、`cacheWindow.test.ts` 现 25 例、`chat.test.ts` 锁的是 idle 可取消性而不是 85/70 字面量、`BranchLifecycle` 没有 `queued` 态、`buildRequestDetailFragments` 仍保留、反应式学到的是整份预算而不是 `hardMarginTokens`。
@@ -252,6 +252,29 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 - **A-P2（已落 2026-12-02，本版）**：usage 断链（引擎按请求聚合 → `observeRequestUsage`）、`suggestCompaction` 接发送前主动档与 GUI/CLI 两个 idle 槽、defer 披露行走 internal user 注入件、`noteCompaction` 挂在 `ContextEngine.remember()`。落码时修正两处口径：`hardMarginTokens` 是绝对 4000（小窗口里硬线先于软线命中，本就不该 defer）；冷却以 `prefixGen > 0` 为前提（否则新会话的 `sendsSinceCompaction=0` 会被误读成「刚压完」，第一次软线压缩白推三发）。**已落（补，2026-12-02）**：披露行进宿主 envFacts——`suggestCompaction` 在 defer 时把披露写入读即清信箱，GUI/CLI 两面 envFacts 末位取走，跨回合的 idle 压缩也递话。**跨回合去重（补，2026-12-02）**：引擎注入前先查历史里是否已有同文，有就不再追加；defer 处理完清掉信箱，避免同一句在转录与 envFacts 各念一遍、越积越多。
 - **A-P3（已落 2026-12-02）**：autoContinue 容量间隙——`fireAutoContinue` 在发「继续」之前问一次 `suggestCompaction`，只压 `compact-now`；压缩期间被新 send/Stop 接管则不续。
 - **A-P4（已落 2026-12-02）**：L2 摘要 / L3 回填标 `internal`，适配器按稳定/非稳定拆成多个 system 块，`cache_control` 只落最后一个稳定块——压缩后工具定义与基础 system 的前缀缓存不再作废。没有搬动消息顺序（那会改产物形状与宿主转录合并逻辑），代价是摘要/回填每轮作为未缓存增量重发，量级只有一段文本。
+
+## A7. 小窗口预算与「新会话也压缩」判例（2026-12-10）
+
+**症状**：自定义/本地端点（4k–16k 窗口）、新会话、无工作区，只发一句 hello，界面先弹 `ContextCompactRetry` 的 attempt 0 文案「上下文用得比较多，正在腾挪空间…」，随后请求被端点以 403 拒绝。
+
+**根因一：输出预留与窗口不成对（`resolvePromptBudget`）**。4k–16k 窗口会继承出厂 8192 或族天花的输出预留，75% 上限只挡住「吃掉整个窗口」，挡不住「只剩 25% 再扣 1024 安全余量」：
+
+| 窗口 | 修前可用输入 | 修后（未成对预留在小窗口按 25% 分） |
+|---|---|---|
+| 4096 | 1 | 2048 |
+| 8192 | 1024 | 5120 |
+| 16384 | 7168 | 11264 |
+
+装配层把提示词填到这个“预算”（系统提示词约 5.3k + 工具清单约 0.8k），85% 软线被结构性越过。判据是**预留是否成对声明**：显式 reserve、族默认配对、端点探测自带 reserve 都不动；只有“窗口小、预留大”的混合才重分，1024 是输出地板。
+
+**根因二：主动压缩没有「可淘汰历史」判据（`AgentLoopEngine` 发送前）**。系统前缀与工具清单赶不走、最新用户消息又是受保护组；此时 `suggestCompaction` 仍可能因硬线/软线返回 `compact-now`，引擎照样发 `ContextCompactRetry start`，GUI 的 attempt 0 文案就变成假警报，压完发出去的还是同一份超线载荷。现在只有非 system 消息多于一条（存在比当前回合更旧的历史）才进入主动压缩；单条超大用户消息由 provider 拒绝后的反应式路径处理。
+
+**边界与挂账**：
+- `hardMarginTokens` 仍是绝对 4000，8k 级窗口在提示词填满后仍会触发压缩刮擦；本批处理的是「新会话无可淘汰」这一形态，没有改排期常量（它与 `triggerTokens` 的绝对水位绑定，改动需要一组新的真机读数）。
+- 4k 及以下窗口装不下纯的系统提示词是物理事实。GUI 现在每会话说一次实话（窗口 + 已用预算 + 建议换 32k 以上模型），不阻断发送；CLI 面维持现有诊断输出。
+- 端点 403 的归因文案（真实中间网关 / 服务商边缘 / 鉴权）不在本批；现有 `isGatewayBlockedText` 仍按状态码 + 网关特征词判类，等这次 403 的响应体原文再收窄。
+
+**验证**：`bun run typecheck` 通过；`providers` / `AgentLoopEngine` 187 pass（新增小窗口预算不塌缩、新会话无可淘汰历史不报压缩两例；原主动压缩用例改为带真实历史以保持原意）；`chat` + `i18n` 186 pass（新增提示接线源码锁）。判例锚用符号名：`resolvePromptBudget` 的 `reserveIsPaired` / `reserveShareCap`，引擎的 `hasEvictableHistory`，GUI 的 `SMALL_WINDOW_NOTICE_TOKENS`。两处修改都是纯 TS、无平台分支，macOS 与 Windows 行为一致。
 
 ---
 

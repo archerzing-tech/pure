@@ -55,8 +55,8 @@ export interface PureConfig {
   probeCapabilities?: boolean;
   /**
    * Third-party skills installed via the GUI's Skill Hub (Settings → Skills →
-   * Skill Hub). Enabled entries' SKILL.md bodies are injected into the CLI's
-   * system prompt so terminal and GUI sessions behave identically.
+   * Skill Hub). Enabled entries contribute an index line to the CLI's system
+   * prompt; read_agent_skill loads the body on demand, identical to the GUI.
    */
   hubSkills?: Array<{ name: string; description: string; source: string; body: string; enabled: boolean }>;
   /**

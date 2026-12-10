@@ -4,6 +4,28 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.3
+
+**新会话发一句 hello 就弹「上下文用得比较多」：小窗口预算被输出预留吃光**
+
+真机判例（自定义/本地端点，新会话无工作区，只发 hello，端点随后返回 403）：4k–16k 窗口在 `resolvePromptBudget` 里继承了出厂 8192 或族天花的输出预留，再扣 1024 安全余量后可用输入只剩 1–1024 token。装配层把提示词填到这个“预算”，85% 软线被结构性越过，于是每回合弹「上下文用得比较多，正在腾挪空间」；可压缩削不掉系统提示词与工具清单，压完仍是同一份超线载荷。
+
+两处修复。**预算分配**：没有被成对声明的输出预留在小窗口（<32k）上只拿 25%（1024 地板），成对声明（显式 reserve、族配对、端点探测自带 reserve）逐字节不变，大窗口行为不变。**主动压缩判据**：转录里只有「系统 + 当前用户回合」时不再报压缩——没有可淘汰历史时它无从下手，单条超大用户消息仍由 provider 拒绝后的反应式路径处理。
+
+同时给 4k 级窗口加一条诚实提示（每会话一次）：窗口装不下系统提示词与工具清单时说明窗口与已用预算两个数字、建议换 32k 以上的模型，而不是让用户以为模型不守规则。
+
+验证：`typecheck` 通过；`providers` / `AgentLoopEngine` 187 pass，`chat` + `i18n` 186 pass（新增小窗口预算、新会话不报压缩、提示接线三条回归）。端点 403 的归因（真实网关 / 服务商边缘 / 鉴权）不在本批，待响应体原文再判。
+
+**Hub 技能从全文常驻改为索引 + 按需读取，并给 prompt 装配加按段预算快照**
+
+Skill Hub 装的是「开关即注入」的全文：`config.hubSkills[].body` 里每个启用技能每回合整段进 system。三份仓库内真实 SKILL.md（30,481 字符）按旧方式内联实测技能段 7,998 tok——若三条都启用，hello 回合系统提示约六成是技能正文。现在 hub 条目与盘上技能一样只出索引行（`<skill name="…" source="hub">description</skill>`，描述 160 字封顶），正文由新工具 `read_agent_skill(name)` 在任务命中时按需取回；装到盘上的技能仍走 `read_file(path)`。两条读取通道按正文所在位置分工：hub body 在 config.json（同文件带 apiKey），路径永远不交给模型。GUI 与 CLI 执行器同语义：只认已启用条目、未知或禁用同名返回可读名单、30k 字符截断（与 `install_agent_skill` 一致）。
+
+同一组三技能实测：技能段 7,998 → 240 tok，新增工具 schema 151 tok，净省 ≈7,607 tok/回合（每技能 ≈2.5k）。空 hub 时索引段为空，装配零变化。
+
+另加 `src/shared/__tests__/promptBudgetSnapshot.test.ts`：用 2026-12-10 实测值给 GUI hello（system 5,599 / 工具 schema 1,812 tok）与 workspace 编码回合（4,369 / 11,587 tok）逐段设上限（约 8% 余量），未知 fragment id 直接失败——以后往常驻 prompt 加体积必须显式改表评审，而不是悄悄膨胀。
+
+验证：`typecheck` 通过；`PromptAssembler` 70 pass、快照 4 pass、`cliCapabilityTools` + `SubagentOrchestrator` 全过。
+
 ## v4.13.2
 
 **中文提问、思考跑英文：修的是接线，不是措辞**

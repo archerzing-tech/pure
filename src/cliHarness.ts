@@ -811,10 +811,10 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
       memoryProjectPath: projectPath,
       evolutionEnabled,
       // Skill 索引进子 agent（2026-11-12）：与 assembleCliPrompt 的 skills
-      // 同源（hub 收窄三字段 + CLI app skills，path 恒携带），spawn 时实时
+      // 同源（hub 收窄四字段 + CLI app skills，path 恒携带），spawn 时实时
       // 解析，buildSkills 单一出典。
       skillsProvider: (): PromptSkill[] => [
-        ...(loadConfig()?.hubSkills ?? []).map(({ name, body, enabled }) => ({ name, body, enabled })),
+        ...(loadConfig()?.hubSkills ?? []).map(({ name, description, body, enabled }) => ({ name, description, body, enabled })),
         ...loadAppSkills(),
       ],
       // 后台委派（2026-11-18 档二）：CLI 与 GUI 同口径默认开；PURE_DETACHED_

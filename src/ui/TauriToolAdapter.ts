@@ -1387,6 +1387,34 @@ export class TauriToolAdapter implements ToolAdapter {
           );
           return { id: toolCall.id, toolName: name, result: JSON.stringify({ query, candidates }, null, 2), success: true, duration: Date.now() - start };
         }
+        case 'read_agent_skill': {
+          const requested = String(args.name ?? '').trim();
+          if (!requested) return { id: toolCall.id, toolName: name, error: 'read_agent_skill requires a name', success: false, duration: Date.now() - start };
+          // Hub 正文只存在 config.json（同文件带 apiKey），所以这条路是索引行
+          // 唯一合法的读取通道：不把路径交给 read_file。装到盘上的技能仍走
+          // read_file(path)，两档互不替代。
+          const hubSkills = loadConfig()?.hubSkills ?? [];
+          const wanted = sanitizeSkillName(requested);
+          const skill = hubSkills.find((s) => s.enabled !== false && (s.name === requested || s.name === wanted));
+          if (!skill?.body) {
+            const available = hubSkills.filter((s) => s.enabled !== false).map((s) => s.name);
+            return {
+              id: toolCall.id,
+              toolName: name,
+              error: `No enabled Hub skill named "${requested}". Available Hub skills: ${available.join(', ') || '(none)'}. On-disk skills are loaded with read_file on their path instead.`,
+              success: false,
+              duration: Date.now() - start,
+            };
+          }
+          const promptBody = skill.body.length > 30_000 ? `${skill.body.slice(0, 30_000)}\n[skill body truncated; continue following the visible part]` : skill.body;
+          return {
+            id: toolCall.id,
+            toolName: name,
+            result: `Hub skill ${skill.name} (from ${skill.source}). Apply these instructions to the current task, then verify the result:\n\n<skill name="${sanitizeSkillName(skill.name)}" source="hub">\n${promptBody}\n</skill>`,
+            success: true,
+            duration: Date.now() - start,
+          };
+        }
         case 'install_agent_skill': {
           const source = String(args.source ?? '').trim();
           const nameArg = String(args.name ?? '').trim();

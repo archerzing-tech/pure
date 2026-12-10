@@ -1567,12 +1567,22 @@ describe('AgentLoopEngine', () => {
     const engine = new AgentLoopEngine();
     const ctx = baseCtx({ llm, contextEngine });
 
-    const events = await collect(engine.run(
-      { sessionId: 's-proactive', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+    // 主动压缩的守卫（2026-12-10）：只有「系统 + 当前用户回合」时无可淘汰，
+    // 这里给一段真实历史，确保压的是旧消息而不是当前回合。
+    const events = await collect(engine.continue(
+      {
+        sessionId: 's-proactive',
+        messages: [
+          { role: 'user', content: 'earlier request' },
+          { role: 'assistant', content: 'earlier answer' },
+        ],
+        newUserPrompt: 'Y',
+        budget: STD_BUDGET,
+      },
       ctx,
     ));
 
-    expect(compactBeforeSendCalls).toEqual([2]);
+    expect(compactBeforeSendCalls).toEqual([3]);
     // The request that actually went out carries the compacted transcript.
     expect(sentLengths).toEqual([1]);
     expect(pressureChecks).toBe(2);
@@ -1580,6 +1590,47 @@ describe('AgentLoopEngine', () => {
     expect(notices.map(e => e.payload.stage)).toEqual(['start', 'done']);
     expect(notices[0].payload).toMatchObject({ attempt: 0 });
     expect(notices[1].payload).toMatchObject({ attempt: 0, reclaimedTokens: 900 });
+    expect(events.find(e => e.type === 'Completed')?.payload.isComplete).toBe(true);
+  });
+
+  it('does not advertise compaction on a fresh turn that has nothing older to shed (2026-12-10 hello 判例)', async () => {
+    // 小窗口（本地/自建端点）上装配层把提示词填到输入预算上限，85% 软线会
+    // 被结构性越过；但新会话只有「系统 + 当前用户回合」，压缩无从下手。
+    // 此前这里会发 ContextCompactRetry start → GUI 弹「上下文用得比较多，
+    // 正在腾挪空间」，而随后发出去的仍是同一份超线载荷。
+    let compactCalls = 0;
+    const compactor = {
+      needsCompaction: () => true,
+      compact: async (msgs: Message[]) => ({ messages: msgs }),
+      compactBeforeSend: async (msgs: Message[]) => { compactCalls++; return { messages: msgs }; },
+      suggestCompaction: () => ({
+        action: 'compact-now' as const,
+        trigger: 0.85,
+        target: 0.7,
+        triggerTokens: 4_352,
+        targetTokens: 3_584,
+        reason: 'hard-budget' as const,
+        disclosure: 'cache window: no hit data · 0-hit streak · 1% headroom left · compaction now (hard-budget)',
+      }),
+    };
+    const sentLengths: number[] = [];
+    const llm: LLMAdapter = {
+      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+        sentLengths.push(messages.length);
+        yield { type: 'content', content: 'hi' };
+        yield { type: 'done', content: 'hi', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'hi', toolCalls: [] }),
+    };
+
+    const events = await collect(new AgentLoopEngine().run(
+      { sessionId: 's-fresh-hello', systemPrompt: 'sys', userPrompt: 'hello', budget: STD_BUDGET },
+      baseCtx({ llm, contextEngine: compactor }),
+    ));
+
+    expect(compactCalls).toBe(0);
+    expect(events.some(e => e.type === 'ContextCompactRetry')).toBe(false);
+    expect(sentLengths).toEqual([2]);
     expect(events.find(e => e.type === 'Completed')?.payload.isComplete).toBe(true);
   });
 
@@ -4131,8 +4182,16 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       complete: async () => ({ content: 'ok' }),
     };
 
-    await collect(new AgentLoopEngine().run(
-      { sessionId: 's-cache-hard', systemPrompt: 'sys', userPrompt: 'hi', budget: STD_BUDGET },
+    await collect(new AgentLoopEngine().continue(
+      {
+        sessionId: 's-cache-hard',
+        messages: [
+          { role: 'user', content: 'earlier request' },
+          { role: 'assistant', content: 'earlier answer' },
+        ],
+        newUserPrompt: 'hi',
+        budget: STD_BUDGET,
+      },
       baseCtx({ llm, contextEngine: compactor }),
     ));
 

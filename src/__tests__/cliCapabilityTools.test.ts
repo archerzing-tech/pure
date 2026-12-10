@@ -133,6 +133,35 @@ describe('CliCapabilityToolAdapter', () => {
   });
 });
 
+// ── read_agent_skill:hub 索引行 → 正文 ──
+describe('read_agent_skill (CLI hub index reader)', () => {
+  it('returns the enabled hub body and refuses disabled or unknown names', async () => {
+    const dir = mkdtempSync(join(os.tmpdir(), 'pure-hub-'));
+    try {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({
+        provider: 'test',
+        hubSkills: [
+          { name: 'pdf', description: 'PDF', source: 'o/r', body: 'USE PYPDF FOR THIS', enabled: true },
+          { name: 'off', description: 'Off', source: 'o/r', body: 'never', enabled: false },
+        ],
+      }));
+      const adapter = new CliCapabilityToolAdapter(stubInner(), stubHost(), dir);
+      const hit = await adapter.execute(toolCall('read_agent_skill', { name: 'pdf' }));
+      expect(hit.success).toBe(true);
+      expect(String(hit.result)).toContain('USE PYPDF FOR THIS');
+      expect(String(hit.result)).toContain('source="hub"');
+      // disabled 条目与不存在同名:同一句诚实错误,并列出可读名单。
+      const off = await adapter.execute(toolCall('read_agent_skill', { name: 'off' }));
+      expect(off.success).toBe(false);
+      expect(String(off.error)).toContain('Available Hub skills: pdf');
+      const missing = await adapter.execute(toolCall('read_agent_skill', { name: 'nope' }));
+      expect(missing.success).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // ── install_agent_skill 的版本戳闭环 ──
 // 同名即更新而非拒绝：sidecar（.pure-skill.json）里的内容 hash 决定「同版本
 // 不动」「覆盖并报旧→新」。fetch 打桩走 raw CDN 候选位，落盘指到临时目录。

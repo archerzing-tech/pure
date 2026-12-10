@@ -3054,6 +3054,16 @@ describe('传输层静默自愈（呈现纪律）', () => {
     const block = caseSrc.slice(0, caseSrc.indexOf('break;'));
     expect(block).toContain('if (!thinkingCard && pendingRows.size === 0 && pendingByName.size === 0) {');
   });
+
+  it('4k 级窗口把“装不下系统提示词”如实说在前面，而不是静默降级（2026-12-10）', () => {
+    // 装配层只能裁掉可选段；用户看到的却是模型“不守规则”。提示接在
+    // assembly.budget 之后、每会话一次，并带上窗口与已用预算两个数字。
+    expect(src).toContain('SMALL_WINDOW_NOTICE_TOKENS');
+    expect(src).toContain('windowTokens <= SMALL_WINDOW_NOTICE_TOKENS');
+    expect(src).toContain('assembly.budget.overBudget');
+    expect(src).toContain("t('chat.budget.windowTooSmall'");
+    expect(src).toContain("this.smallWindowNoticeShown = true;");
+  });
 });
 
 // 流式偶发中断三修(2026-10-18):事件循环过去没有 per-event 隔离,任何一条

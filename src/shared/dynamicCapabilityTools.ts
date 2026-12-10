@@ -25,6 +25,17 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'read_agent_skill',
+    description: 'Load the full instructions of an installed Hub skill by name. Use it when the task clearly calls for one of the skills shown as source="hub" index lines; read only the one that best matches, never pre-read. Hub bodies live in the app config rather than on disk, so read_file cannot reach them. A skill installed with install_agent_skill this turn already returned its instructions — do not re-read it.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Skill name exactly as shown in its index line' },
+      },
+      required: ['name'],
+    },
+  },
+  {
     name: 'install_agent_skill',
     description: 'Download and install an Agent Skill into the application skill directory (~/.pure/skills/); it becomes available to the current turn right after installation. `source` accepts a repo returned by search_agent_skills OR a GitHub repo the user provided ("owner/repo" or a github.com URL) — a search hit is NOT required when the user names the repo. The fetch tries several routes automatically (raw CDN → GitHub API → repo zip); if all fail, switch transport: download the repo zip via download_file and extract the <skill>/SKILL.md directory into ~/.pure/skills/ instead of retrying.',
     input_schema: {

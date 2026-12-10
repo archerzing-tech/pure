@@ -418,7 +418,8 @@ Community skills come from the `npx skills` ecosystem (`npx skills find <query>`
 The GUI also supports dynamic capability recovery during a task:
 
 - `search_agent_skills(query)` searches public Skill Hubs and returns candidates with their source and install id;
-- `install_agent_skill(source, name)` downloads the candidate into `~/.pure/skills/<name>/SKILL.md`, exposes the instructions in the current tool round, and auto-injects them on later turns;
+- `install_agent_skill(source, name)` downloads the candidate into `~/.pure/skills/<name>/SKILL.md`, exposes the instructions in the current tool round, and indexes them (body on demand) on later turns;
+- `read_agent_skill(name)` returns the full body of a Skill Hub skill — hub skills keep only an index line in the prompt, so the body costs context only when used;
 - `search_mcp_servers(query)` aggregates the official MCP Registry with community search results from Smithery / mcp.so;
 - `connect_mcp_server(candidateId)` accepts only a candidate returned by the preceding search, requires high-risk permission approval before launching or opening the service, and registers its tools for the next reasoning iteration in the same turn.
 

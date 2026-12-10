@@ -224,6 +224,10 @@ const IDLE_PRECOMPACT_SOFT_TARGET = 0.7;
 /** 主动压缩 toast 的抑制窗：会话一旦长期坐在阈值上方，每回合都会触发一次
  *  shed——同一句话十分钟内不重复念。 */
 const PREEMPTIVE_COMPACT_TOAST_COOLDOWN_MS = 10 * 60_000;
+/** 小窗口诚实提示的上界：4k 级模型连 pure 的系统提示词 + 工具清单都装不下，
+ *  装配层只能静默裁掉可选段。用户看到的是“模型不守规则”，根因却是窗口。
+ *  每会话提醒一次（换模型后仍值得说一次），不刷屏。 */
+const SMALL_WINDOW_NOTICE_TOKENS = 4_096;
 
 /** 呈现纪律（2026-10-30）：传输层换路静默自愈，failover 文案与其 300ms
  *  显形门槛一并退役——过程取证走 transport_status 遥测，真话只在所有路
@@ -2429,6 +2433,8 @@ export class ChatController {
   private sessionId: string = '';
   /** 会话级「已进转录」的约定源：跨轮不重复注入同一份规则。新会话 = 新历史，必须重置。 */
   private conventionsDelivered = new Set<string>();
+  /** 小窗口诚实提示（2026-12-10）：每会话只出一条，避免每回合重复念。 */
+  private smallWindowNoticeShown = false;
 
   /** 从历史消息重建「已进转录」约定源：会话恢复/切换后若只清空集合而历史里已有
    *  <project_conventions> 注入，后续同目录读文件会再次注入同一份规则（长会话恢复去重漏口）。
@@ -2936,6 +2942,7 @@ export class ChatController {
   constructor(options: ChatControllerOptions = {}) {
     this.sessionId = `session_${Date.now()}`;
     this.conventionsDelivered = new Set<string>();
+    this.smallWindowNoticeShown = false;
     resetGuiConventionsSession(this.sessionId);
     this.permissionManager = new PermissionManager();
     this.sessionStats = loadSessionStats(this.sessionId);
@@ -3205,6 +3212,7 @@ export class ChatController {
     this.pendingClarification = null;
     this.sessionId = id;
     this.conventionsDelivered = new Set<string>();
+    this.smallWindowNoticeShown = false;
     resetGuiConventionsSession(this.sessionId);
     this.contextEngine = undefined;
     this.preCompactedMessages = null;
@@ -3276,9 +3284,9 @@ export class ChatController {
   }
 
   /**
-   * 输入框 `@` 后面可选的技能：已启用的 Skill Hub 技能（正文在 config，按
-   * 全文内联）+ 已安装的 app skills（~/.pure/skills、工作区 .agents/skills，
-   * 按 path 渐进披露）。只给名字和一句话描述——弹层是选择器，不是正文预览。
+   * 输入框 `@` 后面可选的技能：已启用的 Skill Hub 技能（正文在 config，
+   * read_agent_skill 按需读）+ 已安装的 app skills（~/.pure/skills、工作区
+   * .agents/skills，按 path 渐进披露）。只给名字和一句话描述——弹层是选择器，不是正文预览。
    * 读取复用 loadAppSkills 的 30s 缓存，打字路径上不做磁盘扫描。
    */
   async listSkillMentions(): Promise<Array<{ name: string; description: string }>> {
@@ -3974,6 +3982,7 @@ export class ChatController {
     if (!saved) return null;
     this.sessionId = saved.sessionId;
     this.conventionsDelivered = new Set<string>();
+    this.smallWindowNoticeShown = false;
     resetGuiConventionsSession(this.sessionId);
     this.sessionStats = loadSessionStats(saved.sessionId);
     this.generation++;
@@ -6585,7 +6594,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           ...(await loadAppSkills(effectiveWorkspace)).map((s) => s.name),
         ],
         // Skill 索引进子 agent（2026-11-12，渐进披露对齐）：闭包与上方
-        // assemble 的 skills 同源（hub 全文内联型 + app skills；子 agent 恒
+        // assemble 的 skills 同源（hub 索引型 + app skills；子 agent 恒
         // 有文件系统，path 型索引不剥——委派只在 workspace 模式可发）。
         // spawn 时实时解析：同回合安装的 skill 在 loadAppSkills 的 30s TTL
         // 窗口内即见。
@@ -7834,7 +7843,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 无 workspace 的回合工具列表里没有 read_file,索引路径会开空头支票
         // ——剥掉 body 和 path,只留 name+description 的知晓行(2026-10-20
         // 晚改:此前整退全文内联,hello 回合为技能正文多背 ≈10k tokens)。
-        // hub 技能照旧全文内联(config.json 混 apiKey,不能指给模型)。
+        // hub 技能同样只出索引行,正文走 read_agent_skill(config.json 混
+        // apiKey,路径不能交给 read_file)。
         skills: [
           ...(config.hubSkills ?? []),
           ...(effectiveWorkspace
@@ -7883,6 +7893,27 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       const userTurn = assembly.userPrompt ?? userText;
       const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
       if (budgetDiagnostic) console.warn(budgetDiagnostic);
+      // 小窗口诚实提示（2026-12-10）：4k 级模型连 pure 的系统提示词 + 工具
+      // 清单都装不下，装配层只能静默裁掉可选段——用户看到的是“模型不守
+      // 规则”，根因却是窗口。这里把事实说在前面（每会话一次），并给出换
+      // 模型的方向；不阻断发送，短请求仍可能可用。
+      const windowTokens = assembly.budget.contextWindowTokens;
+      if (
+        windowTokens > 0
+        && windowTokens <= SMALL_WINDOW_NOTICE_TOKENS
+        && assembly.budget.overBudget
+        && !this.smallWindowNoticeShown
+      ) {
+        this.smallWindowNoticeShown = true;
+        this.addStatusBubble(
+          t('chat.budget.windowTooSmall', '⚠ 当前模型的上下文窗口只有 {window} token，而这一轮请求约需 {needed} token（pure 的系统提示词与工具清单本身就占大头）——已经超出可用输入预算，模型只能按被裁掉可选段后的规则工作。请在设置里换用窗口更大的模型（建议 32k 以上）。')
+            .replace('{window}', String(windowTokens))
+            .replace('{needed}', String(assembly.budget.estimatedInputTokens)),
+          false,
+          false,
+          'warn',
+        );
+      }
       // Hand the background pre-compacted window (when it matches the current
       // session + message state) to continueTurn instead of the full history:
       // the in-engine trim then short-circuits (already under threshold) and
@@ -9954,6 +9985,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     this.preCompactMessageCount = 0;
     this.sessionId = `session_${Date.now()}`;
     this.conventionsDelivered = new Set<string>();
+    this.smallWindowNoticeShown = false;
     resetGuiConventionsSession(this.sessionId);
     // New chat = a fresh session: drop any session-scoped tool approvals.
     this.permissionManager.clearCache();

@@ -164,7 +164,8 @@ export interface PureConfig {
   /**
    * Third-party skills installed from an open-source skill hub (Settings →
    * Skills → Skill Hub). Each entry carries the downloaded SKILL.md body;
-   * enabled entries are injected into the system prompt (chat.ts / cli.ts).
+   * enabled entries inject only an index line into the system prompt — the
+   * body is fetched on demand by read_agent_skill (chat.ts / cli.ts).
    */
   hubSkills: HubSkill[];
   mcpServers: Array<{
