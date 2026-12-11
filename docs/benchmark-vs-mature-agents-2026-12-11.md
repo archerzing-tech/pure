@@ -1,0 +1,48 @@
+# pure 对标 Codex / Claude Code / OpenCode：过度思考、重复验证与业务效率审视（2026-12-11）
+
+> 状态：**对标审视记录（2026-12-11）** | 锚：`aad5bd2` | 范围：只查用户最在意的四类问题——过度思考、重复思考、重复测试/验证、业务效率（上下文浪费）；智能面只在与之交界处（停止纪律、计划模式）展开。
+> 取证：三家以官方文档为准（见文末证据索引）；pure 以现行代码与已有真机数据为准（`session_1796970953086_3` 复跑、`docs/evals/ab-short-request-2026-11-20.md`、appwall 判例见 `src/shared/reasoningNudge.ts` 头注释）。本轮无代码改动，未新跑真机三连。
+
+## 一、总评（按用户在意顺序）
+
+| 维度 | pure 现状 | 三家成熟做法 | 判定 |
+|---|---|---|---|
+| 思考档位可调 | `modelBudgets[model].reasoningEffort` 配置槽存在（`providers.ts:266/730/779`），按模型行静态设置；无会话内一键档位（仅寒暄轻档与内部降档） | Codex `model_reasoning_effort` 分档 + 独立 `plan_mode_reasoning_effort`；Claude `/effort low..xhigh/max` 会话内切换 + `ultrathink` 单轮加深；OpenCode 按模型 `effort`/`budget` 变体 | **不成熟**：用户无法在会话内快速降档止损，须改配置重启式处理 |
+| 过度思考控制 | 软提醒为主：reasoning 单轮 ≥12k 字符触发一次处方（每回合至多一次，`reasoningNudge.ts`），裁决权在模型；常驻提示词一句纪律。appwall 判例单轮 5 万字符、整回合 27 万字符、正文仅 1.3k | 档位即硬约束（effort/budget 直接决定思考量）；Claude 明示 `max` 易过度思考、日常默认 `medium` | **明显弱**：pure 的控制是「提醒模型省着点」，三家是「参数上就给不了那么多」 |
+| 重复思考 | 无跨轮重复检测（同一次工具结果换个问法重推导靠提示词）；`turnProgress` 只提醒无进展成功调用 | 无一家在文档层承诺跨轮语义去重——这项三家也靠模型与提示词 | 持平偏弱：pure 的机制（体量事实注入）已存在，缺重复度量而非缺提醒 |
+| 重复验证/测试 | `stopAtGreen` 验收即停只有软提醒一次（`AgentLoopEngine.ts:535/1850`，2026-11-21 落地）；ab-short-request 判例：验收绿后继续打磨到 18 回合/340s（`docs/evals/ab-short-request-2026-11-20.md` 结论 3/4） | 三家都无确定性「验收绿即停」；Claude 靠 effort 分档 + 计划批准减少返工轮次 | **不成熟且是 pure 自有缺口**：软提醒已被真机证明拦不住长尾，需升格为机制（见 P0-1） |
+| 上下文浪费 | 压缩排期与暖窗判据齐备（复跑缓存命中 94.6%）；但 engine 层无旧工具输出裁剪（code_search `prune` 在 engine 只有一条测试注释）；task2 先落 323KB 原始数据再筛、869s/128 万 prompt → 25KB 产物 | OpenCode `compaction.prune` 裁旧工具输出（默认关，但有开关）+ `keep` 15k 近期保留 + buffer 15%；摘要请求复用缓存、预写摘要 | **不成熟**：pure 只有「整段压缩」，没有「轻量裁剪」这一档，中间态全靠 compaction 硬扛 |
+| 压缩 | provider 单位排期 + cache-read 增量暖窗判据（自有设计，三家无此细） | Claude `/autocompact` 窗口可配、默认按模型调优、thrash 保护（反复压不动就停并报错）；OpenCode keep/buffer 可配 + 预写摘要 | pure 不弱：判据更细；缺用户可配窗口与 thrash 保护的产品面 |
+| 子 agent 上下文 | 新鲜装配（`SubagentOrchestrator.ts:1489` 无父历史拼接）、分支账可还原 | Claude 子 agent 独立上下文 + 自动压缩；OpenCode general/explore/scout 分工明示 | 持平：隔离是共识项，pure 已做；差在子 agent 自动压缩与 fork 形态 |
+| 计划模式 | 权限四档（YOLO/NORMAL/PLAN/DONT_ASK）+ Planner 复杂度闸 | Codex plan mode 独立 effort 档；OpenCode plan 主 agent 只读（仅可写 plan 文件）；Claude plan 只读探索 + 批准后执行 | pure 权限分级不弱；缺「计划阶段独立思考档」与 plan 文件落盘的产品化 |
+
+## 二、不成熟点清单（按收益排序）
+
+### P0
+
+1. **验收绿后不停（重复验证的根源）**：`stopAtGreen` 是软提醒，ab-short-request 两题真机已证主档下验收绿后继续补测绕圈（18 回合/340s vs 旧档 14 回合/45s）。修法：落定前机制核查——项目级验证全绿且无待跑命令时，只允许一次最终复验与总结，新探索回合拦截（判据用确定性证据，不用模型自述），正面压 frontier 长尾。此项与能力审视 P1 同源，本轮对标确认其优先级最高。
+2. **思考量只有软提醒、没有硬预算**：appwall 单轮 27 万字符 reasoning、正文 1.3k 的形状，12k 阈值提醒一次后模型仍可继续想。修法：按 effort 档给 reasoning 设硬上限（provider reasoning_effort 参数或 thinking budget 下发），软提醒退为感知层；同时给会话内一键降档（对标 Claude `/effort`），用户侧不必改配置。`planThinkingOffExtraBody` 的压暗通道可复用为降档落点。
+3. **无轻量裁剪档（业务效率）**：旧工具输出只能等整段 compaction，中间 323KB 原始载荷类浪费无处削。修法：对标 OpenCode prune——已配平且过期的工具结果按行数/字符截断保留头尾，设总开关（默认可开，按会话统计可观测），与 compaction 分工：prune 管体积，compaction 管结构。
+
+### P1
+
+4. **会话内 effort 不可调**：纯有配置槽（`modelBudgets`）但无回合级切换；三家均为一等公民（Codex 配置分档+plan 独立档、Claude `/effort`、OpenCode 变体）。修法：GUI/CLI 暴露档位（auto/low/medium/high/off），与短请求轻档、修复轮升档共用同一解析点，避免三套口径。
+5. **停止纪律仍是文本约束**：复跑 task3 无工具调用直接收尾、无产物（`turn_settled` 已写 usage 为空），`continueGuard` 被绕一轮——与 P0-1 同根（收尾落定的确定性核查缺位），一并修。
+6. **子 agent 无自动压缩与 fork**：子 agent 长跑靠自身窗口硬扛（Claude 子 agent 自动压缩已成产品面）。修法：子会话接入同一压缩排期；fork 形态按需再议。
+
+### P2
+
+7. **压缩窗口不可配、无 thrash 保护**：Claude `/autocompact` 按 token 设窗口、反复压不动时停并报错防死循环。pure 判据（暖窗增量）更细，但缺用户旋钮与 thrash 上限，最后 1 个 token 的兜底已有（预算矩阵），压缩侧可补同类上界。
+8. **研究类任务 prompt 膨胀**：task2 869s/128 万 prompt → 25KB，原始数据整段进上下文。与 P0-3 的 prune 及落盘截断同解，不单独立项。
+
+## 三、三家机制速记（对标依据）
+
+- **Codex**：`model_reasoning_effort`（minimal…xhigh）、`plan_mode_reasoning_effort` 独立档、`model_reasoning_summary`、`model_verbosity`；`approval_policy` 分级（untrusted/on-request/never/granular）+ sandbox。思考控制在参数层，计划阶段可单独配。
+- **Claude Code**：`/effort` 会话内分档（low…xhigh/max，max 明示易过度思考），`ultrathink` 单轮加深；`/plan` 只读探索；子 agent 独立上下文 + 自动压缩；`/autocompact` 窗口可配、默认按模型调优、thrash 保护停机报错。
+- **OpenCode**：build/plan 双主 agent（plan 只读、仅可写 plan 文件），general/explore/scout 子 agent 分工；reasoning `effort`/`budget` 变体按模型配置；compaction auto+keep 15k+buffer 15%，摘要复用 prompt cache 并可预写；`prune` 裁旧工具输出（默认关）。注：用户所称「opencode2」按其 v2 文档取证。
+
+## 四、验证与边界
+
+- 本轮为纯审视，无代码改动，未跑 typecheck/测试；引用的 pure 数据为既有证据：复跑报表（`session_1796970953086_3`，2026-12-11 已复算一致）、ab-short-request 判例（2026-11-20）、appwall 判例（`reasoningNudge.ts` 头注释）。
+- 三家文档为 2026-12-11 当日检索快照，版本演进后以官方文档为准；OpenCode `prune` 默认关闭，引用时不得说成默认开启。
+- P0 三项均为立项建议而非已实施；实施时须按决策边界走机制化（确定性证据判定），不堆提示词。
