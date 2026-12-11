@@ -86,6 +86,32 @@
 段内已有成功的改世界工具消息即算已动手），引擎新用例锁定宿主自动续跑（userInternal）形态；
 新任务自带新用户消息作段界，旧写入不会替新任务背书。
 
+### 阶段 5 代码仓样本复核（2026-12-11 晚续，真机 `session_1796992078065_2`）
+
+上一节的开工条件是「先有能命中项目级验收命令的真机样本」。本轮在同一会话跑了两轮
+代码仓小任务，逐行读 `~/.pure/observations/app.jsonl` 的 `agent_run` 记录复核：
+
+| 轮次 | 验收任务与命令 | `postGreenToolCalls` | `maxRoundReasoningChars` | 工具调用 |
+|---|---|---|---|---|
+| 首轮 | 新增 `tinySlug.ts` + 测试，验收用 `bun test src/shared/__tests__/tinySlug.test.ts`（带测试路径的局部跑） | 缺席 | 418 | 6 |
+| 次轮 | 补两例测试，验收第一步仓根整段 `bun run typecheck`（明令禁止管道截断），绿后按任务要求再跑局部 `bun test` 复核 | **1** | 122 | 5 |
+
+首轮缺席不是 bug：`stopAtGreen.ts` 的口径注释明示「带测试路径的局部跑不算绿，那时
+验收面还没覆盖完」——本机实测 `isGreenEvidenceCommand('bun test src/shared/__tests__/tinySlug.test.ts')=false`、
+裸 `bun test` 为 `true`，与注释一致。口径教训：要命中绿后计数路径，验收必须用项目级
+整段裸命令（`bun run typecheck`/`tsc --noEmit`/裸 `bun test`），局部跑与管道尾巴都不算。
+
+次轮是阶段 0 字段上线以来**第一条非缺席**的 `postGreenToolCalls`：`typecheck` 绿后引擎
+注入了 `stop_at_green` 提醒，模型仍按任务指定跑了第二步局部复核，观测层记下了这次
+绿后调用。思考峰值 122 远低于硬顶 32000，阶段 1 硬顶本轮同样未触达。
+
+裁决：**样本门槛已过（路径首次在真机触发），但仍不翻 `PURE_GREEN_GATE` 默认到 `hard`**。
+理由是样本量：命中样本只有 n=1 条绿后调用、单个任务、单个模型（DeepSeek v4-flash），
+能证明「计数路径可达」，证明不了「硬拦收益成立」——这 1 次绿后调用其实是任务明令的
+第二步验收，翻 hard 后它会被拒两次再放行，收益与误伤都还没有对照数据。下一步应以
+命中项目级验收的代码仓任务扩样本（多任务、多轮次读 `postGreenToolCalls` 分布与误拦
+情况），收益成立再翻默认，不成立就回退该机制而不是留半开。两轮样本产物（`tinySlug`
+两文件）已删除，未入仓。
 
 冒烟还暴露并修掉了一处真实缺口（`27b9477`）：引擎拿到的是装配后的 user 文本，
 `<task_context>` 里的工具说明含动作词，纯问答曾被判成施工并连推三轮。现在判形
