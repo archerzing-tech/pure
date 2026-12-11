@@ -1,0 +1,89 @@
+// src/shared/toolOutputPrune.ts
+// 阶段 4：上下文过半时的旧大输出头尾裁剪（2026-12-11）。
+//
+// 长会话的窗口几乎都花在工具输出上：一份 300KB 的抓取、一次全量测试的
+// 失败堆栈、整份文件读取。ContextEngine 的 L1 微压缩是在 85% 水位把正文替换
+// 成占位符——那时候往往已经付过一次摘要或一次 provider 拒绝。这一层更早、
+// 更轻：只在上下文已经过半（>50% 窗口）时把**旧的、超大的**工具输出裁成
+// 头尾两段摘录，中间的细节不再每轮付钱。
+//
+// 为什么是头尾而不是整段清空：工具输出的信息密度极不均匀——开头往往是命令
+// 与路径，结尾往往是结论与退出码，中间才是可重复获取的明细。整段清空会让
+// 模型以为那一步没发生过；头尾摘录保留「做了什么、结果如何」的骨架。
+//
+// 决策边界：这是物理不变量（窗口有限），不做任何「这段还有没有用」的判断；
+// 判据只有体量与年龄。最近几条消息一律不动——正在用的输出必须完整。
+
+import type { Message } from './types';
+import { estimateTextTokens } from './tokenEstimate';
+
+/** 触发水位：估算上下文超过窗口的这个比例才动手（plan 的 >50% 口径）。 */
+export const TOOL_PRUNE_TRIGGER_SHARE = 0.5;
+
+/** 单条工具输出超过这个字符数才是「大输出」，小结果不值得为摘录付标记成本。 */
+export const TOOL_PRUNE_MIN_CHARS = 4_000;
+
+/** 保留下来的头部与尾部字符数。头给命令/路径，尾给结论/退出码。 */
+export const TOOL_PRUNE_HEAD_CHARS = 1_200;
+export const TOOL_PRUNE_TAIL_CHARS = 800;
+
+/** 最近这么多条消息里的工具输出不动：它们大概率就是模型下一步要用的。 */
+export const TOOL_PRUNE_KEEP_RECENT_MESSAGES = 6;
+
+/** 回退开关：`PURE_TOOL_PRUNE=0`（同款同码 A/B）。 */
+export function toolPruneEnabled(): boolean {
+  return typeof process === 'undefined' || process.env?.PURE_TOOL_PRUNE !== '0';
+}
+
+export interface ToolPruneResult {
+  /** 新数组；没有任何改动时返回原数组（调用方可用身份比较判断是否变了）。 */
+  messages: Message[];
+  prunedCount: number;
+  reclaimedChars: number;
+}
+
+/** 粗估一份转录的体量（与 ContextEngine 估算口径同源：正文 + 工具参数）。 */
+export function estimateTranscriptTokens(messages: Message[]): number {
+  let total = 0;
+  for (const m of messages) {
+    if (typeof m.content === 'string' && m.content) total += estimateTextTokens(m.content);
+    if (m.toolCalls?.length) {
+      for (const call of m.toolCalls) total += estimateTextTokens(call.function.arguments ?? '');
+    }
+  }
+  return total;
+}
+
+/**
+ * 把旧的超大工具输出裁成头尾摘录。只在给定窗口过半时生效（调用方可以先
+ * 用 `shouldPrune` 判一次，避免无谓扫描）。
+ */
+export function pruneOldToolOutputs(messages: Message[], windowTokens: number): ToolPruneResult {
+  if (!(windowTokens > 0)) return { messages, prunedCount: 0, reclaimedChars: 0 };
+  const trigger = windowTokens * TOOL_PRUNE_TRIGGER_SHARE;
+  if (estimateTranscriptTokens(messages) <= trigger) return { messages, prunedCount: 0, reclaimedChars: 0 };
+
+  const cutoff = messages.length - TOOL_PRUNE_KEEP_RECENT_MESSAGES;
+  let prunedCount = 0;
+  let reclaimedChars = 0;
+  const next = messages.map((m, index) => {
+    if (m.role !== 'tool' || index >= cutoff) return m;
+    const body = typeof m.content === 'string' ? m.content : '';
+    if (body.length <= TOOL_PRUNE_MIN_CHARS) return m;
+    const head = body.slice(0, TOOL_PRUNE_HEAD_CHARS);
+    const tail = body.slice(-TOOL_PRUNE_TAIL_CHARS);
+    const removed = body.length - TOOL_PRUNE_HEAD_CHARS - TOOL_PRUNE_TAIL_CHARS;
+    prunedCount += 1;
+    reclaimedChars += removed;
+    return {
+      ...m,
+      content:
+        `${head}\n\n[... ${removed.toLocaleString('en-US')} characters of this tool output were pruned from the middle ` +
+        `to keep the context under half the window. The beginning and end are kept verbatim; re-run the step if the middle matters. ...]\n\n${tail}`,
+    };
+  });
+  // 什么都没裁时返回原数组：调用方用身份比较判断「变了没有」，也省一次复制。
+  return prunedCount > 0
+    ? { messages: next, prunedCount, reclaimedChars }
+    : { messages, prunedCount: 0, reclaimedChars: 0 };
+}

@@ -1,0 +1,90 @@
+import { describe, expect, it, afterEach } from 'bun:test';
+import {
+  TOOL_PRUNE_HEAD_CHARS,
+  TOOL_PRUNE_KEEP_RECENT_MESSAGES,
+  TOOL_PRUNE_MIN_CHARS,
+  TOOL_PRUNE_TAIL_CHARS,
+  TOOL_PRUNE_TRIGGER_SHARE,
+  estimateTranscriptTokens,
+  pruneOldToolOutputs,
+  toolPruneEnabled,
+} from '../toolOutputPrune';
+import type { Message } from '../types';
+
+function toolMsg(content: string): Message {
+  return { role: 'tool', content, toolName: 'execute_command', toolCallId: `t_${Math.random()}` };
+}
+
+function transcriptWithBigOutputs(): Message[] {
+  const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: '做这个任务' }];
+  // 4 条旧的超大输出 + 若干小消息，再加尾巴（最近 N 条不动）
+  for (let i = 0; i < 4; i++) messages.push(toolMsg('H'.repeat(6_000) + 'M'.repeat(30_000) + 'T'.repeat(6_000)));
+  for (let i = 0; i < TOOL_PRUNE_KEEP_RECENT_MESSAGES; i++) messages.push({ role: 'assistant', content: `step ${i}` });
+  return messages;
+}
+
+describe('pruneOldToolOutputs — 过半窗口的旧大输出裁剪', () => {
+  it('窗口充裕时不动（返回原数组身份）', () => {
+    const messages = transcriptWithBigOutputs();
+    const out = pruneOldToolOutputs(messages, 1_000_000);
+    expect(out.messages).toBe(messages);
+    expect(out.prunedCount).toBe(0);
+  });
+
+  it('过半窗口时把旧大输出裁成头尾，保留骨架', () => {
+    const messages = transcriptWithBigOutputs();
+    const est = estimateTranscriptTokens(messages);
+    const windowTokens = Math.ceil(est / TOOL_PRUNE_TRIGGER_SHARE) - 1; // 刚好过半
+    const out = pruneOldToolOutputs(messages, windowTokens);
+    expect(out.prunedCount).toBe(4);
+    expect(out.messages).not.toBe(messages);
+    const pruned = out.messages[2] as Message;
+    const body = String(pruned.content);
+    expect(body.startsWith('H'.repeat(TOOL_PRUNE_HEAD_CHARS))).toBe(true);
+    expect(body.endsWith('T'.repeat(TOOL_PRUNE_TAIL_CHARS))).toBe(true);
+    expect(body).toContain('were pruned from the middle');
+    expect(body.length).toBeLessThan(messages[2].content.length);
+    expect(out.reclaimedChars).toBeGreaterThan(0);
+  });
+
+  it('小于体量线的工具输出不动', () => {
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      toolMsg('x'.repeat(TOOL_PRUNE_MIN_CHARS)),
+      ...Array.from({ length: TOOL_PRUNE_KEEP_RECENT_MESSAGES }, () => ({ role: 'user' as const, content: 'y'.repeat(40_000) })),
+    ];
+    const out = pruneOldToolOutputs(messages, 100); // 必然过半
+    expect(out.prunedCount).toBe(0);
+    expect(out.messages).toBe(messages);
+  });
+
+  it('最近几条消息里的工具输出不动', () => {
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      ...Array.from({ length: TOOL_PRUNE_KEEP_RECENT_MESSAGES }, () => ({ role: 'user' as const, content: 'z'.repeat(40_000) })),
+      toolMsg('big'.repeat(3_000)),
+    ];
+    const out = pruneOldToolOutputs(messages, 100);
+    expect(out.prunedCount).toBe(0);
+  });
+
+  it('窗口未知/为零时不动', () => {
+    const messages = transcriptWithBigOutputs();
+    expect(pruneOldToolOutputs(messages, 0).messages).toBe(messages);
+    expect(pruneOldToolOutputs(messages, Number.NaN).messages).toBe(messages);
+  });
+});
+
+describe('阶段 4 开关', () => {
+  const orig = process.env.PURE_TOOL_PRUNE;
+  afterEach(() => {
+    if (orig === undefined) delete process.env.PURE_TOOL_PRUNE; else process.env.PURE_TOOL_PRUNE = orig;
+  });
+
+  it('默认开，PURE_TOOL_PRUNE=0 关', () => {
+    delete process.env.PURE_TOOL_PRUNE;
+    expect(toolPruneEnabled()).toBe(true);
+    process.env.PURE_TOOL_PRUNE = '0';
+    expect(toolPruneEnabled()).toBe(false);
+  });
+});

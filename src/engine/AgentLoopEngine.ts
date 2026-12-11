@@ -16,6 +16,7 @@ import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, renderGreenRerunRefusal } from '../shared/stopAtGreen';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
+import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE } from '../shared/reuseNotes';
@@ -541,6 +542,9 @@ export class AgentLoopEngine {
     // 阶段 3 落定核查：这一轮有没有真的改变过什么。只读工具与引擎拒绝不算
     // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。
     let runActed = false;
+    // 阶段 4：旧大输出头尾裁剪每回合至多一次。做完就不再扫——同一回合里刚裁过
+    // 又膨胀回去，说明该由 ContextEngine 的压缩层接手，不是再裁一遍。
+    let toolPruneApplied = false;
     let toolCallResumes = 0;
     // 9.1 reactive compactions this run: provider context-length rejections
     // answered by compacting harder and retrying (see the THINK catch).
@@ -801,6 +805,21 @@ export class AgentLoopEngine {
 
       try {
         if (!syntheticRound) {
+          // ── 阶段 4：过半窗口时裁掉旧的大工具输出（每回合一次）──
+          // 放在 ContextEngine 的压缩之前：它更便宜（不调模型），而且能先把
+          // 「旧抓取/旧堆栈」的体积降下来，压缩层就未必触发。窗口不清楚时
+          // （测试桩、计数窗口）直接跳过，行为与之前一致。
+          if (!toolPruneApplied && toolPruneEnabled()) {
+            const windowTokens = ctx.contextEngine?.inputWindowTokens?.();
+            if (windowTokens && windowTokens > 0) {
+              const pruned = pruneOldToolOutputs(messages, windowTokens);
+              if (pruned.prunedCount > 0 && pruned.messages !== messages) {
+                messages.length = 0;
+                messages.push(...pruned.messages);
+                toolPruneApplied = true;
+              }
+            }
+          }
           // ── Proactive context compaction (before every send) ──
           // The only in-loop compaction used to be REACTIVE: a provider
           // rejection had to happen before anything was shed. That left one
@@ -2439,7 +2458,11 @@ export class AgentLoopEngine {
       // 收尾的典型形状（2026-11-21「盲目又啰嗦」判例与 12-11 复跑同形）。纯
       // 问答不触发：请求里没有动作词，或者这轮明明动过手。配额与 continueGuard
       // 同账，最多 3 次，杜绝无限重入。
-      if (completionAuditEnabled() && guardContinues < MAX_GUARD_CONTINUES
+      // 没有工具可用的回合（judge/摘要/无工具会话）不核查：核查的目的是把模型
+      // 推回动手路径，工具清单为空时它无论如何都动不了手，只会白烧三轮。
+      const auditCanAct = Boolean(ctx.tools)
+        && ((ctx.toolsDefs?.length ?? 0) > 0 || Boolean(ctx.toolsDefsProvider));
+      if (completionAuditEnabled() && auditCanAct && guardContinues < MAX_GUARD_CONTINUES
         && !runActed && content.trim() && looksLikeActionRequest(auditUserPrompt)) {
         const auditNote = renderCompletionAuditNudge();
         guardContinues++;

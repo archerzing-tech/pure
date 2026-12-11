@@ -1405,6 +1405,11 @@ export class ContextEngine {
   }
 
   /** Keep a caller-provided ContextEngine aligned with the resolved provider budget. */
+  /** 阶段 4：把配置的输入窗口暴露给引擎，用于旧大输出头尾裁剪的水位判定。 */
+  inputWindowTokens(): number | undefined {
+    return this.config.maxTokens;
+  }
+
   configureBudget(maxTokens: number, toolsProvider?: () => ToolDefinition[]): void {
     this.config.maxTokens = Math.max(1, maxTokens);
     if (toolsProvider) this.config.toolsProvider = toolsProvider;

@@ -394,6 +394,10 @@ export interface ReactiveContextCompactor {
    *  用硬编码的 85/70 重算一遍——小窗口里硬线（max − hardMarginTokens）会
    *  先于 85% 命中，执行器自己折算会把那个决定丢掉。 */
   compactBeforeSend?(messages: Message[], schedule?: CompactionSchedule): Promise<ReactiveCompactionOutcome>;
+  /** 输入窗口（provider token 单位）。阶段 4 的旧大输出头尾裁剪要按「过半
+   *  窗口」判水位；没有窗口知识的 compactor（测试桩/计数窗口）返回 undefined，
+   *  引擎就跳过裁剪。 */
+  inputWindowTokens?(): number | undefined;
   /** Provider usage feedback: the response's own prompt-token count, so the
    *  compactor can calibrate its text estimate against the provider's
    *  tokenizer/template instead of trusting the heuristic forever. Optional —

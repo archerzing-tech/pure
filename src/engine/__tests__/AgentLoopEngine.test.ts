@@ -704,6 +704,57 @@ describe('AgentLoopEngine', () => {
     }
   });
 
+  it('阶段 4：窗口过半时旧的大工具输出在发送前被裁成头尾摘录（每回合一次）', async () => {
+    const engine = new AgentLoopEngine();
+    const seenRounds: Message[][] = [];
+    let round = 0;
+    const big = 'B'.repeat(30_000);
+    // 连续 4 轮各跑一条大输出命令再作答：到后几轮时最早的输出已经退出
+    // 「最近 6 条消息」保护窗，窗口会被设成必然过半。
+    const llm: LLMAdapter = {
+      stream: (messages) => {
+        seenRounds.push([...messages]);
+        const r = round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          if (r < 4) {
+            const args = JSON.stringify({ command: `cat chunk${r}.log` });
+            const tc: ToolCall = { id: `c${r}`, index: 0, function: { name: 'execute_command', arguments: args } };
+            yield { type: 'tool_call_delta', index: 0, name: 'execute_command', arguments: args };
+            yield { type: 'done', content: '', toolCalls: [tc] };
+          } else {
+            yield { type: 'content', content: 'done' };
+            yield { type: 'done', content: 'done', toolCalls: [] };
+          }
+        })();
+      },
+      complete: async () => ({ content: 'done', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-prune', systemPrompt: 'Code.', userPrompt: '帮我读日志', budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        contextEngine: {
+          compact: async (m: Message[]) => ({ messages: m, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }),
+          inputWindowTokens: () => 1_000,
+        },
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: big, success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [EXEC_TOOL],
+        },
+        toolsDefs: [EXEC_TOOL],
+      }),
+    ));
+    // 第三轮发送前：第一轮的大输出已经被裁剪（但最近 6 条消息里的那条保留）
+    const lastRoundToolBodies = seenRounds[seenRounds.length - 1]
+      .filter((m) => m.role === 'tool')
+      .map((m) => String(m.content));
+    const pruned = lastRoundToolBodies.filter((body) => body.includes('were pruned from the middle'));
+    expect(pruned).toHaveLength(1);
+    expect(pruned[0].length).toBeLessThan(big.length);
+    expect(events.find((e) => e.type === 'Completed')?.payload.isComplete).toBe(true);
+  });
+
   it('阶段 3 落定核查：动手类请求零动作只交文字时重入，第二轮动手后正常收尾', async () => {
     const engine = new AgentLoopEngine();
     const seenRounds: Message[][] = [];
