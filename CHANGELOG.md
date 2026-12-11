@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.4
+
+**绿后收口把「写一步验一步」判成重复验收：改世界作废旧绿，验收即停提醒退为 A/B 臂**
+
+长尾真机样本（三步任务、每步写完都在仓根跑整段 `bun run typecheck`，`postGreenToolCalls=5`）揭出一个确定性缺陷：硬档的绿信号只在观察器生命周期内单调置位，写新文件不会作废它。于是第二步、第三步的验收被当成「重跑已绿的检查」连续拒掉，配额用尽后再撤工具，模型只能在未验证的树上交付。本机用 `createGreenGate('hard')` 复现：`observe(typecheck, true)` 之后即使有一发成功的 `write_file`，`judgeRerun(typecheck)` 仍依次返回拒绝、第二次拒绝、第三次拒绝并强制落定。
+
+修复：成功改世界的结果（绿证据本身除外，否则验收会把自己的绿抹掉）先作废旧绿并清零重跑配额，写后的验收重新算「首次绿」；已撤的工具与已发的收束提醒不因写入复位。引擎与观察器各自只认确定性事实（工具是否改了世界、命令是否项目级验收），不猜任务是否完成。
+
+同时把「验收即停」软提醒默认关闭（`PURE_GREEN_GATE=off`，`soft` 保留为 A/B 臂）。唯一受控 A/B（300 文件 fixture，两臂各 2 次）里两臂绿后回合都是 1，提醒没有改变行为；而它随会话持久化、绿点之后每轮重付，文本里的 `no extra tests` 还会和用户明令的多步验收冲突——长尾样本第一步绿时就吃到了这条。观测字段 `postGreenToolCalls` 由事件侧独立计数，默认关闭不影响度量。修复后同包两臂复测同一长尾任务：off 11 工具 / `postGreenToolCalls=6` / 被拦 0，hard 16 工具 / 8 / 被拦 0——误伤消失，但这个形状每步先写再验、每次验收都是首次绿，`hard` 结构上无法触发，收益仍未被证明，所以默认不切 `hard`。
+
+验证：`bun run typecheck` 通过；`stopAtGreen` + `AgentLoopEngine` 147 pass（新增「改世界作废旧绿」「作废不复位撤工具与提醒」「写一步验一步被真执行」三例）；`lint:conventions` 通过。
+
 ## v4.13.3
 
 **新会话发一句 hello 就弹「上下文用得比较多」：小窗口预算被输出预留吃光**

@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | 0 | 单轮 reasoning 峰值、绿后工具计数进观测 | `promptObservability.ts` | `f64d381` | 总是记录（字段缺席=无数据） | 已落，度量可用 |
 | 1 | 思考硬顶（流中截断 + 续跑缝）与会话努力档 | `reasoningNudge.ts`、`AgentLoopEngine.ts`、GUI 设置、CLI `--effort` | `f64d381` | 硬顶 32000 字符（`PURE_REASONING_CAP_CHARS`，0 关）；effort 缺省 auto | 已落，本轮样本从未触达硬顶 |
-| 2 | 绿后重复项目验收的硬收口 | `stopAtGreen.ts`、`AgentLoopEngine.ts` | `885627f` | `PURE_GREEN_GATE=soft` | 机制保留，**不翻 hard** |
+| 2 | 绿后重复项目验收的硬收口 | `stopAtGreen.ts`、`AgentLoopEngine.ts` | `885627f`、`7726214` | `PURE_GREEN_GATE=off`（v4.13.4 起；soft/hard 显式开） | 误伤已修，**仍不翻 hard** |
 | 3 | 落定完整性核查（动手类零动作） | `completionAudit.ts`、`AgentLoopEngine.ts` | `629ca90`、`27b9477`、`be258e0` | 开（`PURE_COMPLETION_AUDIT=0` 关） | 已落；跨轮误判已修 |
 | 4 | 过半窗口时旧大工具输出头尾裁剪 | `toolOutputPrune.ts`、`ContextEngine.inputWindowTokens()` | `361d8ad` | 开（`PURE_TOOL_PRUNE=0` 关） | 已落；本轮样本未触达阈值 |
 | 5 | 翻默认 | — | — | 未执行 | **阻塞**，见第四节 |
@@ -79,6 +79,27 @@ judgeRerun(typecheck)    → { refuse: true, forced: true }  # 摘工具
 下一次项目验收重新算首次绿**。这是确定性事实（树变了），不猜任务是否完成，与既有
 「只拦确定性重跑」的原则一致。
 
+### 4.1.1 修复与两臂复测（v4.13.4）
+
+修复已落（`7726214`）：成功改世界的结果（绿证据本身除外）先作废旧绿并清零重跑配额，
+撤工具与已发提醒不因写入复位；同时把软提醒默认改为 `off`，`soft` 保留为 A/B 臂。
+
+同一份包、同一个长尾任务（三步、每步写完跑整段 `bun run typecheck`），只差环境变量：
+
+| 臂 | 工具 | `postGreenToolCalls` | 思考峰值 | 被拦次数 | note |
+|---|---:|---:|---:|---:|---|
+| off（默认） | 11 | 6 | 1009 | 0 | 三次验收均真执行 |
+| hard | 16 | 8 | 2200 | **0** | 三次验收均真执行，无误伤 |
+
+两条结论：**误伤已消失**（修复前同样形状会拒掉第 2、3 次并摘工具）；**收益依然未测出**——
+这个 fixture 每一步都先写作再验收，每次验收都是「首次绿」，`hard` 在结构上不可能触发，
+`postGreenToolCalls` 里的绿后调用全是用户明令的步骤验收。要证收益，需要一个「最终绿之后
+仍自发重跑」的形状，至今没在真机上出现过。
+
+测量上的补充判例：模型会把验收写成 `bun run typecheck; echo "EXIT=$?"`，分号尾巴换掉退出码，
+按 11-22 口径正确地不算绿——第一臂因此一度得到缺席值。提示词必须明令「命令原样、不许
+任何尾巴」，否则测的不是机制而是模型的输出习惯。
+
 ### 4.2 阶段 2 软提醒：无收益证据，且有指令冲突
 
 唯一受控 A/B（`docs/evals/ab-stop-at-green-2026-11-21.md`，`8175fa8`，300 文件 fixture，n=2）：
@@ -96,13 +117,14 @@ judgeRerun(typecheck)    → { refuse: true, forced: true }  # 摘工具
 
 阶段 5 要翻 `PURE_GREEN_GATE=hard`，需要同时满足：
 
-1. 4.1 的「改世界作废旧绿」判据已落地并有测试锁定；
-2. 软提醒的取舍已定（推荐默认关、保留 `PURE_STOP_AT_GREEN` 开关做 A/B 臂）；
-3. 长尾 fixture（多处失败 + 四段验收）上 off / hard 两臂对照，`postGreenToolCalls` 直接做判据，
-   每臂 ≥3 次；收益成立才翻，不成立则回退机制而不是留半开。
+1. ✅ 4.1 的「改世界作废旧绿」判据已落地并有测试锁定（`7726214`）；
+2. ✅ 软提醒的取舍已定：默认关、保留 `PURE_GREEN_GATE=soft` 做 A/B 臂；
+3. ⏳ 长尾 fixture 上 off / hard 两臂对照：已跑通一轮（各 1 次，被拦 0 / 0），但该 fixture
+   每步先写作再验收，`hard` 结构上无法触发；需换成「最终绿之后仍自发重跑」的形状，
+   每臂 ≥3 次。
 
-现有证据只能证明「计数路径可达」，不能证明收益，也不能证明无害——恰恰在长尾形状上
-证明了有害。
+现有证据能证明「不再误伤」，仍不能证明收益——绿后硬收口目前是一个安全但没被证明有用的
+机制，所以保持非默认。
 
 ## 六、工程判例（这轮踩到并值得留下）
 
@@ -120,7 +142,8 @@ judgeRerun(typecheck)    → { refuse: true, forced: true }  # 摘工具
 
 ## 七、验证状态
 
-本文为纯文档整理，无代码改动，未跑 `bun run typecheck` 或测试。文中所有 pure 侧读数均来自
+本文为文档整理；配套代码改动见 `7726214`（`bun run typecheck` 通过，`stopAtGreen` + `AgentLoopEngine`
+147 pass，`lint:conventions` 通过），两臂真机读数见 4.1.1。文中所有 pure 侧读数均来自
 `~/.pure/observations/app.jsonl` 与既有评测记录；三家对照以官方文档 2026-12-11 快照为准。
 `PURE_GREEN_GATE=hard`、`PURE_REASONING_CAP_CHARS`、`PURE_TOOL_PRUNE`、`PURE_COMPLETION_AUDIT`
 均可用环境变量改变行为，复测须同码两臂，不用两个构建。
