@@ -75,18 +75,31 @@ const OUTPUT_RESERVE_MAX_SHARE = 0.75;
 const SMALL_WINDOW_TOKENS = 32_768;
 const SMALL_WINDOW_OUTPUT_SHARE = 0.25;
 const SMALL_WINDOW_MIN_OUTPUT = 1_024;
+/** 极窄窗口（2k 及以下）的输出份额上限：1024 的输出地板在 2048 窗口上就等于
+ *  半个窗口，再扣 1024 安全余量后可用输入精确归零（被 `Math.max(1, …)`
+ *  兜成 1 token）。输出最多占一半，另一半才留给输入。 */
+const SMALL_WINDOW_MAX_OUTPUT_SHARE = 0.5;
+/** 极窄窗口的输入地板（窗口的 25%，最多 512）：没有它，2k 窗口的可用输入
+ *  只剩 1 token——装配层会把整份系统提示词判成超预算并全部剥掉，GUI 里只
+ *  看到「窗口装不下」而没有任何可发内容。地板从安全余量里让，安全余量是
+ *  估算误差的缓冲，不是硬需求；输出预留不因此低于上面那个地板之外的分配。 */
+const SMALL_WINDOW_MIN_INPUT = 512;
+const SMALL_WINDOW_INPUT_SHARE = 0.25;
 /** 显式窗口的输出预留份额（2026-11-17 全 provider 审计）：用户把窗口显式
  *  调小是对**输入预算**的表达，族里动辄 128k 的输出天花板不该原样跟着
  *  扣（150k 窗口 − 131k 预留 = 输入只剩 36k 的真机判例）。显式窗口小于
  *  族窗口时，输出预留夹到窗口的 1/4——每回合的真实输出远小于此，而
  *  输入+max_tokens ≤ 窗口的不变量照旧成立（availableInput 就是按同一
- *  个预留扣出来的）。 */
+ *  个预留扣出来的）。
+ *
+ *  这里不设「输出保底 32768」（2026-12-10 复核判例）：32k 窗口上保底把
+ *  输出顶到 24576，可用输入只剩 7168，而系统提示词 + 工具清单约 6.9k——
+ *  窗口从 32767 加到 32768，可用输入反而从 23552 掉到 7168（−69.6%），
+ *  而「32k」正是用户手填窗口时最常敲的值。1/4 份额在 131072 以下一律
+ *  小于 32768，保底只可能在窗口 ≥ 131072 时生效，那时 1/4 已够到保底，
+ *  等于从不生效：与其留一条永不触发的规则，不如让输出随窗口线性增长，
+ *  可用输入随之单调，任何窗口都不会被挤到装不下系统前缀。 */
 const EXPLICIT_WINDOW_OUTPUT_SHARE = 0.25;
-/** 显式窗口的输出保底：份额随窗口缩小到很低时，输出上限不能低于这个
- *  值（思考型模型在 8k 输出下会把预算烧完、可见回答为空——deepseek
- *  真机判例；适配器自带的 32768 同锚）。只封顶不抬底：族天花板比它小
- *  的（moonshot-v1 的 4096）原样保留。 */
-const EXPLICIT_WINDOW_MIN_OUTPUT = 32_768;
 
 /**
  * Per-family budget defaults = each model generation's published maximums
@@ -129,9 +142,9 @@ export function resolvePromptBudget(config: PromptBudgetConfig = {}): ResolvedPr
   // 继承了 deepseek 家族 131072 的输出预留——那是配 1M 家族窗口的——被
   // 75% 上限夹到 112500 后可用输入只剩 36476，85% 触发线每回合都被真实
   // 载荷越过，「上下文快到顶了」每回合都弹）：
-  //   · 显式窗口（用户只表达输入预算）不整体继承族/探测预留——输出侧取
-  //     族天花板（砍输入不该砍输出能力），但夹到窗口份额，输入侧保住
-  //     大头（EXPLICIT_WINDOW_OUTPUT_SHARE / MIN_OUTPUT 两道）；
+  //   · 显式窗口（用户只表达输入预算）不整体继承族/探测预留——输出侧仍
+  //     受族天花板封顶（gpt-4o 的 16k 不会被抬到 1/4 份额），但按窗口份额
+  //     分（EXPLICIT_WINDOW_OUTPUT_SHARE），输入侧保住四分之三；
   //   · 没有显式窗口时族配对原样保留（缺省路径行为逐字节不变）；
   //   · 显式给预留的用户成对意图原样生效；75% 上限护栏只对显式预留与
   //     缺省路径继续兜底（防 availableInput=1 的最后一道，与继承无关）。
@@ -141,11 +154,21 @@ export function resolvePromptBudget(config: PromptBudgetConfig = {}): ResolvedPr
     ?? defaults?.outputReserveTokens
     ?? config.probedBudget?.outputReserveTokens
     ?? PROMPT_BUDGET_FALLBACK.outputReserveTokens;
-  const pairedOutputReserve = windowIsExplicit && config.outputReserveTokens === undefined
-    ? Math.min(
-        outputCeiling,
-        Math.max(EXPLICIT_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * EXPLICIT_WINDOW_OUTPUT_SHARE)),
-      )
+  // 显式窗口的输出份额带 1024 地板，保证极窄窗口上输出仍有说话空间。
+  const explicitWindowOutputReserve = Math.min(
+    outputCeiling,
+    Math.max(SMALL_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * EXPLICIT_WINDOW_OUTPUT_SHARE)),
+  );
+  // 显式窗口「重申」族窗口（≥ 族默认）时按族配对分：用户把设置框填成与
+  // 占位符相同的值时，语义上等于留空。此前它仍走「只表达输入预算」的显式
+  // 分支，moonshot-v1-8k 填 8192 输出从族配对的 4096 砍到 2048——与注释和
+  // 测试里「显式窗口 ≥ 族窗口时不夹」的承诺相反（审查判例 2026-12-10）。
+  // 只对比族默认（manifest），不比探测读数：探测是端点事实，不是用户承诺。
+  const restatesFamilyWindow = windowIsExplicit
+    && defaults?.contextWindowTokens !== undefined
+    && contextWindowTokens >= defaults.contextWindowTokens;
+  const pairedOutputReserve = windowIsExplicit && config.outputReserveTokens === undefined && !restatesFamilyWindow
+    ? explicitWindowOutputReserve
     : outputCeiling;
   // An output reserve equal to the whole window — a mis-paired combination,
   // e.g. a 128_000 provider-level window override meeting glm's 128_000
@@ -159,19 +182,38 @@ export function resolvePromptBudget(config: PromptBudgetConfig = {}): ResolvedPr
   // 才有真实工作余量；成对声明（显式 reserve、族配对、端点探测自带 reserve）
   // 保持原份额不变。
   const reserveIsPaired = config.outputReserveTokens !== undefined
+    || restatesFamilyWindow
     || (!windowIsExplicit && defaults?.outputReserveTokens !== undefined)
     || (!windowIsExplicit && config.probedBudget?.outputReserveTokens !== undefined);
-  const reserveShareCap = contextWindowTokens < SMALL_WINDOW_TOKENS && !reserveIsPaired
-    ? Math.max(SMALL_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * SMALL_WINDOW_OUTPUT_SHARE))
+  const smallWindowSharePath = contextWindowTokens < SMALL_WINDOW_TOKENS && !reserveIsPaired;
+  const reserveShareCap = smallWindowSharePath
+    ? Math.min(
+        Math.max(SMALL_WINDOW_MIN_OUTPUT, Math.floor(contextWindowTokens * SMALL_WINDOW_OUTPUT_SHARE)),
+        Math.floor(contextWindowTokens * SMALL_WINDOW_MAX_OUTPUT_SHARE),
+      )
     : Math.max(1, Math.floor(contextWindowTokens * OUTPUT_RESERVE_MAX_SHARE));
   const outputReserveTokens = Math.max(0, Math.min(pairedOutputReserve, reserveShareCap));
-  const safetyMarginTokens = Math.max(0, Math.min(
+  const smallWindowInputFloor = smallWindowSharePath
+    ? Math.min(SMALL_WINDOW_MIN_INPUT, Math.floor(contextWindowTokens * SMALL_WINDOW_INPUT_SHARE))
+    : 0;
+  const usedInputTokens = Math.max(0, config.usedInputTokens ?? 0);
+  // 安全余量要给输入让出最后 1 token：非法窗口（0 / 负数被上面夹成 1）上
+  // 余量兜底为 1、输入兜底为 1，三段和会变成 2 > 窗口，破坏「三段精确
+  // 等于窗口」的不变量（审查判例 2026-12-10）。合法窗口上 `Math.max(1, …)`
+  // 的输入兜底本来就不会触发，这一项对它们逐字节无影响。
+  let safetyMarginTokens = Math.max(0, Math.min(
     config.safetyMarginTokens ?? PROMPT_BUDGET_FALLBACK.safetyMarginTokens,
-    Math.max(0, contextWindowTokens - outputReserveTokens),
+    Math.max(0, contextWindowTokens - outputReserveTokens - 1),
   ));
+  // 极窄窗口的输入地板从安全余量里让（见 SMALL_WINDOW_MIN_INPUT 注释）；
+  // 安全余量让完还不够时可用输入停在 1 是物理事实，不再从输出侧抢。
+  const rawInputTokens = contextWindowTokens - outputReserveTokens - safetyMarginTokens - usedInputTokens;
+  if (rawInputTokens < smallWindowInputFloor) {
+    safetyMarginTokens = Math.max(0, safetyMarginTokens - (smallWindowInputFloor - rawInputTokens));
+  }
   const availableInputTokens = Math.max(
     1,
-    contextWindowTokens - outputReserveTokens - safetyMarginTokens - Math.max(0, config.usedInputTokens ?? 0),
+    contextWindowTokens - outputReserveTokens - safetyMarginTokens - usedInputTokens,
   );
   return {
     provider,
@@ -472,6 +514,21 @@ export function providerOverrideFor(
   return override;
 }
 
+/** 端点比较前归一化：尾斜杠与 host 大小写不改变端点身份。严格字符串相等
+ *  会把「只补了一个 /」的健康读数作废（审查判例 2026-12-10），用户随后回落
+ *  出厂窗口、压缩提前开闸，而且无从归因。只做 URL 语义上等价的两件事：
+ *  host 小写、去尾斜杠；path 大小写不动（`/V1` 与 `/v1` 在不同网关上不是
+ *  同一个端点），query 原样保留。非法 URL 退化成只去尾斜杠。 */
+export function normalizeEndpoint(endpoint: string | undefined): string | undefined {
+  if (!endpoint) return endpoint;
+  try {
+    const url = new URL(endpoint);
+    return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+  } catch {
+    return endpoint.replace(/\/+$/, '');
+  }
+}
+
 /** Build a budget input from persisted custom-provider metadata. `probed` 是
  * config.json `capabilityProbes` 的缓存（W1b-1 自探测）：manifest 没档的
  * 组合才消费它，且端点与探测时不一致即作废——窗口是端点的事实，换了
@@ -490,7 +547,8 @@ export function promptBudgetForProvider(
   const builtinModelOverride = normalizedModel ? providerOverride?.modelBudgets?.[normalizedModel] : undefined;
   const probe = normalizedModel && provider && probed ? probed[probedCapabilityKey(provider, normalizedModel)] : undefined;
   const currentEndpoint = custom?.baseURL ?? providerOverride?.baseURL ?? PROVIDER_BY_ID.get(provider ?? '')?.baseURL;
-  const probeUsable = probe && (!probe.endpoint || !currentEndpoint || probe.endpoint === currentEndpoint) ? probe : undefined;
+  const probeUsable = probe && (!probe.endpoint || !currentEndpoint
+    || normalizeEndpoint(probe.endpoint) === normalizeEndpoint(currentEndpoint)) ? probe : undefined;
   return {
     provider,
     model: normalizedModel,

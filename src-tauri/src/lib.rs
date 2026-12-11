@@ -23604,3 +23604,29 @@ mod asset_scope_dotdir_contract {
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod objc_exception_guard_contract {
+    /// 真机判例（2026-12-11）：vendored wry 的 `start_task` 入口要先用 objc2 的
+    /// @try 接住 WKURLSchemeTask 抛的 NSException，再交给 catch_unwind 接 Rust
+    /// panic。前者的退化形态不是编译错误，而是运行时 abort——foreign exception
+    /// 撞上 catch_unwind 的 landing pad 会走 `__rust_foreign_exception` 直接打死
+    /// 进程（`pure-2026-12-11-145532.ips`）。所以这里真的抛一个异常，确认本构建
+    /// 的 catch 接得住：panic=abort、或 objc2 的 exception 特性没开，这条先红。
+    #[test]
+    fn catching_objc_exceptions_works_in_this_build() {
+        use objc2::ffi::objc_exception_throw;
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::NSString;
+
+        let caught = objc2::exception::catch(|| {
+            let payload = NSString::from_str("pure-objc-exception-probe");
+            let ptr = objc2::rc::Retained::as_ptr(&payload) as *mut AnyObject;
+            unsafe { objc_exception_throw(ptr) }
+        });
+        assert!(
+            caught.is_err(),
+            "ObjC 异常没有被接住，start_task 的兜底在真机上会退化成 abort"
+        );
+    }
+}

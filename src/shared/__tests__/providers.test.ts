@@ -48,6 +48,18 @@ const KEYED: CustomProvider = {
   hasApiKey: false,
 };
 
+/** 内置舰队：每个 provider 的模型库 + 默认模型（去重）。
+ *  matrix guard 与旧 fleet guard 共用同一份集合。 */
+function shippedPairs(): Array<{ id: string; model: string }> {
+  const combos: Array<{ id: string; model: string }> = [];
+  for (const provider of PROVIDERS) {
+    for (const model of new Set([...provider.models, provider.defaultModel])) {
+      combos.push({ id: provider.id, model });
+    }
+  }
+  return combos;
+}
+
 describe('resolvePromptBudget', () => {
   it('adapts the input budget to provider/model families', () => {
     const deepseek = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash' });
@@ -101,9 +113,10 @@ describe('resolvePromptBudget', () => {
     const full = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash', contextWindowTokens: 1_000_000 });
     expect(full.outputReserveTokens).toBe(131_072);
     expect(full.availableInputTokens).toBe(1_000_000 - 131_072 - 1_024);
-    // 族天花板比保底小的（gpt-4o 16384）只封顶不抬底。
+    // 族天花板比 1/4 份额小的（gpt-4o 16384 < 16000？否）只封顶：
+    // 64k 的 1/4 是 16000，落在天花板 16384 之下，输出取 16000。
     const gpt4o = resolvePromptBudget({ provider: 'openai', model: 'gpt-4o', contextWindowTokens: 64_000 });
-    expect(gpt4o.outputReserveTokens).toBe(16_384); // min(16384, max(32768, 16000))
+    expect(gpt4o.outputReserveTokens).toBe(16_000); // min(16384, 64000×0.25)
     // 没有显式窗口时家族配对原样保留（这是缺省路径，行为不变）。
     const family = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash' });
     expect(family.contextWindowTokens).toBe(1_000_000);
@@ -133,6 +146,78 @@ describe('resolvePromptBudget', () => {
     expect(curated.availableInputTokens).toBe(8_192 - 4_096 - 1_024);
     // 大窗口行为不变。
     expect(resolvePromptBudget({ provider: 'glm', model: 'glm-5.3-flash' }).outputReserveTokens).toBe(128_000);
+  });
+
+  it('keeps an input floor on 2k-and-below windows instead of collapsing to one token', () => {
+    // 判例（2026-12-10 跟进）：2048 窗口上输出地板 1024 + 安全余量 1024 精确
+    // 吃掉整个窗口，可用输入被 Math.max(1, …) 兜成 1 token——装配层会把整份
+    // 系统提示词判成超预算并剥光，界面只剩「窗口装不下」。输入地板从安全余量
+    // 里让：2048 → 输入 512 / 输出 1024 / 余量 512；1024 → 256 / 512 / 256；
+    // 512 → 128 / 256 / 128。三段仍精确等于窗口。
+    for (const [window, input, output, margin] of [
+      [2_048, 512, 1_024, 512],
+      [1_024, 256, 512, 256],
+      [512, 128, 256, 128],
+    ] as const) {
+      const explicit = resolvePromptBudget({ contextWindowTokens: window });
+      expect(explicit.availableInputTokens).toBe(input);
+      expect(explicit.outputReserveTokens).toBe(output);
+      expect(explicit.safetyMarginTokens).toBe(margin);
+      expect(input + output + margin).toBe(window);
+      // 端点探测来的窗口走同一条分法（用户没显式声明时能力探测是唯一事实源）。
+      const probed = resolvePromptBudget({ provider: 'custom001', model: 'local', probedBudget: { contextWindowTokens: window } });
+      expect(probed.availableInputTokens).toBe(input);
+      expect(probed.outputReserveTokens).toBe(output);
+      expect(probed.safetyMarginTokens).toBe(margin);
+    }
+    // 成对声明不重分：显式 reserve 在 2048 窗口上照旧按 75% 上限夹到 1536，
+    // 输入 1 是用户自己的成对意图。安全余量让出最后 1 token（2048−1536−1
+    // =511），三段和才精确等于窗口——修前这里是 512，三段和 2049 超窗。
+    const paired = resolvePromptBudget({ contextWindowTokens: 2_048, outputReserveTokens: 4_096 });
+    expect(paired.outputReserveTokens).toBe(1_536);
+    expect(paired.safetyMarginTokens).toBe(511);
+    expect(paired.availableInputTokens).toBe(1);
+    expect(paired.availableInputTokens + paired.outputReserveTokens + paired.safetyMarginTokens).toBe(2_048);
+    // 4k 以上本来就有真实余量，地板不参与。
+    const fourK = resolvePromptBudget({ contextWindowTokens: 4_096 });
+    expect(fourK.availableInputTokens).toBe(2_048);
+    expect(fourK.safetyMarginTokens).toBe(1_024);
+  });
+
+  it('holds the input budget across the 32k threshold instead of dropping it (2026-12-10)', () => {
+    // 审查判例：显式窗口的输出保底 32768 与小窗口阈值 SMALL_WINDOW_TOKENS
+    // 恰好同值，32767 → 32768 时窗口多 1 token，可用输入从 23552 掉到
+    // 7168（−69.6%），而系统提示词 + 工具清单本身约 6.9k。32768 又是
+    // 用户手填窗口最常见的值，这条断崖直接吃掉一句 hello 之外的所有输入。
+    // 保底改为一律按窗口 1/4 分后，阈值两侧连续，输入随窗口单调。
+    const at = (window: number) => resolvePromptBudget({
+      provider: 'deepseek-openai',
+      model: 'deepseek-v4-flash',
+      contextWindowTokens: window,
+    });
+    const justBelow = at(32_767);
+    const exactly = at(32_768);
+    const justAbove = at(32_769);
+    expect(justBelow.availableInputTokens).toBe(23_552);
+    expect(exactly.availableInputTokens).toBe(23_552);
+    expect(justAbove.availableInputTokens).toBe(23_553);
+    expect(exactly.availableInputTokens).toBeGreaterThanOrEqual(justBelow.availableInputTokens);
+    // 阈值邻域与整个中窗口段都不低于窗口的 1/4，且三段和精确等于窗口。
+    for (const window of [32_767, 32_768, 32_769, 40_000, 43_690, 65_536, 131_072]) {
+      const budget = at(window);
+      expect(budget.availableInputTokens).toBeGreaterThanOrEqual(Math.floor(window * 0.25));
+      expect(budget.availableInputTokens + budget.outputReserveTokens + budget.safetyMarginTokens).toBe(window);
+      expect(budget.outputReserveTokens).toBe(Math.min(131_072, Math.floor(window * 0.25)));
+    }
+    // 拐点只出现在族天花板（deepseek v4 的 131072）与 1/4 份额相交处，
+    // 之后输出不再增长、输入继续单调。
+    expect(at(500_000).outputReserveTokens).toBe(125_000);
+    expect(at(524_288).outputReserveTokens).toBe(131_072);
+    expect(at(1_000_000).outputReserveTokens).toBe(131_072);
+    // 族配对（无显式窗口）逐字节不变：131072 预留 + 867904 输入。
+    const family = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash' });
+    expect(family.outputReserveTokens).toBe(131_072);
+    expect(family.availableInputTokens).toBe(867_904);
   });
 
   it('caps an output reserve that would eat the whole window (mis-paired override)', () => {
@@ -183,21 +268,107 @@ describe('resolvePromptBudget', () => {
     // Guards the whole fleet, not just glm: any future default (or new
     // provider) whose reserve outgrows its window fails here, not in
     // production as a silently stripped prompt.
-    const combos: Array<{ id: string; model: string }> = [];
-    for (const provider of PROVIDERS) {
-      for (const model of new Set([...provider.models, provider.defaultModel])) {
-        combos.push({ id: provider.id, model });
-      }
-    }
-    // anthropic is now a built-in provider — its model library rides the
-    // PROVIDERS loop above (W1b-2), so the fleet guard covers it implicitly.
-    expect(combos.length).toBeGreaterThanOrEqual(20);
-    for (const { id, model } of combos) {
+    for (const { id, model } of shippedPairs()) {
       const budget = resolvePromptBudget({ provider: id, model });
       const floor = Math.floor(budget.contextWindowTokens * 0.25);
       if (budget.availableInputTokens < floor) {
         throw new Error(`${id}/${model}: availableInput ${budget.availableInputTokens} below 25% of window (${floor})`);
       }
+    }
+  });
+
+  it('holds the budget invariants across a (window, reserve, margin) matrix (2026-12-10)', () => {
+    // 审查指出的覆盖缺口：旧 guard 只跑缺省配对，采样点全落在安全区，
+    // 「阈值附近的连续函数断层」完全拦不住。这里把窗口、显式预留、
+    // 安全余量三轴同时铺开，断言的是一组不依赖具体分法的物理性质：
+    //   1) 三段和精确等于窗口（输入 + 输出 + 安全余量；契约层不变式）；
+    //   2) 可用输入至少 1 token（否则装配层会把整份提示词剥光）；
+    //   3) 同一 (reserve, margin) 下，可用输入随窗口单调不减（断崖即违反）；
+    //   4) 未成对声明的路径上，可用输入不低于窗口的 1/4。
+    const windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_767, 32_768, 32_769, 40_000, 43_690, 65_536, 131_072];
+    const reserves = [undefined, 2_048, 32_768];
+    const margins = [undefined, 512];
+    const pairs = shippedPairs();
+    expect(pairs.length).toBeGreaterThanOrEqual(20);
+    const violations: string[] = [];
+    for (const { id, model } of pairs) {
+      for (const reserve of reserves) {
+        for (const margin of margins) {
+          let previousInput = 0;
+          for (const window of windows) {
+            const budget = resolvePromptBudget({
+              provider: id,
+              model,
+              contextWindowTokens: window,
+              ...(reserve === undefined ? {} : { outputReserveTokens: reserve }),
+              ...(margin === undefined ? {} : { safetyMarginTokens: margin }),
+            });
+            const tag = `${id}/${model} w=${window} reserve=${reserve ?? '-'} margin=${margin ?? '-'}`;
+            const sum = budget.availableInputTokens + budget.outputReserveTokens + budget.safetyMarginTokens;
+            if (sum !== window) violations.push(`${tag}: 三段和 ${sum} ≠ ${window}`);
+            if (budget.outputReserveTokens > window) violations.push(`${tag}: 输出 ${budget.outputReserveTokens} > 窗口`);
+            if (budget.availableInputTokens < 1) violations.push(`${tag}: 输入 ${budget.availableInputTokens} < 1`);
+            if (budget.availableInputTokens < previousInput) {
+              violations.push(`${tag}: 输入随窗口下降 ${previousInput} → ${budget.availableInputTokens}`);
+            }
+            previousInput = budget.availableInputTokens;
+            if (reserve === undefined && budget.availableInputTokens < Math.floor(window * 0.25)) {
+              violations.push(`${tag}: 输入 ${budget.availableInputTokens} < 25% 地板 ${Math.floor(window * 0.25)}`);
+            }
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('reproduces the family pairing when an explicit window restates the family window (2026-12-10)', () => {
+    // 审查判例：用户把设置框填成与占位符完全相同的值，语义上等于留空，
+    // 但旧代码仍走「显式窗口只表达输入预算」的 1/4 规则——moonshot-v1-8k
+    // 填 8192 把输出从族配对的 4096 砍到 2048，与注释里「显式窗口 ≥ 族
+    // 窗口时不夹」的承诺相反。重申族窗口现在等同于族配对。
+    const family = resolvePromptBudget({ provider: 'moonshot', model: 'moonshot-v1-8k' });
+    const restated = resolvePromptBudget({ provider: 'moonshot', model: 'moonshot-v1-8k', contextWindowTokens: 8_192 });
+    expect(restated.outputReserveTokens).toBe(family.outputReserveTokens);
+    expect(restated.availableInputTokens).toBe(family.availableInputTokens);
+    // 更大的显式窗口同理（重述 1M 与留空等价）。
+    const dsFamily = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash' });
+    const dsRestated = resolvePromptBudget({ provider: 'deepseek-openai', model: 'deepseek-v4-flash', contextWindowTokens: 1_000_000 });
+    expect(dsRestated.outputReserveTokens).toBe(dsFamily.outputReserveTokens);
+    // 比族窗口更小的显式窗口仍按 1/4 分（那是用户在调输入预算，不是重申）。
+    const shrunk = resolvePromptBudget({ provider: 'moonshot', model: 'moonshot-v1-8k', contextWindowTokens: 4_096 });
+    expect(shrunk.outputReserveTokens).toBe(1_024);
+    expect(shrunk.availableInputTokens).toBe(2_048);
+    // 显式预留仍是显式用户的成对意图，不因重申族窗口被改回族值。
+    const pairedAgainstFamily = resolvePromptBudget({ provider: 'moonshot', model: 'moonshot-v1-8k', contextWindowTokens: 8_192, outputReserveTokens: 1_024 });
+    expect(pairedAgainstFamily.outputReserveTokens).toBe(1_024);
+  });
+
+  it('treats a trailing slash and host case as the same endpoint when validating a probe', () => {
+    // 审查判例：严格字符串相等会把「只补了一个 /」的健康读数作废，用户
+    // 随后回落出厂窗口、压缩提前开闸，且完全无从归因。
+    const probed = { 'openrouter::foo-1': { contextWindowTokens: 983_040, endpoint: 'https://openrouter.ai/api/v1', probedAt: '2026-11-04T00:00:00Z' } };
+    for (const baseURL of ['https://openrouter.ai/api/v1/', 'https://OpenRouter.ai/api/v1', 'https://openrouter.ai/api/v1']) {
+      const picked = promptBudgetForProvider(undefined, 'openrouter', 'foo-1', { openrouter: { baseURL } }, probed);
+      expect(picked.probedBudget?.contextWindowTokens).toBe(983_040);
+    }
+    // path 大小写不是格式差异：`/v1` 与 `/V1` 在不同网关上不是同一个端点。
+    const differentPath = promptBudgetForProvider(undefined, 'openrouter', 'foo-1', { openrouter: { baseURL: 'https://openrouter.ai/api/v1/V1' } }, probed);
+    expect(differentPath.probedBudget).toBeUndefined();
+    // 换 host 仍算换端点（旧读数作废的原始意图不变）。
+    const moved = promptBudgetForProvider(undefined, 'openrouter', 'foo-1', { openrouter: { baseURL: 'https://mirror.example/api/v1' } }, probed);
+    expect(moved.probedBudget).toBeUndefined();
+  });
+
+  it('keeps the three-segment sum on non-positive windows instead of minting an extra token', () => {
+    // 审查判例：0 / 负数窗口被夹成 1 后，安全余量与可用输入各自兜底，兜出
+    // 2 个 token，破坏「三段和等于窗口」。设置页的数字框能敲出 0/负数。
+    for (const window of [0, -5, 1, 2]) {
+      const budget = resolvePromptBudget({ contextWindowTokens: window });
+      const sum = budget.availableInputTokens + budget.outputReserveTokens + budget.safetyMarginTokens;
+      expect(sum).toBe(budget.contextWindowTokens);
+      expect(budget.availableInputTokens).toBeGreaterThanOrEqual(1);
+      expect(budget.contextWindowTokens).toBe(Math.max(1, window));
     }
   });
 

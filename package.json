@@ -42,6 +42,7 @@
     "e2e:evolution": "bun run scripts/e2e-evolution-dashboard.ts",
     "e2e:overlay-flow": "bun run scripts/e2e-overlay-flow.ts",
     "probe:gui": "bun run scripts/gui-probe.ts",
+    "report:gui": "bun run scripts/gui-session-report.ts",
     "smoke:gui-write": "bun run scripts/gui-smoke-write.ts",
     "verify:gui-perf": "bun run scripts/verify-gui-perf.ts",
     "typecheck": "bun run --no-run tsc --noEmit",

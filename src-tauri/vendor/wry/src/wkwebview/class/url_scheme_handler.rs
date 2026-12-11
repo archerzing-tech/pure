@@ -7,6 +7,7 @@ use std::{
   ffi::{CStr, c_char},
   panic::AssertUnwindSafe,
   ptr::NonNull,
+  sync::Mutex,
 };
 
 use dispatch2::{DispatchQueue, MainThreadBound};
@@ -86,6 +87,38 @@ pub fn create(name: &str) -> &AnyClass {
   }
 }
 
+/// 最近一次进入的自定义协议 URI（主线程专用）。入口在拿到 URL 后立刻记录，
+/// 异常分支里就能指出是哪条请求打死/触发了失败（2026-12-11 真机判例：崩溃
+/// 报告里只有 `abort() called`，没有 `lastExceptionBacktrace`，不知道是哪条）。
+static LAST_SCHEME_URI: Mutex<Option<String>> = Mutex::new(None);
+
+fn note_scheme_uri(uri: &str) {
+  if let Ok(mut slot) = LAST_SCHEME_URI.lock() {
+    *slot = Some(uri.to_string());
+  }
+}
+
+fn last_scheme_uri() -> String {
+  LAST_SCHEME_URI
+    .lock()
+    .ok()
+    .and_then(|slot| slot.clone())
+    .unwrap_or_else(|| "(uri unknown: 异常发生在取到 URL 之前)".to_string())
+}
+
+fn log_scheme_failure(kind: &str, detail: &str) {
+  let line = format!("[wry-patched] start_task {kind}, request dropped: {detail} (uri: {})", last_scheme_uri());
+  eprintln!("{line}");
+  if let Ok(mut file) = std::fs::OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(std::env::temp_dir().join("pure-wry-panic.log"))
+  {
+    use std::io::Write;
+    let _ = writeln!(file, "{line}");
+  }
+}
+
 // Task handler for custom protocol.
 //
 // 真机判例（2026-12-06，pure）：`start_task` 入口内的 Rust panic（URL/header 的
@@ -93,30 +126,42 @@ pub fn create(name: &str) -> &AnyClass {
 // 只修了响应投递那条竞态，入口 panic 仍会打死整个 app。这里把入口体包进
 // catch_unwind：请求被丢弃（WebKit 侧表现为该资源加载失败），进程继续活。
 // panic 信息落临时文件，便于下次真机复现时拿到具体行号。
+//
+// 真机判例（2026-12-11，pure）：另一条路径是 **ObjC 异常**（WKURLSchemeTask
+// 协议违规抛 NSException）。它撞上 catch_unwind 的 catch landing pad 时，Rust
+// 会调 `__rust_foreign_exception` 直接 abort——`catch_unwind` 只能接 Rust
+// panic，接不住 foreign exception。所以先让 objc2 的 @try 接一层，再交给
+// catch_unwind；两层顺序不能反：
+//   外层 catch_unwind(objc2 catch(inner)) —— ObjC 异常在 @try 处就停下；
+//   内层若把 catch_unwind 放在前面，异常先到 Rust landing pad，进程死。
+// Rust panic 从 @try 里穿过后仍会被外层 catch_unwind 接住，两层各管一类。
 extern "C" fn start_task(
   this: &AnyObject,
   sel: objc2::runtime::Sel,
   webview: &WryWebView,
   task: &ProtocolObject<dyn WKURLSchemeTask>,
 ) {
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    start_task_inner(this, sel, webview, task)
+  let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    objc2::exception::catch(AssertUnwindSafe(|| {
+      start_task_inner(this, sel, webview, task)
+    }))
   }));
-  if let Err(payload) = outcome {
-    let message = payload
-      .downcast_ref::<&str>()
-      .map(|value| (*value).to_string())
-      .or_else(|| payload.downcast_ref::<String>().cloned())
-      .unwrap_or_else(|| "(non-string panic payload)".to_string());
-    let line = format!("[wry-patched] start_task panicked, request dropped: {message}");
-    eprintln!("{line}");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(std::env::temp_dir().join("pure-wry-panic.log"))
-    {
-      use std::io::Write;
-      let _ = writeln!(file, "{line}");
+  match outcome {
+    Ok(Ok(())) => {}
+    Ok(Err(exception)) => {
+      let detail = exception
+        .as_ref()
+        .map(|exception| format!("{exception:?}"))
+        .unwrap_or_else(|| "(nil NSException)".to_string());
+      log_scheme_failure("caught ObjC exception", &detail);
+    }
+    Err(payload) => {
+      let message = payload
+        .downcast_ref::<&str>()
+        .map(|value| (*value).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(non-string panic payload)".to_string());
+      log_scheme_failure("panicked", &message);
     }
   }
 }
@@ -160,6 +205,7 @@ fn start_task_inner(
     let url = request.URL().unwrap();
 
     let uri = url.absoluteString().unwrap().to_string();
+    note_scheme_uri(&uri);
 
     #[cfg(feature = "tracing")]
     span.record("uri", uri.clone());
