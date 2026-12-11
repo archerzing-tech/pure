@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'bun:test';
-import { createGreenWatch, isGreenEvidenceCommand, isProjectVerificationCommand } from '../stopAtGreen';
+import { describe, expect, it, afterEach } from 'bun:test';
+import { GREEN_GATE_MAX_RERUNS, createGreenGate, createGreenWatch, greenGateMode, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../stopAtGreen';
 
 function args(command: string): string {
   return JSON.stringify({ command });
@@ -139,5 +139,70 @@ describe('createGreenWatch — 每回合一次收束提醒', () => {
     const child = createGreenWatch();
     expect(child.observe('execute_command', args('bun run typecheck'), true)).not.toBe('');
     expect(parent.observe('execute_command', args('npm test'), true)).not.toBe('');
+  });
+});
+
+describe('阶段 2 硬收口（PURE_GREEN_GATE）', () => {
+  const orig = process.env.PURE_GREEN_GATE;
+  const origLegacy = process.env.PURE_STOP_AT_GREEN;
+  afterEach(() => {
+    if (orig === undefined) delete process.env.PURE_GREEN_GATE; else process.env.PURE_GREEN_GATE = orig;
+    if (origLegacy === undefined) delete process.env.PURE_STOP_AT_GREEN; else process.env.PURE_STOP_AT_GREEN = origLegacy;
+  });
+
+  it('默认 soft，off/hard 可切，旧开关当 off 别名', () => {
+    delete process.env.PURE_GREEN_GATE;
+    delete process.env.PURE_STOP_AT_GREEN;
+    expect(greenGateMode()).toBe('soft');
+    process.env.PURE_GREEN_GATE = 'hard';
+    expect(greenGateMode()).toBe('hard');
+    process.env.PURE_GREEN_GATE = 'nonsense';
+    expect(greenGateMode()).toBe('soft');
+    process.env.PURE_STOP_AT_GREEN = '0';
+    delete process.env.PURE_GREEN_GATE;
+    expect(greenGateMode()).toBe('off');
+  });
+
+  it('soft 档从不拦重复验收，只提醒一次', () => {
+    const gate = createGreenGate('soft');
+    expect(gate.observe('execute_command', args('bun test'), true)).not.toBe('');
+    expect(gate.judgeRerun('execute_command', args('bun test')).refuse).toBe(false);
+    expect(gate.forced()).toBe(false);
+  });
+
+  it('hard 档只拦绿后的项目验收，写文件与局部测试照旧放行', () => {
+    const gate = createGreenGate('hard');
+    // 未绿之前不拦
+    expect(gate.judgeRerun('execute_command', args('bun test')).refuse).toBe(false);
+    gate.observe('execute_command', args('bun run typecheck'), true);
+    expect(gate.judgeRerun('execute_command', args('bun run typecheck')).refuse).toBe(true);
+    expect(gate.judgeRerun('write_file', JSON.stringify({ path: 'a.ts', content: 'x' })).refuse).toBe(false);
+    // 局部测试不算项目验收：绿前绿后都放行
+    expect(gate.judgeRerun('execute_command', args('bun test src/a.test.ts')).refuse).toBe(false);
+    // 管道尾巴不是证据，同样不拦
+    expect(gate.judgeRerun('execute_command', args('bun test 2>&1 | tail -5')).refuse).toBe(false);
+  });
+
+  it('配额用尽后强制落定，文案点明工具清单已撤', () => {
+    const gate = createGreenGate('hard');
+    gate.observe('execute_command', args('bun test'), true);
+    for (let i = 0; i < GREEN_GATE_MAX_RERUNS; i++) {
+      const d = gate.judgeRerun('execute_command', args('bun test'));
+      expect(d.refuse).toBe(true);
+      expect(d.forced).toBe(false);
+    }
+    const last = gate.judgeRerun('execute_command', args('bun test'));
+    expect(last.refuse).toBe(true);
+    expect(last.forced).toBe(true);
+    expect(gate.forced()).toBe(true);
+    expect(renderGreenRerunRefusal('bun test', true)).toContain('tool list is withdrawn');
+    expect(renderGreenRerunRefusal('bun test', false)).toContain('hand the work over now');
+  });
+
+  it('失败的验收不算绿', () => {
+    const gate = createGreenGate('hard');
+    expect(gate.observe('execute_command', args('bun test'), false)).toBe('');
+    expect(gate.sawGreen()).toBe(false);
+    expect(gate.judgeRerun('execute_command', args('bun test')).refuse).toBe(false);
   });
 });

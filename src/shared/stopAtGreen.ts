@@ -44,6 +44,42 @@ const VERIFICATION_SCRIPT = /(?:^|\/)(?:verify|e2e|smoke|acceptance|check)[\w.-]
 /** 与验证无关、但可以合法出现在命令前面的包装词。 */
 const WRAPPERS = new Set(['time', 'nohup', 'sudo', 'env', 'command']);
 
+/**
+ * 三级开关（阶段 2）：`off` 完全关；`soft` 只提醒（2026-11-21 起的现状，默认）；
+ * `hard` 在提醒之外把绿后再跑的项目级验收拦下，累计 2 次后摘掉工具清单强制
+ * 落定。默认仍是 soft——真机对照确认收益前不改用户行为。
+ */
+export type GreenGateMode = 'off' | 'soft' | 'hard';
+
+export function greenGateMode(): GreenGateMode {
+  if (typeof process === 'undefined') return 'soft';
+  const raw = (process.env?.PURE_GREEN_GATE ?? '').trim().toLowerCase();
+  if (raw === 'off' || raw === 'soft' || raw === 'hard') return raw;
+  // 旧开关保留为别名：PURE_STOP_AT_GREEN=0 等价于 off。
+  if (process.env?.PURE_STOP_AT_GREEN === '0') return 'off';
+  return 'soft';
+}
+
+/** 硬档允许的「绿后重复验收」次数：第 3 次起摘工具清单。前两次都只拒绝、
+ *  把拒绝理由喂回转录，模型仍有机会自己收尾——机制不替它判任务是否完成。 */
+export const GREEN_GATE_MAX_RERUNS = 2;
+
+export interface GreenGateDecision {
+  /** 这一发该被拦下（不执行，合成拒绝结果）。 */
+  refuse: boolean;
+  /** 拦截后是否要摘掉工具清单强制落定。 */
+  forced: boolean;
+}
+
+export interface GreenGate extends GreenWatch {
+  /** 硬档：绿后重复执行项目级验收的裁决。soft/off 永远不拦。 */
+  judgeRerun(toolName: string, rawArgs: string | undefined): GreenGateDecision;
+  /** 已强制落定：下一轮 THINK 不再给工具。 */
+  forced(): boolean;
+  /** 本回合已经看到绿证据。 */
+  sawGreen(): boolean;
+}
+
 export interface GreenWatch {
   /**
    * 记账一次工具结果。返回非空 = 本回合首次看到项目级验证通过，调用方应把
@@ -76,21 +112,67 @@ export function stopAtGreenEnabled(): boolean {
   return typeof process === 'undefined' || process.env?.PURE_STOP_AT_GREEN !== '0';
 }
 
-export function createGreenWatch(): GreenWatch {
+/** 观察器的实现共用一个：GreenWatch 是它对外的软提醒子集。 */
+function createGate(mode: GreenGateMode): GreenGate {
   let announced = false;
-  return {
+  let greenSeen = false;
+  let reruns = 0;
+  let forcedFlag = false;
+  const gate: GreenGate = {
     observe(toolName: string, rawArgs: string | undefined, success: boolean): string {
-      if (announced || !success) return '';
+      if (!success) return '';
+      const isEvidence = isGreenEvidenceCall(toolName, rawArgs);
+      if (isEvidence) greenSeen = true;
+      if (announced) return '';
       // MCP 工具的命名形如 mcp__server__tool；内建 execute_command 不前缀，
       // 但归一化一次让以后换命名方式也不会静默失效（同 isWebResearchTool 口径）。
-      const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
-      if (base !== 'execute_command') return '';
-      const command = commandFromArgs(rawArgs);
-      if (!command || !isGreenEvidenceCommand(command)) return '';
+      if (!isEvidence) return '';
       announced = true;
-      return renderStopAtGreen(command);
+      return renderStopAtGreen(commandFromArgs(rawArgs));
+    },
+    judgeRerun(toolName: string, rawArgs: string | undefined): GreenGateDecision {
+      // 只拦「已经绿过、又跑同口径项目验收」这一种：那是确定性的事实，不是
+      // 对任务是否完成的猜测。其他工具一律放行——真缺的交付物还要能写。
+      if (mode !== 'hard' || !greenSeen) return { refuse: false, forced: false };
+      if (!isGreenEvidenceCall(toolName, rawArgs)) return { refuse: false, forced: false };
+      reruns += 1;
+      if (reruns > GREEN_GATE_MAX_RERUNS) forcedFlag = true;
+      return { refuse: true, forced: forcedFlag };
+    },
+    forced(): boolean {
+      return forcedFlag;
+    },
+    sawGreen(): boolean {
+      return greenSeen;
     },
   };
+  return gate;
+}
+
+/** 一次工具结果是不是「项目级验收跑绿」：命令面判定与软提醒同一口径。 */
+function isGreenEvidenceCall(toolName: string, rawArgs: string | undefined): boolean {
+  const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
+  if (base !== 'execute_command') return false;
+  const command = commandFromArgs(rawArgs);
+  return Boolean(command) && isGreenEvidenceCommand(command);
+}
+
+/** 绿后重复验收被拦时的合成结果正文（喂回转录，模型下一轮读得到）。 */
+export function renderGreenRerunRefusal(command: string, forced: boolean): string {
+  const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
+  const head = `Refused: \`${shown}\` is a project-level check that already passed with exit 0 this turn, so it was not run again — re-running a green check is not progress, it is time the user pays for.`;
+  if (!forced) {
+    return `${head} If a deliverable the user asked for is still missing, write only that; otherwise stop calling tools and hand the work over now — what changed, the check that passed, and what remains unverified.`;
+  }
+  return `${head} The rerun allowance is exhausted: the tool list is withdrawn for the rest of this turn. Write the final answer now from what you already have — what changed, the check that passed, and anything left unverified.`;
+}
+
+export function createGreenWatch(): GreenWatch {
+  return createGate('soft');
+}
+
+export function createGreenGate(mode: GreenGateMode): GreenGate {
+  return createGate(mode);
 }
 
 /**
@@ -122,7 +204,7 @@ Do not start new work after this point: no extra tests, no extra refactors, no b
 }
 
 /** 命令原文可能在 JSON 参数里（execute_command 的 schema）。解析失败按空处理。 */
-function commandFromArgs(rawArgs: string | undefined): string {
+export function commandFromArgs(rawArgs: string | undefined): string {
   if (!rawArgs) return '';
   try {
     const parsed = JSON.parse(rawArgs) as { command?: unknown };

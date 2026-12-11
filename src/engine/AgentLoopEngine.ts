@@ -14,7 +14,7 @@ import { stripAllPatterns } from '../shared/schemaSanitize';
 import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/schemaQuarantineHeal';
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
-import { createGreenWatch, stopAtGreenEnabled } from '../shared/stopAtGreen';
+import { commandFromArgs, createGreenGate, greenGateMode, renderGreenRerunRefusal } from '../shared/stopAtGreen';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE } from '../shared/reuseNotes';
@@ -541,7 +541,10 @@ export class AgentLoopEngine {
     let reactiveCompactions = 0;
     // 验收即停（2026-11-21）：本回合首次跑通项目级验证后提醒一次。回合级实例
     // ——重修、续跑、子代理各自独立，不串账；已提醒后不再重复。
-    const greenWatch = stopAtGreenEnabled() ? createGreenWatch() : null;
+    // 三级开关（阶段 2）：off 不装观察器；soft 只提醒（历史行为）；hard 在提醒
+    // 外还拦绿后的重复验收。默认 soft，行为与之前逐字节一致。
+    const greenMode = greenGateMode();
+    const greenWatch = greenMode === 'off' ? null : createGreenGate(greenMode);
     // 回合级无进展（2026-11-21）：成功重复调用 / 连续无写入各提醒一次。
     // 阈值来自实测基线（shared/turnProgress.ts 头注释），只陈述事实。
     const progressWatch = turnProgressEnabled() ? createTurnProgressWatch() : null;
@@ -902,8 +905,12 @@ export class AgentLoopEngine {
             }
           }
 
-          const currentToolsDefs = ctx.toolsDefsProvider?.() ?? ctx.toolsDefs;
-          const toolsDefs = (ctx.tools && currentToolsDefs.length > 0 ? currentToolsDefs : [])
+          // 硬收口已强制落定：本轮不给工具，模型只能写最终答复。这是机制层面
+          // 唯一能保证「不再起新工作」的做法——靠文字提醒在绿后拦不住重复验证
+          // （2026-11-21 判例与 12-11 复跑同形状）。
+          const gateClosed = greenWatch?.forced() === true;
+          const currentToolsDefs = gateClosed ? [] : (ctx.toolsDefsProvider?.() ?? ctx.toolsDefs);
+          const toolsDefs = (ctx.tools && !gateClosed && currentToolsDefs.length > 0 ? currentToolsDefs : [])
             .map((d) => schemaQuarantineStrikes.has(d.name)
               ? { ...d, input_schema: stripAllPatterns(d.input_schema) }
               : d)
@@ -1467,9 +1474,13 @@ export class AgentLoopEngine {
         const refusedCalls: typeof toolCalls = [];
         const truncatedCalls: typeof toolCalls = [];
         const executableCalls: typeof toolCalls = [];
+        const greenRefusedCalls: typeof toolCalls = [];
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
           else if (turnTruncated && !parsesAsJson(call.function.arguments)) truncatedCalls.push(call);
+          // 阶段 2 硬收口：绿后再跑项目级验收不执行，合成拒绝喂回转录。判定
+          // 只看「这条命令是不是项目验收」这一确定性事实，不猜任务是否完成。
+          else if (greenWatch?.judgeRerun(call.function.name, call.function.arguments).refuse) greenRefusedCalls.push(call);
           else executableCalls.push(call);
         }
         const dedupedCalls: Array<{ call: (typeof toolCalls)[number]; key: string }> = [];
@@ -1562,6 +1573,28 @@ export class AgentLoopEngine {
           // 指导文本同时放 error：transcript 配对对失败结果只取 error 字段
           // （`Error: ${error}`），只写 result 的话模型下一请求看不到全文。
           const refusalText = 'Refused by failure policy: this exact call (same tool, same arguments) failed repeatedly earlier this turn and was quarantined — the engine will not execute it again. Take a workable alternative (different tool, source, or route) or omit this step.';
+          const refusal: ExecutedToolResult = {
+            toolCallId: call.id,
+            toolName: call.function.name,
+            result: {
+              id: call.id,
+              toolName: call.function.name,
+              result: refusalText,
+              success: false,
+              error: refusalText,
+              duration: 0,
+            },
+            duration: 0,
+            engineRefusal: true,
+          };
+          executedResults.push(refusal);
+          yield { type: 'ToolResult', payload: refusal, timestamp: Date.now() };
+        }
+        // 阶段 2 硬收口：被拦下的绿后重复验收。engineRefusal 标让账本环节
+        // 滤掉它——被拦不是新失败，不能进失败阶梯继续升级。
+        for (const call of greenRefusedCalls) {
+          const command = commandFromArgs(call.function.arguments);
+          const refusalText = renderGreenRerunRefusal(command, greenWatch?.forced() === true);
           const refusal: ExecutedToolResult = {
             toolCallId: call.id,
             toolName: call.function.name,

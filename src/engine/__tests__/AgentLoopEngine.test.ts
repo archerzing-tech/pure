@@ -114,6 +114,12 @@ function multiRoundLLM(rounds: Array<{ toolName: string; toolArgs: string }>, fi
 
 // ── Mock ToolAdapter ──
 
+const EXEC_TOOL: ToolDefinition = {
+  name: 'execute_command',
+  description: 'run a shell command',
+  input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+};
+
 function echoToolAdapter(tools: ToolDefinition[]): ToolAdapter {
   return {
     execute: async (tc: ToolCall): Promise<ToolResult> => ({
@@ -631,6 +637,65 @@ describe('AgentLoopEngine', () => {
     expect(steerIdx).toBeGreaterThan(toolResultIdx);
     expect(transcriptIsPaired(round2)).toBe(true);
     expect(events.find(e => e.type === 'Completed')?.payload.isComplete).toBe(true);
+  });
+
+  it('阶段 2 硬收口：绿后重复验收被拦下且不执行，配额耗尽后撤工具强制落定', async () => {
+    const prev = process.env.PURE_GREEN_GATE;
+    process.env.PURE_GREEN_GATE = 'hard';
+    try {
+      const engine = new AgentLoopEngine();
+      const executed: string[] = [];
+      const seenToolCounts: number[] = [];
+      let round = 0;
+      // 轮次脚本：1 真跑验收 → 2/3/4 重复跑同一验收（应被拦）→ 5 在无工具下作答
+      const llm: LLMAdapter = {
+        stream: (_m, tools) => {
+          seenToolCounts.push(tools.length);
+          const r = round++;
+          return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+            if (r <= 3) {
+              const args = JSON.stringify({ command: 'bun test' });
+              const tc: ToolCall = { id: `call_${r}`, index: 0, function: { name: 'execute_command', arguments: args } };
+              yield { type: 'tool_call_delta', index: 0, name: 'execute_command', arguments: args };
+              yield { type: 'done', content: '', toolCalls: [tc] };
+            } else {
+              yield { type: 'content', content: 'Green confirmed; handing over.' };
+              yield { type: 'done', content: 'Green confirmed; handing over.', toolCalls: [] };
+            }
+          })();
+        },
+        complete: async () => ({ content: '', toolCalls: [] }),
+      };
+      const ctx = baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => {
+            executed.push(tc.id);
+            return { id: tc.id, toolName: tc.function.name, result: 'ok', success: true, duration: 1 };
+          },
+          getMetadata: () => undefined,
+          getTools: () => [EXEC_TOOL],
+        },
+        toolsDefs: [EXEC_TOOL],
+      });
+
+      const events = await collect(engine.run(
+        { sessionId: 's-green', systemPrompt: 'Code.', userPrompt: 'ship it', budget: STD_BUDGET },
+        ctx,
+      ));
+
+      // 只有第一发真执行；后三发全被拦（合成拒绝，engineRefusal 不进执行面）
+      expect(executed).toEqual(['call_0']);
+      const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+      expect(refusals).toHaveLength(3);
+      expect(String((refusals[0].payload as { result: { error?: string } }).result.error)).toContain('already passed with exit 0');
+      // 配额用尽后那一轮 THINK 不再拿到工具，模型照写最终答复
+      expect(seenToolCounts[0]).toBeGreaterThan(0);
+      expect(seenToolCounts[seenToolCounts.length - 1]).toBe(0);
+      expect(events.find((e) => e.type === 'Completed')?.payload.finalOutput).toBe('Green confirmed; handing over.');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_GREEN_GATE; else process.env.PURE_GREEN_GATE = prev;
+    }
   });
 
   it('reasoning 硬顶：单轮思考越顶后截断并注入内部提示，第二轮见提示后正常收尾', async () => {
