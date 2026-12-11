@@ -239,6 +239,14 @@ export interface PureConfig {
    */
   taskMode: 'auto' | 'yolo' | 'plan' | 'build';
   /**
+   * 会话级思考努力档（阶段 1 旋钮）：'auto' 按每模型行设置与 2026+ 名单解析；
+   * 'low'|'medium'|'high' 强制该档（只在模型本来就收 reasoning_effort 时生效，
+   * 不给无推理模型凭空加参数——见 resolveReasoningEffort 的 override 语义）；
+   * 'off' 撤参。优先级：单轮覆盖（寒暄轻档/修复轮升档）> 本字段 > 每模型行 >
+   * auto 名单。字段缺席 = 'auto'（老配置零迁移）。
+   */
+  sessionEffort?: 'auto' | 'off' | 'low' | 'medium' | 'high';
+  /**
    * Reasoning effort is a PER-MODEL setting and lives with the model's other
    * config: `modelBudgets[model].reasoningEffort` on the custom-provider
    * entry or the built-in provider override (same row as 最大上下文 /

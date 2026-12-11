@@ -215,7 +215,7 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
 
 // ── Pre-configured factory functions ──
 
-export function createDeepSeekAdapter(apiKey: string, model = 'deepseek-flash', baseURL?: string, maxTokens?: number) {
+export function createDeepSeekAdapter(apiKey: string, model = 'deepseek-flash', baseURL?: string, maxTokens?: number, extraBody?: Record<string, unknown>) {
   return new OpenAICompatibleAdapter({
     // A per-provider override (Settings → LLM → 连接设置, synced via
     // providerOverrides) wins over the official endpoint.
@@ -228,10 +228,11 @@ export function createDeepSeekAdapter(apiKey: string, model = 'deepseek-flash', 
     // the visible answer comes back EMPTY → non-empty-output verify failure →
     // retry loop. 32768 leaves room for reasoning AND the actual answer.
     maxTokens: maxTokens ?? 32768,
+    extraBody,
   });
 }
 
-export function createQwenAdapter(apiKey: string, workspaceId: string, model = 'qwen3-coder-next', baseURL?: string, maxTokens?: number) {
+export function createQwenAdapter(apiKey: string, workspaceId: string, model = 'qwen3-coder-next', baseURL?: string, maxTokens?: number, extraBody?: Record<string, unknown>) {
   return new OpenAICompatibleAdapter({
     // Default = the dedicated workspace deployment; an explicit override
     // (e.g. a DashScope compatible-mode endpoint or a gateway) replaces it
@@ -240,6 +241,7 @@ export function createQwenAdapter(apiKey: string, workspaceId: string, model = '
     apiKey,
     model,
     maxTokens,
+    extraBody,
   });
 }
 

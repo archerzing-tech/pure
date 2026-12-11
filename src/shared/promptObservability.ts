@@ -1,4 +1,5 @@
 import type { EngineEvent, TokenUsage, ToolResult, VerificationSummary } from './types';
+import { isGreenEvidenceCommand } from './stopAtGreen';
 import type { AdaptiveStrategy } from './adaptiveControl';
 
 export interface VerificationObservation {
@@ -127,6 +128,10 @@ export interface AgentRunObservation {
   usage?: TokenUsage;
   cache?: CacheObservation;
   reasoningChars: number;
+  /** 单轮 reasoning 峰值（字符）。阶段 0 度量：总量掩盖单轮失控（appwall 判例单轮 5 万字符、整回合 27 万）。可选：老记录没有此字段，聚合按「无数据」处理，绝不按零计。 */
+  maxRoundReasoningChars?: number;
+  /** 验收已绿之后继续发的工具调用次数（阶段 0 度量，阶段 2 硬收口的标尺）。只有出现绿证据命令时才计数；从未变绿的运行此字段缺席。计数口径与引擎的 `isGreenEvidenceCommand` 严格同源（只认真验证段、成功退出），观测层不放宽。 */
+  postGreenToolCalls?: number;
   outputChars: number;
   verification?: VerificationObservation;
   outcome?: { isComplete: boolean; interrupted: boolean; turnCount?: number; finalOutput?: TextObservation };
@@ -365,6 +370,9 @@ function observeCache(usage: TokenUsage | undefined): CacheObservation | undefin
 }
 
 export class PromptObservability {
+  /** 每轮 reasoning 累计与绿后计数是聚合中间态，不进持久化单例的字段表；
+   *  用 traceId 索引随 recordEvent 推进，finishRun 时回收。 */
+  private roundState = new Map<string, { reasoningThisRound: number; wentGreen: boolean; postGreen: number; toolArgs: Map<string, string> }>();
   private readonly store: PromptObservationStore;
   private readonly enabled: boolean;
   private sink?: PromptObservationSink;
@@ -444,6 +452,7 @@ export class PromptObservability {
     // (`strategy: undefined` serializes away, but the live object keeps the
     // key — the strict form costs nothing and makes the contract explicit).
     if (input.memoryInjection) record.memoryInjection = input.memoryInjection;
+    this.roundState.set(traceId, { reasoningThisRound: 0, wentGreen: false, postGreen: 0, toolArgs: new Map() });
     this.activeRuns.set(traceId, record);
     return traceId;
   }
@@ -469,14 +478,45 @@ export class PromptObservability {
     const record = this.activeRuns.get(traceId);
     if (!record) return;
     record.eventCounts[event.type] = (record.eventCounts[event.type] ?? 0) + 1;
+    const round = this.roundState.get(traceId);
     switch (event.type) {
-      case 'ReasoningDelta':
+      case 'ReasoningDelta': {
         record.reasoningChars += event.payload.content.length;
+        if (round) {
+          round.reasoningThisRound += event.payload.content.length;
+          const cur = record.maxRoundReasoningChars ?? 0;
+          if (round.reasoningThisRound > cur) record.maxRoundReasoningChars = round.reasoningThisRound;
+        }
+        break;
+      }
+      case 'ToolStarted':
+        // 绿后计数需要命令原文：ToolResult 事件不带参数，参数只在 ToolStarted
+        // 里（引擎执行面）。按 toolCallId 暂存，结算时消费后删。
+        if (round && event.payload.toolCallArgs) round.toolArgs.set(event.payload.toolCallId, event.payload.toolCallArgs);
+        break;
+      case 'YieldControl':
+        // 单轮边界：引擎每轮请求结算后发 YieldControl。下一轮 reasoning 从零起算，
+        // 峰值在此之前已经落进 record.maxRoundReasoningChars。
+        if (round) round.reasoningThisRound = 0;
         break;
       case 'TokenDelta':
         if (!event.payload.isToolCall) record.outputChars += event.payload.content.length;
         break;
-      case 'ToolResult':
+      case 'ToolResult': {
+        // 阶段 0 绿后计数（只数、不拦）：一条成功的项目级验收命令之后再起的
+        // 工具调用就是「验收绿了还在干活」的直接度量。口径与引擎绿信号同源
+        // （isGreenEvidenceCommand + 成功），后台结算送达不算新执行，不计。
+        if (round && !event.payload.backgroundSettle) {
+          const args = round.toolArgs.get(event.payload.toolCallId);
+          if (args) round.toolArgs.delete(event.payload.toolCallId);
+          const base = event.payload.toolName.includes('__') ? event.payload.toolName.slice(event.payload.toolName.lastIndexOf('__') + 2) : event.payload.toolName;
+          if (round.wentGreen) {
+            round.postGreen += 1;
+            if (round.postGreen > 0) record.postGreenToolCalls = round.postGreen;
+          } else if (base === 'execute_command' && event.payload.result.success === true && args && isGreenEvidenceCommand(argsToCommand(args))) {
+            round.wentGreen = true;
+          }
+        }
         record.toolCalls.push({
           toolName: event.payload.toolName,
           success: event.payload.result.success,
@@ -493,6 +533,7 @@ export class PromptObservability {
           record.delegations.push(this.observeDelegation(event.payload));
         }
         break;
+      }
       case 'Completed':
         record.usage = event.payload.usage;
         record.cache = observeCache(event.payload.usage);
@@ -519,6 +560,7 @@ export class PromptObservability {
     if (outcome) record.outcome = outcome;
     this.persist(record);
     this.activeRuns.delete(traceId);
+    this.roundState.delete(traceId);
   }
 
   records(): PromptObservation[] {
@@ -527,8 +569,10 @@ export class PromptObservability {
 
   clear(): void {
     this.activeRuns.clear();
+    this.roundState.clear();
     this.store.clear();
   }
+
 
   toJsonl(): string {
     return this.records().map((record) => JSON.stringify(record)).join('\n');
@@ -566,6 +610,16 @@ interface SubagentResultLike {
   usage?: TokenUsage;
   /** P0-3 — spawn 时注入该子代理的记忆条目 id（见 DelegationObservation）。 */
   memoryInjected?: string[];
+}
+
+/** 从 execute_command 的参数 JSON 里取出命令原文（与 stopAtGreen.commandFromArgs 同口径，留在本文件是避免把解析细节泄给调用方）。解析失败按空处理：没有命令就没有绿证据。 */
+function argsToCommand(rawArgs: string): string {
+  try {
+    const parsed = JSON.parse(rawArgs) as { command?: unknown };
+    return typeof parsed.command === 'string' ? parsed.command : '';
+  } catch {
+    return '';
+  }
 }
 
 export const promptObservability = new PromptObservability();

@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import {
   beginReasoningNudgeTurn,
   recordReasoningVolume,
   resetReasoningNudgeForTests,
   takeReasoningNudge,
+  reasoningCapChars,
 } from '../reasoningNudge';
 
 beforeEach(() => resetReasoningNudgeForTests());
@@ -29,5 +30,23 @@ describe('reasoningNudge', () => {
     beginReasoningNudgeTurn();
     recordReasoningVolume(20_000);
     expect(takeReasoningNudge()).not.toBe('');
+  });
+});
+
+describe('reasoningCapChars 硬顶', () => {
+  const orig = process.env.PURE_REASONING_CAP_CHARS;
+  afterEach(() => { if (orig === undefined) delete process.env.PURE_REASONING_CAP_CHARS; else process.env.PURE_REASONING_CAP_CHARS = orig; });
+  it('缺省 32K', () => { delete process.env.PURE_REASONING_CAP_CHARS; expect(reasoningCapChars()).toBe(32_000); });
+  it('env 覆盖与关闸', () => {
+    process.env.PURE_REASONING_CAP_CHARS = '100';
+    expect(reasoningCapChars()).toBe(100);
+    process.env.PURE_REASONING_CAP_CHARS = '0';
+    expect(reasoningCapChars()).toBe(0);
+  });
+  it('非法值回落缺省', () => {
+    process.env.PURE_REASONING_CAP_CHARS = 'abc';
+    expect(reasoningCapChars()).toBe(32_000);
+    process.env.PURE_REASONING_CAP_CHARS = '-5';
+    expect(reasoningCapChars()).toBe(32_000);
   });
 });

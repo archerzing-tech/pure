@@ -56,6 +56,16 @@ function parseMcpServerFlag(value: string): MCPServerConfig {
   return { name: name || 'mcp', transport: 'stdio', command: rest.split(/\s+/).filter(Boolean) };
 }
 
+/** 会话努力档取值级次：--effort > config.json sessionEffort。不认识的值
+ * 当没给（不报错）——手改配置不该炸启动，与 resolveCharacterProfileId 同口径。 */
+export function resolveSessionEffort(
+  flagValue: string | undefined,
+  configured: string | undefined,
+): 'off' | 'low' | 'medium' | 'high' | undefined {
+  const pick = (v: string | undefined) => (v === 'off' || v === 'low' || v === 'medium' || v === 'high' ? v : undefined);
+  return pick(flagValue) ?? pick(configured);
+}
+
 function parseArgs(): { args: CliArgs; command: SubCommand } {
   const raw = Bun.argv.slice(2);
   const flags: Record<string, string> = {};
@@ -195,6 +205,8 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
       mcpServers,
       mcpExcludedPrefixes,
       phaseModels,
+      // --effort > config.json sessionEffort > auto（未知值当 auto，不炸启动）。
+      effort: resolveSessionEffort(flags.effort, fileCfg?.sessionEffort),
     },
     command,
   };

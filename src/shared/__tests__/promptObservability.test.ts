@@ -272,6 +272,73 @@ describe('PromptObservability', () => {
   });
 });
 
+describe('阶段 0 度量（单轮 reasoning 峰值与绿后计数）', () => {
+  function reasoning(content: string): EngineEvent {
+    return { type: 'ReasoningDelta', payload: { content, stateId: 's1' }, timestamp: Date.now() } as EngineEvent;
+  }
+  function toolStarted(id: string, args: string): EngineEvent {
+    return { type: 'ToolStarted', payload: { toolName: 'execute_command', toolCallId: id, toolCallArgs: args }, timestamp: Date.now() } as EngineEvent;
+  }
+  function toolResult(id: string, success = true): EngineEvent {
+    return { type: 'ToolResult', payload: { toolName: 'execute_command', duration: 1, toolCallId: id, result: { id, toolName: 'execute_command', success, duration: 1 } }, timestamp: Date.now() } as EngineEvent;
+  }
+  function yieldCtl(): EngineEvent {
+    return { type: 'YieldControl', payload: { turnNumber: 1, budget: {} as never }, timestamp: Date.now() } as EngineEvent;
+  }
+  function runRecord(obs: PromptObservability) {
+    const r = obs.records().find((x) => x.type === 'agent_run');
+    if (r?.type !== 'agent_run') throw new Error('missing');
+    return r;
+  }
+
+  it('单轮峰值按 YieldControl 分轮（总量 27K、峰值 5K 的 appwall 形状）', () => {
+    const obs = new PromptObservability();
+    const id = obs.startRun();
+    obs.recordEvent(id, reasoning('x'.repeat(5_000)));
+    obs.recordEvent(id, reasoning('y'.repeat(1_000)));
+    obs.recordEvent(id, yieldCtl());
+    obs.recordEvent(id, reasoning('z'.repeat(2_000)));
+    obs.finishRun(id);
+    const rec = runRecord(obs);
+    expect(rec.reasoningChars).toBe(8_000);
+    expect(rec.maxRoundReasoningChars).toBe(6_000);
+  });
+
+  it('从未变绿时绿后计数字段缺席（缺席≠零）', () => {
+    const obs = new PromptObservability();
+    const id = obs.startRun();
+    obs.recordEvent(id, toolStarted('c1', JSON.stringify({ command: 'echo hi' })));
+    obs.recordEvent(id, toolResult('c1'));
+    obs.finishRun(id);
+    expect(runRecord(obs)).not.toHaveProperty('postGreenToolCalls');
+    expect(runRecord(obs)).not.toHaveProperty('maxRoundReasoningChars');
+  });
+
+  it('项目级验证变绿后继续调用才计数；管道尾巴冒充的绿不算', () => {
+    const obs = new PromptObservability();
+    const id = obs.startRun();
+    // 管道尾巴：测试挂了退出码是 tail 的——不算绿证据
+    obs.recordEvent(id, toolStarted('bad', JSON.stringify({ command: 'bun test 2>&1 | tail -5' })));
+    obs.recordEvent(id, toolResult('bad'));
+    expect(runRecordIds(obs)).toBeUndefined();
+    // 真绿
+    obs.recordEvent(id, toolStarted('g1', JSON.stringify({ command: 'bun run typecheck' })));
+    obs.recordEvent(id, toolResult('g1'));
+    // 绿后两发
+    obs.recordEvent(id, toolStarted('p1', JSON.stringify({ command: 'bun test src/a.test.ts' })));
+    obs.recordEvent(id, toolResult('p1'));
+    obs.recordEvent(id, toolStarted('p2', JSON.stringify({ command: 'ls' })));
+    obs.recordEvent(id, toolResult('p2'));
+    obs.finishRun(id);
+    expect(runRecord(obs).postGreenToolCalls).toBe(2);
+  });
+
+  function runRecordIds(obs: PromptObservability) {
+    const r = obs.records().find((x) => x.type === 'agent_run');
+    return r?.type === 'agent_run' ? r.postGreenToolCalls : undefined;
+  }
+});
+
 describe('delegation observations (T1)', () => {
   const delegationEvent = (overrides: Record<string, unknown> = {}): EngineEvent => ({
     type: 'ToolResult',

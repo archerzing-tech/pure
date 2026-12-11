@@ -85,6 +85,8 @@ export interface PureConfig {
    * 不认识的值一律回退默认内核「老手快线」，不报错——手改配置不该炸启动。
    */
   characterProfileId?: string;
+  /** 会话努力档（GUI 同源字段，见 CliArgs.effort 注）。 */
+  sessionEffort?: 'auto' | 'off' | 'low' | 'medium' | 'high';
   /** 刀 3 组合式自定义表现形式卡（与 GUI 同源，见 src/ui/config.ts 同名键）。 */
   presentationCards?: import('./shared/presentationLibrary').CustomCardInput[];
 }
@@ -180,6 +182,10 @@ export interface CliArgs {
    * --think-model / --handover-model / --reflect-model / --judge-model
    * (flags win). */
   phaseModels?: PhaseModelConfig;
+  /** 会话努力档（阶段 1）：--effort off|low|medium|high|auto > config.json
+   * sessionEffort > auto。'auto'/缺席不传覆盖，resolve 行为逐字节不变。
+   * 与 GUI 同源字段（~/.pure/config.json 的 sessionEffort）。 */
+  effort?: 'off' | 'low' | 'medium' | 'high';
   /**
    * True when every tool call (read, write, execute_command, web_search, …)
    * should be approved without prompting. Defaults to true so a one-shot

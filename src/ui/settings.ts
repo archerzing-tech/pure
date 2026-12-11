@@ -1013,6 +1013,7 @@ export class SettingsPanel {
       '#cfg-proxy-probe-0-enabled', '#cfg-proxy-probe-0-url', '#cfg-proxy-probe-1-enabled', '#cfg-proxy-probe-1-url', '#cfg-proxy-probe-2-enabled', '#cfg-proxy-probe-2-url',
       '#cfg-streaming-render',
       '#cfg-auto-continue',
+      '#cfg-session-effort',
       '#cfg-auto-continue-rounds',
       '#cfg-branch-overlay',
       // 跨回合命令去重（面板化 2026-12-07）：改完即写盘，不需要再手改 config.json。
@@ -2606,6 +2607,8 @@ export class SettingsPanel {
 
     const streamingRenderEl = document.getElementById('cfg-streaming-render') as HTMLInputElement | null;
     if (streamingRenderEl) streamingRenderEl.checked = cfg.streamingRender;
+    const sessionEffortEl = document.getElementById('cfg-session-effort') as HTMLSelectElement | null;
+    if (sessionEffortEl) sessionEffortEl.value = cfg.sessionEffort && cfg.sessionEffort !== 'auto' ? cfg.sessionEffort : 'auto';
     const autoContinueEl = document.getElementById('cfg-auto-continue') as HTMLInputElement | null;
     if (autoContinueEl) autoContinueEl.checked = cfg.autoContinue;
     const autoContinueRoundsEl = document.getElementById('cfg-auto-continue-rounds') as HTMLInputElement | null;
@@ -4816,6 +4819,8 @@ export class SettingsPanel {
       hubSkills,
       mcpServers: [...this.mcpServers],
       streamingRender: (document.getElementById('cfg-streaming-render') as HTMLInputElement | null)?.checked ?? true,
+      // 会话努力档（阶段 1）：'auto' 不写键（字段缺席即 auto，老配置零迁移）。
+      sessionEffort: (() => { const v = (document.getElementById('cfg-session-effort') as HTMLSelectElement | null)?.value; return v && v !== 'auto' ? v as PureConfig['sessionEffort'] : undefined; })(),
       autoContinue: (document.getElementById('cfg-auto-continue') as HTMLInputElement | null)?.checked ?? false,
       // Max auto rounds per user message (Settings → General, next to the
       // auto-continue toggle). Clamp to 1..50 so a typed value can't zero out

@@ -21,7 +21,7 @@ import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMM
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
-import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge } from '../shared/reasoningNudge';
+import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge, reasoningCapChars } from '../shared/reasoningNudge';
 import { estimateTextTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
@@ -34,6 +34,9 @@ import { ToolExecutionCoordinator, type ExecutedToolResult, type ToolExecutionBu
 // can loop through many rephrased searches with no escalation. Count
 // consecutive tool rounds made up ENTIRELY of web-research tools and inject a
 // wrap-up directive once the streak crosses the limit.
+// 思考硬顶截断后注入的内部提示：与 STREAM_RESUME_HINT 同缝（resume 续答），
+// 但语义不同——不是续答被切断的内容，是告诉模型「思考已到硬顶，动手」。
+const REASONING_CAP_HINT = '[system] Your reasoning this round hit the hard cap and the stream was stopped. Do NOT restart the reasoning from scratch. If you already accumulated enough to act, make the tool call now; if a fact is genuinely missing, fetch it with one tool call first. Then continue.';
 const WEB_RESEARCH_TOOLS = new Set([
   'web_search',
   'web_fetch',
@@ -382,6 +385,10 @@ export class AgentLoopEngine {
       }
     } finally {
       reader.close();
+      // 思考硬顶在流中途收口时（return() 进本生成器），只关 reader 不够：
+      // 内层 stream 的 finally（abort 底层连接 + iterator.return）要靠显式
+      // return 才跑。正常结束时内层已 done，return 是无操作。
+      try { await stream.return?.(undefined); } catch { /* 收口失败不掩盖主流程 */ }
     }
   }
 
@@ -914,7 +921,13 @@ export class AgentLoopEngine {
           // 请求级 usage（2026-12 A-P2）：同一发可能给多帧 usage（Anthropic 的
           // message_start + message_delta），这里先聚合，流结束后只观测一次。
           let requestUsage: TokenUsage | undefined;
-          for await (const chunk of this.withThinkActivity(
+          // 思考硬顶的手柄（阶段 1）：reasoning 累计越过硬顶时调 return() 收口
+          // 本轮流——withThinkActivity 的 finally 关 reader，外层 streamDeadline
+          // 的 finally abort 底层连接。return 必须在 break 之前调用：for-await
+          // 的 break 只关外层迭代器的 reader，底层 llm.stream 要等 finally
+          // 的 iterator.return，故意走这里的显式收口路径。
+          let capTruncated = false;
+          const thinkStream = this.withThinkActivity(
             streamLlmTurn({
               llm: llmForPhase(ctx, 'THINK'),
               messages,
@@ -938,7 +951,8 @@ export class AgentLoopEngine {
               idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS * ((streamTimeoutRepeats > 0 || toolCallResumes > 0) ? 2 : 1),
             }),
             ctx.subagentEvents?.subscribe(),
-          )) {
+          );
+          for await (const chunk of thinkStream) {
             // 批次外到达的后台支活动（detach 后的常规情形）
             if (chunk.type === 'activity') {
               yield { type: 'SubagentActivity', payload: chunk.event, timestamp: Date.now() };
@@ -949,10 +963,22 @@ export class AgentLoopEngine {
                 content += chunk.content;
                 yield { type: 'TokenDelta', payload: { content: chunk.content, stateId: sid(), isToolCall: false }, timestamp: Date.now() };
                 break;
-              case 'reasoning':
+              case 'reasoning': {
                 reasoningText += chunk.content;
                 yield { type: 'ReasoningDelta', payload: { content: chunk.content, stateId: sid() }, timestamp: Date.now() };
+                // 思考硬顶（阶段 1）：这一轮的思考已经烧过正常编码轮的 6 倍
+                // 还没动手——停消费、salvage 已到手的 content/toolCalls（此刻
+                // toolCalls 通常为空），注入内部提示走既有 resume 缝让模型
+                // 直接动手。截断的不是答案，是无产出的自检循环。cap=0 关闸。
+                const cap = reasoningCapChars();
+                if (cap > 0 && reasoningText.length >= cap && !sawToolCall) {
+                  capTruncated = true;
+                  await thinkStream.return?.(undefined);
+                  yield { type: 'StreamResuming', payload: { attempt: streamResumes + 1, max: MAX_STREAM_RESUMES, reason: 'stall' }, timestamp: Date.now() };
+                  break;
+                }
                 break;
+              }
               case 'tool_call_delta':
                 sawToolCall = true;
                 if (chunk.name) toolCallNames.set(chunk.index, chunk.name);
@@ -1007,6 +1033,21 @@ export class AgentLoopEngine {
           // forced resume, re-generating duplicated/off-track content behind
           // a stall. Fences are line-initial (CommonMark: ≤3 leading spaces);
           // inline mentions are not.
+          // 思考硬顶截断：流是被我们主动收口的（!sawDone、content 可能为空），
+          // 不能落进下面的 silentlyTruncated——那条要求 content 非空，
+          // 纯思考轮截断时 content 为空，会掉进 VERIFY 收尾成空答复。
+          // 这里显式接管：有部分正文先落账，再注入「直接动手」提示重入。
+          if (capTruncated && streamResumes < MAX_STREAM_RESUMES) {
+            streamResumes++;
+            if (content.length > 0) messages.push({ role: 'assistant' as const, content });
+            messages.push({ role: 'user' as const, content: REASONING_CAP_HINT, internal: true });
+            turnCount++; budget.incrementTurn();
+            yield { type: 'YieldControl', payload: { turnNumber: turnCount, budget: budget.snapshot() }, timestamp: Date.now() };
+            continue;
+          }
+          // capTruncated 但续跑配额已耗尽：不再 continue（否则每轮都起新流仍被
+          // 硬顶截断、配额计数不涨，靠预算耗尽才停是把止损交给运气）。落到
+          // 下面的常规收尾：已到的 content 照常进 VERIFY，空正文按既有语义收尾。
           const silentlyTruncated =
             (sawDone && !sawToolCall && content.length > 0 && (content.match(/^[ \t]{0,3}```/gm) ?? []).length % 2 === 1) ||
             (!sawDone && !sawToolCall && content.length > 0);

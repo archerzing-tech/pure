@@ -13,6 +13,22 @@
 /** 单轮 reasoning 正文到这个量才提醒（≈ 一篇长文的思考；正常编码轮多为 1–5K）。 */
 const REASONING_NUDGE_CHARS = 12_000;
 
+/**
+ * 思考硬顶（阶段 1）：单轮 reasoning 字符数到这个量就停消费本轮流——不
+ * 是劝，是断。appwall 判例单轮烧到 5 万字符还在自检，正文只剩 1.3K；
+ * 软提醒（12K 线）只在配平点送达一次，救不了已经在流里烧的这一轮。
+ * 32K 是正常编码轮（1–5K）的 6 倍以上，深推理任务（复杂规划/调试）仍有
+ * 足够空间。env `PURE_REASONING_CAP_CHARS` 可覆盖，0 = 关（A/B 对照需要
+ * 同一代码跑两个臂，关闸与开闸必须同源，见 stopAtGreenEnabled 判例）。
+ * WebView 里没有 process，落到默认分支。
+ */
+export function reasoningCapChars(): number {
+  const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_REASONING_CAP_CHARS;
+  if (raw === undefined) return 32_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 32_000;
+}
+
 let pending: string | null = null;
 let deliveredThisTurn = false;
 

@@ -633,6 +633,54 @@ describe('AgentLoopEngine', () => {
     expect(events.find(e => e.type === 'Completed')?.payload.isComplete).toBe(true);
   });
 
+  it('reasoning 硬顶：单轮思考越顶后截断并注入内部提示，第二轮见提示后正常收尾', async () => {
+    const prev = process.env.PURE_REASONING_CAP_CHARS;
+    process.env.PURE_REASONING_CAP_CHARS = '100';
+    try {
+      const engine = new AgentLoopEngine();
+      const seenRounds: Message[][] = [];
+      let round = 0;
+      let firstFinallyRan = false;
+      const llm: LLMAdapter = {
+        stream: (messages) => {
+          seenRounds.push([...messages]);
+          const r = round++;
+          if (r === 0) {
+            return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+              try {
+                yield { type: 'reasoning', content: 'r'.repeat(60) };
+                yield { type: 'reasoning', content: 'r'.repeat(60) }; // 累计 120 > 硬顶 100
+                yield { type: 'content', content: 'SHOULD-NOT-REACH' };
+              } finally {
+                firstFinallyRan = true;
+              }
+            })();
+          }
+          return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+            yield { type: 'content', content: 'Done after cut.' };
+            yield { type: 'done', content: 'Done after cut.', toolCalls: [] };
+          })();
+        },
+        complete: async () => ({ content: 'x', toolCalls: [] }),
+      };
+      const events = await collect(engine.run(
+        { sessionId: 's-cap', systemPrompt: 'Code.', userPrompt: 'do it', budget: STD_BUDGET },
+        baseCtx({ llm }),
+      ));
+      // 截断真的关了底层流（finally 跑了），且越顶后的 chunk 没被消费
+      expect(firstFinallyRan).toBe(true);
+      const completed = events.find(e => e.type === 'Completed');
+      expect(completed?.payload.isComplete).toBe(true);
+      expect(completed?.payload.finalOutput).toBe('Done after cut.');
+      // 第二轮消息里有硬顶内部提示，且没有 SHOULDN'T-REACH 内容
+      const secondRoundText = seenRounds[1]?.map(m => String((m as { content?: unknown }).content ?? '')).join('\n') ?? '';
+      expect(secondRoundText).toContain('hit the hard cap and the stream was stopped');
+      expect(secondRoundText).not.toContain('SHOULD-NOT-REACH');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_REASONING_CAP_CHARS; else process.env.PURE_REASONING_CAP_CHARS = prev;
+    }
+  });
+
   it('never drains when no steering channel is wired (byte-identical legacy path)', async () => {
     const engine = new AgentLoopEngine();
     const ctx = baseCtx({ llm: textLLM('plain completion') });

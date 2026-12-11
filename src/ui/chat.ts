@@ -6143,7 +6143,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // P1-c：主回合的每个 chat_stream 都带当前会话 id，Rust 侧把文本增量
       // 追加到 turn.journal.jsonl。judge/plan/phase 等辅助适配器不写，
       // 避免把内部提示混进崩溃打捞文本。
+      // 会话努力档（阶段 1）：作为工厂缺省的 reasoningEffort——优先级低于单轮
+      // 覆盖（lightTurn 的 lightOpts 整对象展开在后仍生效）、高于每模型行/auto。
+      // 'auto'/缺席时不传该键，resolve 行为与不加此参逐字节一致。
+      const sessionEffort = config.sessionEffort && config.sessionEffort !== 'auto' ? config.sessionEffort : undefined;
       const llm = this.wrapThinkStream(createLLMAdapter(config, {
+        ...(sessionEffort ? { reasoningEffort: sessionEffort } : {}),
         ...(lightTurn ? lightOpts : {}),
         journalSessionId: sendSessionId,
       }));
@@ -6165,8 +6170,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // THINK 相位路由的适配器同样是主流思考流——同包计数；其余相位走
         // complete()（旁答/judge），与「嘴」无关。
         phaseAdapters.set(phase, phase === 'THINK'
-          ? this.wrapThinkStream(createLLMAdapter({ ...config, model }))
-          : createLLMAdapter({ ...config, model }));
+          ? this.wrapThinkStream(createLLMAdapter({ ...config, model }, sessionEffort ? { reasoningEffort: sessionEffort } : {}))
+          : createLLMAdapter({ ...config, model }, sessionEffort ? { reasoningEffort: sessionEffort } : {}));
       }
       const llmFor = phaseAdapters.size > 0
         ? (phase: EngineLlmPhase) => phaseAdapters.get(phase)

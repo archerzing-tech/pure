@@ -458,6 +458,16 @@
                     </div>
                   </div>
                   <div class="setting-row">
+                    <div class="setting-info"><span class="setting-label" data-i18n="general.sessionEffort">Thinking effort</span><span class="setting-hint" data-i18n="general.sessionEffort.hint">Session-wide reasoning level; auto follows the per-model row. Off withdraws the parameter.</span></div>
+                    <select id="cfg-session-effort" class="setting-select" aria-label="Session thinking effort">
+                      <option value="auto">Auto</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
                     <div class="setting-info"><span class="setting-label" data-i18n="general.branchOverlay">Branch overlay</span><span class="setting-hint" data-i18n="general.branchOverlay.hint">Hold subagent edits in a branch account until merge_branch; commands still see the workspace version</span></div>
                     <label class="toggle"><input type="checkbox" id="cfg-branch-overlay" /><span class="toggle-slider"></span></label>
                   </div>

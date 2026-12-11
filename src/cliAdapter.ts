@@ -7,7 +7,7 @@
 import { MockLLMAdapter } from './adapter/mock/MockLLMAdapter';
 import { createDeepSeekAdapter, createQwenAdapter, createGLMAdapter, OpenAICompatibleAdapter } from './adapter/openai/OpenAICompatibleAdapter';
 import { DeepSeekAnthropicAdapter } from './adapter/deepseek/DeepSeekAnthropicAdapter';
-import { baseURLFor, customBaseURL, customProviderFor, customProviderLabel, planThinkingOffExtraBody, providerOverrideFor, promptBudgetForProvider, protocolForURL, resolvePromptBudget } from './shared/providers';
+import { baseURLFor, customBaseURL, customProviderFor, customProviderLabel, planThinkingOffExtraBody, providerOverrideFor, promptBudgetForProvider, protocolForURL, resolvePromptBudget, resolveProviderProtocol, resolveReasoningEffort, resolveAnthropicThinkingBudget, type ReasoningEffortSetting } from './shared/providers';
 import { reflectModelFor } from './shared/phaseModels';
 import { bold, cyan, dim, red } from './termcolors';
 import type { LLMAdapter } from './shared/types';
@@ -35,6 +35,18 @@ function createAdapter(args: CliArgs, opts: { disableThinking?: boolean } = {}):
   const judgeExtraBody = (endpoint?: string, model?: string): Record<string, unknown> | undefined => (opts.disableThinking
     ? planThinkingOffExtraBody(args.provider, endpoint ?? customBaseURL(args.customProviders, args.provider, args.providerOverrides), model)
     : undefined);
+  // 会话努力档（阶段 1）：与 GUI 同口径——judge 轻档与单轮覆盖优先，会话档是
+  // 缺省。effort='off' 时不发 reasoning_effort（撤参语义同 resolve 的 sticky
+  // off）；high/medium/low 只在模型本来收该参数时生效（词表闸在 resolve 里）。
+  const effortOverride: ReasoningEffortSetting | undefined = opts.disableThinking ? undefined : args.effort;
+  const sessionExtraBody = (endpoint?: string, model?: string): Record<string, unknown> | undefined => {
+    if (!effortOverride) return undefined;
+    const res = resolveReasoningEffort(
+      { provider: args.provider, model: model ?? args.model, customProviders: args.customProviders, providerOverrides: args.providerOverrides, protocol: resolveProviderProtocol(undefined, endpoint ?? customBaseURL(args.customProviders, args.provider, args.providerOverrides), Boolean(endpoint), undefined) },
+      effortOverride,
+    );
+    return res.effort ? { reasoning_effort: res.effort } : undefined;
+  };
   if (custom) {
     if (!custom.baseURL) {
       console.error(`${red('❌')} Custom provider ${cyan(custom.name)} is missing a base URL. Run ${bold('pure config')} to fix it.`);
@@ -46,7 +58,7 @@ function createAdapter(args: CliArgs, opts: { disableThinking?: boolean } = {}):
     ).outputReserveTokens;
     const apiKey = custom.apiKey || args.apiKey;
     return {
-      adapter: new OpenAICompatibleAdapter({ baseURL: custom.baseURL, apiKey, model, maxTokens, extraBody: judgeExtraBody(custom.baseURL) }),
+      adapter: new OpenAICompatibleAdapter({ baseURL: custom.baseURL, apiKey, model, maxTokens, extraBody: judgeExtraBody(custom.baseURL) ?? sessionExtraBody(custom.baseURL, model) }),
       label: `${custom.name} (${model})`,
     };
   }
@@ -77,21 +89,22 @@ function createAdapter(args: CliArgs, opts: { disableThinking?: boolean } = {}):
       if (!endpoint) {
         const wsId = process.env.DASHSCOPE_WORKSPACE_ID ?? '';
         if (!wsId) { console.error('❌ Qwen requires DASHSCOPE_WORKSPACE_ID env var'); process.exit(1); }
-        return { adapter: createQwenAdapter(args.apiKey, wsId, args.model, undefined, maxTokens), label: `${displayName} (${args.model})` };
+        return { adapter: createQwenAdapter(args.apiKey, wsId, args.model, undefined, maxTokens, sessionExtraBody(undefined, args.model)), label: `${displayName} (${args.model})` };
       }
-      return { adapter: createQwenAdapter(args.apiKey, '', args.model, endpoint, maxTokens), label: `${displayName} (${args.model})` };
+      return { adapter: createQwenAdapter(args.apiKey, '', args.model, endpoint, maxTokens, sessionExtraBody(endpoint, args.model)), label: `${displayName} (${args.model})` };
     }
     case 'glm': {
       // 用户可以把 glm 覆盖成 Anthropic 兼容端点（如 open.bigmodel.cn/api/anthropic，
       // GUI 设置页就这么配）。CLI/gateway 同样按端点 URL 探测协议，别把 OpenAI 格式
       // 打到 anthropic 端点上 —— 那只会得到 4xx 或空回复。
       if (endpoint && protocolForURL(endpoint) === 'anthropic') {
-        return { adapter: new DeepSeekAnthropicAdapter({ apiKey: args.apiKey, model: args.model, baseURL: endpoint, maxTokens }), label: `${displayName} (${args.model})` };
+        const thinkingBudget = resolveAnthropicThinkingBudget({ provider: args.provider, model: args.model, customProviders: args.customProviders, providerOverrides: args.providerOverrides, protocol: 'anthropic' }, effortOverride);
+        return { adapter: new DeepSeekAnthropicAdapter({ apiKey: args.apiKey, model: args.model, baseURL: endpoint, maxTokens, thinkingBudget }), label: `${displayName} (${args.model})` };
       }
-      return { adapter: createGLMAdapter(args.apiKey, args.model, endpoint, maxTokens, judgeExtraBody(endpoint, args.model)), label: `${displayName} (${args.model})` };
+      return { adapter: createGLMAdapter(args.apiKey, args.model, endpoint, maxTokens, judgeExtraBody(endpoint, args.model) ?? sessionExtraBody(endpoint, args.model)), label: `${displayName} (${args.model})` };
     }
     case 'deepseek-openai':
-      return { adapter: createDeepSeekAdapter(args.apiKey, args.model, endpoint, maxTokens), label: `${displayName} (${args.model})` };
+      return { adapter: createDeepSeekAdapter(args.apiKey, args.model, endpoint, maxTokens, sessionExtraBody(endpoint, args.model)), label: `${displayName} (${args.model})` };
     // The remaining built-ins are plain OpenAI-compatible endpoints;
     case 'moonshot':
     case 'minimax':
@@ -99,11 +112,11 @@ function createAdapter(args: CliArgs, opts: { disableThinking?: boolean } = {}):
     case 'openrouter':
     case 'nvidia':
       return {
-        adapter: new OpenAICompatibleAdapter({ baseURL: endpoint || baseURLFor(args.provider), apiKey: args.apiKey, model: args.model, maxTokens, extraBody: judgeExtraBody(endpoint, args.model) }),
+        adapter: new OpenAICompatibleAdapter({ baseURL: endpoint || baseURLFor(args.provider), apiKey: args.apiKey, model: args.model, maxTokens, extraBody: judgeExtraBody(endpoint, args.model) ?? sessionExtraBody(endpoint, args.model) }),
         label: `${displayName} (${args.model})`,
       };
     default:
-      return { adapter: createDeepSeekAdapter(args.apiKey, args.model, endpoint, maxTokens), label: `${displayName} (${args.model})` };
+      return { adapter: createDeepSeekAdapter(args.apiKey, args.model, endpoint, maxTokens, sessionExtraBody(endpoint, args.model)), label: `${displayName} (${args.model})` };
   }
 }
 
