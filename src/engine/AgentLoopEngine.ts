@@ -15,6 +15,7 @@ import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/s
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, renderGreenRerunRefusal } from '../shared/stopAtGreen';
+import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE } from '../shared/reuseNotes';
@@ -406,7 +407,7 @@ export class AgentLoopEngine {
     ];
     budget.addTokens(input.systemPrompt + input.userPrompt);
 
-    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId);
+    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId, input.userPrompt);
   }
 
   async *continue(
@@ -420,7 +421,7 @@ export class AgentLoopEngine {
     budget.addTokens(input.newUserPrompt);
     for (const m of input.messages) budget.addTokens(m.content);
 
-    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId);
+    yield* this.runLoop(messages, ctx, budget, 1, input.sessionId, input.newUserPrompt);
   }
 
   private async *runLoop(
@@ -429,6 +430,8 @@ export class AgentLoopEngine {
     budget: BudgetManager,
     turnCount: number,
     failureStatusKey: string,
+    /** 阶段 3 落定核查要看用户原话是不是动手类；引擎只在开头见过它一次。 */
+    auditUserPrompt = '',
   ): AsyncGenerator<EngineEvent, void, void> {
     const sid = () => `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const completedSteps: string[] = [];
@@ -535,6 +538,9 @@ export class AgentLoopEngine {
     // continueGuard re-entries this run (plan-incomplete nudges), and
     // disconnected-tool-call recoveries (stream cut off mid tool call).
     let guardContinues = 0;
+    // 阶段 3 落定核查：这一轮有没有真的改变过什么。只读工具与引擎拒绝不算
+    // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。
+    let runActed = false;
     let toolCallResumes = 0;
     // 9.1 reactive compactions this run: provider context-length rejections
     // answered by compacting harder and retrying (see the THINK catch).
@@ -1733,6 +1739,14 @@ export class AgentLoopEngine {
           && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName));
         const batchChangedWorld = worldChangingResult(false);
         const batchDispatchedDelegation = worldChangingResult(true);
+        // 落定核查的记账口径：写入/编辑这类改世界工具，或成功跑过一条 shell。
+        // shell 不看命令语义——`mkdir`/`git commit` 同样是动手；只读命令混进来
+        // 顶多是少提醒一次，比把真交付判成空手更安全。
+        if (!runActed && executedResults.some((tr) =>
+          !tr.engineRefusal && !tr.synthetic && tr.result.success === true
+          && (tr.toolName === 'execute_command' || !isReadOnlyTool(tr.toolName)))) {
+          runActed = true;
+        }
         if (batchChangedWorld) {
           turnWorldGen += 1;
           turnCommandRuns.clear();
@@ -2419,6 +2433,22 @@ export class AgentLoopEngine {
           yield { type: 'YieldControl', payload: { turnNumber: turnCount, budget: budget.snapshot() }, timestamp: Date.now() };
           continue;
         }
+      }
+
+      // 阶段 3 落定完整性核查：动手类请求 + 整轮零动作 + 只交了文字 = 提前
+      // 收尾的典型形状（2026-11-21「盲目又啰嗦」判例与 12-11 复跑同形）。纯
+      // 问答不触发：请求里没有动作词，或者这轮明明动过手。配额与 continueGuard
+      // 同账，最多 3 次，杜绝无限重入。
+      if (completionAuditEnabled() && guardContinues < MAX_GUARD_CONTINUES
+        && !runActed && content.trim() && looksLikeActionRequest(auditUserPrompt)) {
+        const auditNote = renderCompletionAuditNudge();
+        guardContinues++;
+        messages.push({ role: 'user' as const, content: auditNote, internal: true });
+        budget.addTokens(auditNote);
+        turnCount++;
+        budget.incrementTurn();
+        yield { type: 'YieldControl', payload: { turnNumber: turnCount, budget: budget.snapshot() }, timestamp: Date.now() };
+        continue;
       }
 
       // G-5: the design yields YieldControl at the bottom of every loop

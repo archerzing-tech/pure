@@ -120,6 +120,12 @@ const EXEC_TOOL: ToolDefinition = {
   input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
 };
 
+const WRITE_TOOL: ToolDefinition = {
+  name: 'write_file',
+  description: 'write a file',
+  input_schema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+};
+
 function echoToolAdapter(tools: ToolDefinition[]): ToolAdapter {
   return {
     execute: async (tc: ToolCall): Promise<ToolResult> => ({
@@ -698,6 +704,69 @@ describe('AgentLoopEngine', () => {
     }
   });
 
+  it('阶段 3 落定核查：动手类请求零动作只交文字时重入，第二轮动手后正常收尾', async () => {
+    const engine = new AgentLoopEngine();
+    const seenRounds: Message[][] = [];
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: (messages) => {
+        seenRounds.push([...messages]);
+        const r = round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          if (r === 0) {
+            yield { type: 'content', content: 'Done — all good.' };
+            yield { type: 'done', content: 'Done — all good.', toolCalls: [] };
+          } else {
+            const args = JSON.stringify({ path: 'a.ts', content: 'export const a = 1;' });
+            const tc: ToolCall = { id: 'w1', index: 0, function: { name: 'write_file', arguments: args } };
+            yield { type: 'tool_call_delta', index: 0, name: 'write_file', arguments: args };
+            yield { type: 'done', content: '', toolCalls: [tc] };
+          }
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-audit', systemPrompt: 'Code.', userPrompt: '帮我实现一个计数器', budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'written', success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [WRITE_TOOL],
+        },
+        toolsDefs: [WRITE_TOOL],
+      }),
+    ));
+    // 第二轮收到了核查提醒
+    const round2 = seenRounds[1].map((m) => m.content).join('\n');
+    expect(round2).toContain('completion_audit');
+    // 动作真的发生了：不是零写入收尾
+    expect(events.some((e) => e.type === 'ToolResult' && (e.payload as { result: { success?: boolean } }).result.success === true)).toBe(true);
+    expect(round).toBeGreaterThanOrEqual(3);
+  });
+
+  it('阶段 3 落定核查：纯问答零动作直接收尾，不被推去动手', async () => {
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          yield { type: 'content', content: '闭包是函数与其词法环境的组合。' };
+          yield { type: 'done', content: '闭包是函数与其词法环境的组合。', toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-qa', systemPrompt: 'Code.', userPrompt: '什么是闭包？', budget: STD_BUDGET },
+      baseCtx({ llm }),
+    ));
+    expect(round).toBe(1);
+    expect(events.find((e) => e.type === 'Completed')?.payload.finalOutput).toContain('闭包');
+  });
+
   it('reasoning 硬顶：单轮思考越顶后截断并注入内部提示，第二轮见提示后正常收尾', async () => {
     const prev = process.env.PURE_REASONING_CAP_CHARS;
     process.env.PURE_REASONING_CAP_CHARS = '100';
@@ -907,6 +976,11 @@ describe('AgentLoopEngine', () => {
   // ═══ continueGuard: premature text-only stops are recovered ═══
 
   it('re-enters THINK when the guard says plan work remains', async () => {
+    // 这条用例只测 continueGuard 自身：关掉阶段 3 落定核查，否则「build it +
+    // 零写入」会再叠上核查提醒，把 nudge 计数搅成两个机制的合计。
+    const prevAudit = process.env.PURE_COMPLETION_AUDIT;
+    process.env.PURE_COMPLETION_AUDIT = '0';
+    try {
     let calls = 0;
     const llm: LLMAdapter = {
       stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
@@ -942,6 +1016,9 @@ describe('AgentLoopEngine', () => {
     // The nudge rode into the model context as an internal user message.
     const completedMsgs = completed && completed.type === 'Completed' ? (completed.payload.messages ?? []) : [];
     expect(completedMsgs.some(m => m.role === 'user' && m.internal && m.content?.includes('stage 2 remains'))).toBe(true);
+    } finally {
+      if (prevAudit === undefined) delete process.env.PURE_COMPLETION_AUDIT; else process.env.PURE_COMPLETION_AUDIT = prevAudit;
+    }
   });
 
   it('caps guard re-entries at three even when the guard always wants more', async () => {

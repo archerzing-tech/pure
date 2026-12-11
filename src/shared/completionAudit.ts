@@ -1,0 +1,75 @@
+// src/shared/completionAudit.ts
+// 落定完整性核查（阶段 3，2026-12-11）。
+//
+// 真机复跑里出现过两种相反的病：做项目时提前收尾（报告进度就停），和纯问答
+// 时被硬推去动手。这两件事都不是提示词能解决的——「完成」是模型的自述，不是
+// 可观测事实；而「请求是不是动手类」是可以从用户原话机械判定的。
+//
+// 这里只做两件确定性判断：
+//   · 请求像不像动手类（动词面 + 问句面，纯问答零触发）；
+//   · 这一轮到底有没有做成任何一次改变（由调用方按真实工具结果记账）。
+// 两边都成立、模型却只交了文字，就注入一条内部提醒让它回到动手路径；配额
+// 与 continueGuard 同账（引擎侧 MAX_GUARD_CONTINUES=3），不会无限重入。
+
+/** 回退开关：`PURE_COMPLETION_AUDIT=0`（与验收即停/无进展同款，便于同码 A/B）。 */
+export function completionAuditEnabled(): boolean {
+  return typeof process === 'undefined' || process.env?.PURE_COMPLETION_AUDIT !== '0';
+}
+
+/**
+ * 中文动作词：按「动词在前、宾语在后」的常见形态收。刻意不收「测试」「跑」
+ * 之外的纯名词（「测试挂了」不是动手请求），也不收「看」「查」这类只读动作
+ * ——只读在引擎里本来就不算改变世界，用它判定会制造假阳性。
+ */
+const ZH_ACTION_VERBS = [
+  '修复', '修改', '改写', '改掉', '改成', '改造', '改进', '重构', '重写', '重命名',
+  '实现', '新增', '添加', '加入', '删除', '删掉', '移除', '去掉', '替换',
+  '创建', '新建', '生成', '搭建', '写一个', '写个', '写一份', '做成', '做一个', '做个',
+  '安装', '部署', '升级', '迁移', '更新', '打包', '导出', '接入', '配置', '优化',
+  '提交', '推送', '运行', '跑一下', '跑一遍', '执行', '编译', '构建', '联调',
+  '帮我改', '帮我做', '帮我写', '帮我加', '帮我修', '给我写', '给我做',
+];
+
+/** 英文动作词：必须整词命中（避免 address 里的 add）。 */
+const EN_ACTION_VERBS = [
+  'fix', 'fixes', 'fixing', 'add', 'adds', 'implement', 'implements', 'refactor',
+  'rename', 'create', 'write', 'build', 'install', 'deploy', 'migrate', 'update',
+  'remove', 'delete', 'upgrade', 'generate', 'export', 'integrate', 'configure',
+  'optimize', 'bump', 'patch', 'revert', 'commit', 'push',
+];
+const EN_VERB_RE = new RegExp(`\\b(?:${EN_ACTION_VERBS.join('|')})\\b`, 'i');
+
+/**
+ * 请求是不是「要我去改/做点什么」。命中文档里的动作词即算；纯问句（以问号
+ * 收尾且没有任何动作词）不算——那是问答，不该被推去写文件。
+ * 代码块先摘掉：里面的 `add(...)` 之类不代表用户要动手。
+ */
+/** 明确的托付口吻：带它时即使以问号收尾也是动手请求（「能帮我改一下吗？」）。 */
+const ZH_REQUEST_HINTS = ['帮我', '给我', '麻烦', '请你', '请帮'];
+
+export function looksLikeActionRequest(prompt: string): boolean {
+  const text = prompt.replace(/```[\s\S]*?```/g, ' ').trim();
+  if (!text) return false;
+  const hasVerb = ZH_ACTION_VERBS.some((verb) => text.includes(verb)) || EN_VERB_RE.test(text);
+  if (!hasVerb) return false;
+  // 问句面收一收：「为什么 build 失败了？」「can you explain why the build
+  // fails?」含动作词但都是问答，不该被推去动手。真正的托付口吻（帮我/请/…）
+  // 或者没有疑问词时才放行。
+  const asksQuestion = /[?？]\s*$/.test(text);
+  const interrogative = /(?:为什么|什么是|怎么|怎样|如何|是否|哪些|哪个|解释|说明)/.test(text)
+    || /\b(?:why|what|how|when|where|which|who|explain|mean)\b/i.test(text);
+  if (asksQuestion && interrogative
+    && !ZH_REQUEST_HINTS.some((hint) => text.includes(hint))) {
+    return false;
+  }
+  // 单纯的 yes/no 托付问句（「能帮我改一下吗？」「could you fix X?」）保留为动手。
+  return true;
+}
+
+/** 落定核查的提醒正文：只摆事实与出路，不替模型判任务是否完成。 */
+export function renderCompletionAuditNudge(): string {
+  return `<completion_audit>
+This request asked for work to be done, but this run made no successful change to the workspace — no file was written or edited, no command that changes anything was executed. Ending with text alone is not a delivery here.
+If this was actually just a question, say so plainly and answer it. Otherwise do the work now: make the change with the right tools, then report what changed and what you verified. Do not re-read files you already read this session.
+</completion_audit>`;
+}

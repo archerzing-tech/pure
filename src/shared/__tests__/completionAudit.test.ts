@@ -1,0 +1,73 @@
+import { describe, expect, it, afterEach } from 'bun:test';
+import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../completionAudit';
+
+describe('looksLikeActionRequest — 动手类请求判定', () => {
+  it('中文动作词命中', () => {
+    for (const prompt of [
+      '帮我把这个函数重命名成 computeTotal',
+      '实现一个蛇游戏，单文件 HTML',
+      '修复 login 页的报错',
+      '给 README 加一节安装说明',
+      '删掉遗留的 utils/old.ts',
+      '运行一下测试',
+      '提交并推送',
+    ]) {
+      expect(looksLikeActionRequest(prompt)).toBe(true);
+    }
+  });
+
+  it('英文动作词必须整词命中', () => {
+    expect(looksLikeActionRequest('fix the flaky login test')).toBe(true);
+    expect(looksLikeActionRequest('Refactor this module into two files')).toBe(true);
+    // address / readdress 里的 add 不算动词
+    expect(looksLikeActionRequest('what does this address field mean?')).toBe(false);
+  });
+
+  it('纯问答不触发', () => {
+    for (const prompt of [
+      '什么是闭包？',
+      '这个仓库用了哪些依赖？',
+      '为什么测试会挂？',
+      'how does the engine loop work?',
+      'explain the diff between these two files',
+    ]) {
+      expect(looksLikeActionRequest(prompt)).toBe(false);
+    }
+  });
+
+  it('问句里有动词仍是问答，除非明确托付', () => {
+    expect(looksLikeActionRequest('为什么 build 失败了？')).toBe(false);
+    expect(looksLikeActionRequest('can you explain why the build fails?')).toBe(false);
+    expect(looksLikeActionRequest('能帮我改一下这个吗？')).toBe(true);
+    expect(looksLikeActionRequest('could you fix the login redirect?')).toBe(true);
+  });
+
+  it('代码块里的动词不当作请求', () => {
+    expect(looksLikeActionRequest('这段是什么意思：\n```ts\nadd(a, b)\n```')).toBe(false);
+  });
+
+  it('空请求不触发', () => {
+    expect(looksLikeActionRequest('   ')).toBe(false);
+  });
+});
+
+describe('阶段 3 开关与提醒文案', () => {
+  const orig = process.env.PURE_COMPLETION_AUDIT;
+  afterEach(() => {
+    if (orig === undefined) delete process.env.PURE_COMPLETION_AUDIT; else process.env.PURE_COMPLETION_AUDIT = orig;
+  });
+
+  it('默认开，PURE_COMPLETION_AUDIT=0 关', () => {
+    delete process.env.PURE_COMPLETION_AUDIT;
+    expect(completionAuditEnabled()).toBe(true);
+    process.env.PURE_COMPLETION_AUDIT = '0';
+    expect(completionAuditEnabled()).toBe(false);
+  });
+
+  it('文案给出两条出路而不是判定完成', () => {
+    const note = renderCompletionAuditNudge();
+    expect(note).toContain('completion_audit');
+    expect(note).toContain('just a question');
+    expect(note).toContain('say so plainly');
+  });
+});
