@@ -11,6 +11,8 @@
 // 两边都成立、模型却只交了文字，就注入一条内部提醒让它回到动手路径；配额
 // 与 continueGuard 同账（引擎侧 MAX_GUARD_CONTINUES=3），不会无限重入。
 
+import { stripUserTurnContext } from './promptLayers';
+
 /** 回退开关：`PURE_COMPLETION_AUDIT=0`（与验收即停/无进展同款，便于同码 A/B）。 */
 export function completionAuditEnabled(): boolean {
   return typeof process === 'undefined' || process.env?.PURE_COMPLETION_AUDIT !== '0';
@@ -48,7 +50,11 @@ const EN_VERB_RE = new RegExp(`\\b(?:${EN_ACTION_VERBS.join('|')})\\b`, 'i');
 const ZH_REQUEST_HINTS = ['帮我', '给我', '麻烦', '请你', '请帮'];
 
 export function looksLikeActionRequest(prompt: string): boolean {
-  const text = prompt.replace(/```[\s\S]*?```/g, ' ').trim();
+  // 宿主交给引擎的是装配后的 user 文本（`<task_context>` 里塞着记忆、语言、
+  // 工作流指令）。判形必须只看用户原话，否则「什么是一个纯函数？」会因上下文
+  // 块里的 tool 名/动词被当成施工请求（2026-12-11 CLI 冒烟判例：纯问答跑成
+  // turn 4）。剥离顺序：上下文块 → 代码块。
+  const text = stripUserTurnContext(prompt).replace(/```[\s\S]*?```/g, ' ').trim();
   if (!text) return false;
   const hasVerb = ZH_ACTION_VERBS.some((verb) => text.includes(verb)) || EN_VERB_RE.test(text);
   if (!hasVerb) return false;

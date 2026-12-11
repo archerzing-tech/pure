@@ -526,6 +526,10 @@ export interface EngineContext {
   /** Recompute the LLM-visible tool list before each THINK iteration so
    * dynamically connected MCP servers become usable without restarting the turn. */
   toolsDefsProvider?: () => ToolDefinition[];
+  /** 用户这一轮的原话（未装配上下文块）。阶段 3 落定核查按它判「是不是动手
+   *  类请求」——装配后的 userPrompt 里混着记忆/语言/工作流指令，拿它判定会
+   *  把纯问答误判成施工（2026-12-11 CLI 冒烟判例：turn 4 重复作答）。 */
+  userRequestText?: string;
   verifier?: { evaluate(params: { output: string; context: Message[] }): Promise<{ passed: boolean; feedback?: string; evidence?: VerificationEvidence[] }> };
   budget: BudgetConfig;
   signal?: AbortSignal;

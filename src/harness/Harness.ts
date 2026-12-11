@@ -499,6 +499,9 @@ export class Harness {
     return this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
   }
 
+  /** 本轮用户原话（未装配上下文块），供引擎侧落定核查判形。 */
+  private currentUserRequest: string | undefined;
+
   private buildContext(signal?: AbortSignal, hardStopSignal?: AbortSignal, llmOverride?: LLMAdapter): EngineContext {
     return {
       llm: this.config.llm,
@@ -541,6 +544,8 @@ export class Harness {
       userHookRunner: this.config.userHookRunner,
       failurePolicy: this.config.failurePolicy,
       continueGuard: this.config.continueGuard,
+      // 落定核查按用户原话判形；装配后的 prompt 含上下文块，不能拿来判。
+      userRequestText: this.currentUserRequest ?? undefined,
       // 9.1 — the engine compacts reactively when a provider rejects the
       // request as over its context window (see AgentLoopEngine's THINK
       // catch). Sharing the SAME engine instance as the pre-flight trim keeps
@@ -605,6 +610,8 @@ export class Harness {
     // relevant preferences / error patterns as a USER-TURN injection block
     // (composeMemoryPrompt → injection), never into the system prompt —
     // §2.1 cache freeze 的一部分:检索漂移不再重写 system 前缀。
+    // 落定核查判形要用用户原话：这里记一份，buildContext 随引擎上下文带下去。
+    this.currentUserRequest = userPrompt;
     const composed = await this.composeMemoryPrompt(systemPrompt, userPrompt);
     const effectiveSystemPrompt = composed.systemPrompt;
     // §2.1 cache freeze: this composed prompt is the session's system prompt

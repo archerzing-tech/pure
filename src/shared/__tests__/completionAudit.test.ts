@@ -42,6 +42,14 @@ describe('looksLikeActionRequest — 动手类请求判定', () => {
     expect(looksLikeActionRequest('could you fix the login redirect?')).toBe(true);
   });
 
+  it('装配后的上下文块先剥掉再判形（CLI 纯问答 turn 4 判例）', () => {
+    // `<task_context>` 里带着工具名与工作流指令，不能让它把问答判成施工。
+    const wrapped = '<task_context>\nmode: build\nYou may write files and edit code.\n</task_context>\n\n什么是一个纯函数？用一句话回答。';
+    expect(looksLikeActionRequest(wrapped)).toBe(false);
+    const wrappedAction = '<task_context>\nmode: build\n</task_context>\n\n帮我修一下 login 的报错';
+    expect(looksLikeActionRequest(wrappedAction)).toBe(true);
+  });
+
   it('代码块里的动词不当作请求', () => {
     expect(looksLikeActionRequest('这段是什么意思：\n```ts\nadd(a, b)\n```')).toBe(false);
   });

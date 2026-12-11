@@ -2463,7 +2463,7 @@ export class AgentLoopEngine {
       const auditCanAct = Boolean(ctx.tools)
         && ((ctx.toolsDefs?.length ?? 0) > 0 || Boolean(ctx.toolsDefsProvider));
       if (completionAuditEnabled() && auditCanAct && guardContinues < MAX_GUARD_CONTINUES
-        && !runActed && content.trim() && looksLikeActionRequest(auditUserPrompt)) {
+        && !runActed && content.trim() && looksLikeActionRequest(ctx.userRequestText ?? auditUserPrompt)) {
         const auditNote = renderCompletionAuditNudge();
         guardContinues++;
         messages.push({ role: 'user' as const, content: auditNote, internal: true });
