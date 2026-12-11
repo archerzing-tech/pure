@@ -704,6 +704,64 @@ describe('AgentLoopEngine', () => {
     }
   });
 
+  it('阶段 2 修正：写一步验一步不算重复验收（改世界作废旧绿）', async () => {
+    const prev = process.env.PURE_GREEN_GATE;
+    process.env.PURE_GREEN_GATE = 'hard';
+    try {
+      const executed: string[] = [];
+      const refusals: string[] = [];
+      let round = 0;
+      // 轮次脚本：0 整段验收绿 → 1 写新文件 → 2 再验收（旧绿已因写入作废，应真执行）
+      const script: Array<{ name: string; args: string }> = [
+        { name: 'execute_command', args: JSON.stringify({ command: 'bun run typecheck' }) },
+        { name: 'write_file', args: JSON.stringify({ path: 'a.ts', content: 'x' }) },
+        { name: 'execute_command', args: JSON.stringify({ command: 'bun run typecheck' }) },
+      ];
+      const llm: LLMAdapter = {
+        stream: () => {
+          const step = script[round++];
+          return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+            if (step) {
+              const tc: ToolCall = { id: `call_${round}`, index: 0, function: { name: step.name, arguments: step.args } };
+              yield { type: 'tool_call_delta', index: 0, name: step.name, arguments: step.args };
+              yield { type: 'done', content: '', toolCalls: [tc] };
+            } else {
+              yield { type: 'content', content: 'done' };
+              yield { type: 'done', content: 'done', toolCalls: [] };
+            }
+          })();
+        },
+        complete: async () => ({ content: '', toolCalls: [] }),
+      };
+      const ctx = baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => {
+            executed.push(tc.function.name);
+            return { id: tc.id, toolName: tc.function.name, result: 'ok', success: true, duration: 1 };
+          },
+          getMetadata: () => undefined,
+          getTools: () => [EXEC_TOOL, { name: 'write_file', description: 'w', input_schema: {} }],
+        },
+        toolsDefs: [EXEC_TOOL, { name: 'write_file', description: 'w', input_schema: {} }],
+      });
+      const events = await collect(new AgentLoopEngine().run(
+        { sessionId: 's-green-write', systemPrompt: 'Code.', userPrompt: '分步做，每步跑验收', budget: STD_BUDGET },
+        ctx,
+      ));
+      for (const e of events) {
+        if (e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true) {
+          refusals.push(String((e.payload as { result: { error?: string } }).result.error ?? ''));
+        }
+      }
+      // 两次验收都真执行：旧绿在写入后作废，第二次不是「重跑已验证的检查」。
+      expect(executed.filter((n) => n === 'execute_command')).toHaveLength(2);
+      expect(refusals).toHaveLength(0);
+    } finally {
+      if (prev === undefined) delete process.env.PURE_GREEN_GATE; else process.env.PURE_GREEN_GATE = prev;
+    }
+  });
+
   it('阶段 4：窗口过半时旧的大工具输出在发送前被裁成头尾摘录（每回合一次）', async () => {
     const engine = new AgentLoopEngine();
     const seenRounds: Message[][] = [];
@@ -4157,43 +4215,50 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
   });
 
   it('injects one stop-at-green nudge after a project-level verification passes', async () => {
-    let round = 0;
-    const rounds: Message[][] = [];
-    const llm: LLMAdapter = {
-      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
-        rounds.push([...messages]);
-        if (round++ === 0) {
-          yield {
-            type: 'done',
-            content: '',
-            toolCalls: [{ id: 'call_test', index: 0, function: { name: 'execute_command', arguments: JSON.stringify({ command: 'bun test' }) } }],
-          };
-          return;
-        }
-        yield { type: 'done', content: 'done', toolCalls: [] };
-      },
-      complete: async () => ({ content: 'done', toolCalls: [] }),
-    };
-    const ctx = baseCtx({
-      llm,
-      tools: {
-        execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'all tests passed', success: true, duration: 1 }),
-        getMetadata: () => ({ isWrite: false }),
-        getTools: () => [{ name: 'execute_command', description: 'run', input_schema: {} }],
-      },
-    });
-    const events = await collect(new AgentLoopEngine().run(
-      { sessionId: 's-green', systemPrompt: 'sys', userPrompt: '修掉这个失败测试', budget: STD_BUDGET },
-      ctx,
-    ));
-    const completed = events.find(e => e.type === 'Completed')!;
-    const secondRound = rounds[1]!;
-    const injected = secondRound.filter(m => m.role === 'user' && m.internal && m.content.includes('<stop_at_green>'));
-    expect(injected).toHaveLength(1);
-    // 提醒落在它所属的工具结果之后（与并行提醒/下层约定同一配平契约）。
-    expect(secondRound.findIndex(m => m.role === 'tool')).toBeLessThan(secondRound.findIndex(m => m.content.includes('<stop_at_green>')));
-    expect(completed.payload.messages!.filter(m => m.content.includes('<stop_at_green>'))).toHaveLength(1);
-    expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
+    // 提醒已不是默认行为（默认 off）：这条用例锁的是 soft 臂本身的形态。
+    const prevMode = process.env.PURE_GREEN_GATE;
+    process.env.PURE_GREEN_GATE = 'soft';
+    try {
+      let round = 0;
+      const rounds: Message[][] = [];
+      const llm: LLMAdapter = {
+        stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+          rounds.push([...messages]);
+          if (round++ === 0) {
+            yield {
+              type: 'done',
+              content: '',
+              toolCalls: [{ id: 'call_test', index: 0, function: { name: 'execute_command', arguments: JSON.stringify({ command: 'bun test' }) } }],
+            };
+            return;
+          }
+          yield { type: 'done', content: 'done', toolCalls: [] };
+        },
+        complete: async () => ({ content: 'done', toolCalls: [] }),
+      };
+      const ctx = baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'all tests passed', success: true, duration: 1 }),
+          getMetadata: () => ({ isWrite: false }),
+          getTools: () => [{ name: 'execute_command', description: 'run', input_schema: {} }],
+        },
+      });
+      const events = await collect(new AgentLoopEngine().run(
+        { sessionId: 's-green', systemPrompt: 'sys', userPrompt: '修掉这个失败测试', budget: STD_BUDGET },
+        ctx,
+      ));
+      const completed = events.find(e => e.type === 'Completed')!;
+      const secondRound = rounds[1]!;
+      const injected = secondRound.filter(m => m.role === 'user' && m.internal && m.content.includes('<stop_at_green>'));
+      expect(injected).toHaveLength(1);
+      // 提醒落在它所属的工具结果之后（与并行提醒/下层约定同一配平契约）。
+      expect(secondRound.findIndex(m => m.role === 'tool')).toBeLessThan(secondRound.findIndex(m => m.content.includes('<stop_at_green>')));
+      expect(completed.payload.messages!.filter(m => m.content.includes('<stop_at_green>'))).toHaveLength(1);
+      expect(transcriptIsPaired(completed.payload.messages!)).toBe(true);
+    } finally {
+      if (prevMode === undefined) delete process.env.PURE_GREEN_GATE; else process.env.PURE_GREEN_GATE = prevMode;
+    }
   });
 
   it('does not treat a narrowed test run as project-level green', async () => {

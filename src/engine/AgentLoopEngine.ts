@@ -14,7 +14,7 @@ import { stripAllPatterns } from '../shared/schemaSanitize';
 import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/schemaQuarantineHeal';
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
-import { commandFromArgs, createGreenGate, greenGateMode, renderGreenRerunRefusal } from '../shared/stopAtGreen';
+import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, renderGreenRerunRefusal } from '../shared/stopAtGreen';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
@@ -1985,6 +1985,23 @@ export class AgentLoopEngine {
         // 两条判据共用这一处缝：都要在每条工具结果上记账（无写入连靠回合推进
         // 结算），但每回合各自最多注入一次；先绿后进展的优先级无所谓——两者
         // 同时命中时，绿的收束语义更强。
+        // 阶段 2 修正（2026-12-12）：本批成功的改世界结果先作废旧绿。树变了，
+        // 之前那次验收通过不再代表当前树；不作废就会把「写一步、验一步」里
+        // 后面的验收当成重复验收拦掉（长尾样本实证：hard 下第 2、3 次被拒并
+        // 摘工具）。绿证据本身不算改世界，否则验收会把自己的绿抹掉。
+        if (greenWatch) {
+          for (const tr of toolResults) {
+            if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            const name = call?.function.name ?? tr.toolName;
+            if (isGreenEvidenceCall(name, call?.function.arguments)) continue;
+            // shell 不看语义（mkdir/git 也算动手），与落定核查同一保守口径。
+            if (name === 'execute_command' || !isReadOnlyTool(name)) {
+              greenWatch.invalidate();
+              break;
+            }
+          }
+        }
         for (const tr of toolResults) {
           const call = toolCalls.find((c) => c.id === tr.toolCallId);
           const greenNote = greenWatch ? greenWatch.observe(tr.toolName, call?.function.arguments, tr.result.success === true) : '';

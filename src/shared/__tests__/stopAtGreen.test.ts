@@ -150,14 +150,16 @@ describe('阶段 2 硬收口（PURE_GREEN_GATE）', () => {
     if (origLegacy === undefined) delete process.env.PURE_STOP_AT_GREEN; else process.env.PURE_STOP_AT_GREEN = origLegacy;
   });
 
-  it('默认 soft，off/hard 可切，旧开关当 off 别名', () => {
+  it('默认 off（A/B 无收益），soft/hard 可显式切，旧开关当 off 别名', () => {
     delete process.env.PURE_GREEN_GATE;
     delete process.env.PURE_STOP_AT_GREEN;
-    expect(greenGateMode()).toBe('soft');
+    expect(greenGateMode()).toBe('off');
     process.env.PURE_GREEN_GATE = 'hard';
     expect(greenGateMode()).toBe('hard');
-    process.env.PURE_GREEN_GATE = 'nonsense';
+    process.env.PURE_GREEN_GATE = 'soft';
     expect(greenGateMode()).toBe('soft');
+    process.env.PURE_GREEN_GATE = 'nonsense';
+    expect(greenGateMode()).toBe('off');
     process.env.PURE_STOP_AT_GREEN = '0';
     delete process.env.PURE_GREEN_GATE;
     expect(greenGateMode()).toBe('off');
@@ -204,5 +206,31 @@ describe('阶段 2 硬收口（PURE_GREEN_GATE）', () => {
     expect(gate.observe('execute_command', args('bun test'), false)).toBe('');
     expect(gate.sawGreen()).toBe(false);
     expect(gate.judgeRerun('execute_command', args('bun test')).refuse).toBe(false);
+  });
+
+  it('改世界作废旧绿：写一步验一步不算重复验收（长尾样本判例）', () => {
+    const gate = createGreenGate('hard');
+    gate.observe('execute_command', args('bun run typecheck'), true);
+    expect(gate.sawGreen()).toBe(true);
+    // 树变了：旧绿不再代表当前源码
+    gate.invalidate();
+    expect(gate.sawGreen()).toBe(false);
+    expect(gate.judgeRerun('execute_command', args('bun run typecheck')).refuse).toBe(false);
+    // 新一轮绿重新成立，配额也从零起算
+    gate.observe('execute_command', args('bun run typecheck'), true);
+    for (let i = 0; i < GREEN_GATE_MAX_RERUNS; i++) {
+      expect(gate.judgeRerun('execute_command', args('bun run typecheck')).refuse).toBe(true);
+    }
+    expect(gate.forced()).toBe(false);
+  });
+
+  it('作废旧绿不复位已撤的工具，也不重复发收束提醒', () => {
+    const gate = createGreenGate('hard');
+    expect(gate.observe('execute_command', args('bun test'), true)).toContain('<stop_at_green>');
+    for (let i = 0; i <= GREEN_GATE_MAX_RERUNS; i++) gate.judgeRerun('execute_command', args('bun test'));
+    expect(gate.forced()).toBe(true);
+    gate.invalidate();
+    expect(gate.forced()).toBe(true);
+    expect(gate.observe('execute_command', args('bun test'), true)).toBe('');
   });
 });

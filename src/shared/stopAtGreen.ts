@@ -45,9 +45,14 @@ const VERIFICATION_SCRIPT = /(?:^|\/)(?:verify|e2e|smoke|acceptance|check)[\w.-]
 const WRAPPERS = new Set(['time', 'nohup', 'sudo', 'env', 'command']);
 
 /**
- * 三级开关（阶段 2）：`off` 完全关；`soft` 只提醒（2026-11-21 起的现状，默认）；
- * `hard` 在提醒之外把绿后再跑的项目级验收拦下，累计 2 次后摘掉工具清单强制
- * 落定。默认仍是 soft——真机对照确认收益前不改用户行为。
+ * 三级开关（阶段 2）：`off` 完全关；`soft` 只提醒；`hard` 在提醒之外把绿后再跑的
+ * 项目级验收拦下，累计 2 次后摘掉工具清单强制落定。
+ *
+ * 2026-12-12 起默认 `off`：唯一受控 A/B（`docs/evals/ab-stop-at-green-2026-11-21.md`）
+ * 两臂绿后回合都是 1，提醒没有改变行为；而它随会话持久化、绿点之后每轮重付，
+ * 文本里的 `no extra tests` 还会和用户明令的多步验收冲突（长尾样本在第一步绿时
+ * 就吃到了这条）。观测字段 `postGreenToolCalls` 由事件侧独立计数，不依赖本模块。
+ * `soft` 保留为 A/B 臂，不再作为默认行为。
  */
 export type GreenGateMode = 'off' | 'soft' | 'hard';
 
@@ -57,7 +62,7 @@ export function greenGateMode(): GreenGateMode {
   if (raw === 'off' || raw === 'soft' || raw === 'hard') return raw;
   // 旧开关保留为别名：PURE_STOP_AT_GREEN=0 等价于 off。
   if (process.env?.PURE_STOP_AT_GREEN === '0') return 'off';
-  return 'soft';
+  return 'off';
 }
 
 /** 硬档允许的「绿后重复验收」次数：第 3 次起摘工具清单。前两次都只拒绝、
@@ -74,6 +79,13 @@ export interface GreenGateDecision {
 export interface GreenGate extends GreenWatch {
   /** 硬档：绿后重复执行项目级验收的裁决。soft/off 永远不拦。 */
   judgeRerun(toolName: string, rawArgs: string | undefined): GreenGateDecision;
+  /**
+   * 一次成功的改世界动作：本轮已记的绿证据作废。
+   * 树变了，之前那次验收通过不再代表当前树的状况；不作废就会把「写一步、
+   * 验一步」里后面的验收判成重复验收（2026-12-11 长尾样本实证：hard 下第 2、3
+   * 次 typecheck 被拒并摘工具，模型只能在未验证的树上交付）。
+   */
+  invalidate(): void;
   /** 已强制落定：下一轮 THINK 不再给工具。 */
   forced(): boolean;
   /** 本回合已经看到绿证据。 */
@@ -139,6 +151,13 @@ function createGate(mode: GreenGateMode): GreenGate {
       if (reruns > GREEN_GATE_MAX_RERUNS) forcedFlag = true;
       return { refuse: true, forced: forcedFlag };
     },
+    invalidate(): void {
+      // 绿证据与重跑配额都归零：新树还没有被验过，下一次验收是「首次绿」。
+      // announced 不复位——收束提醒每回合至多一次，不因中间写入再来一条。
+      // forcedFlag 同样不复位：工具清单已经撤了，不因写入重新发回去。
+      greenSeen = false;
+      reruns = 0;
+    },
     forced(): boolean {
       return forcedFlag;
     },
@@ -150,7 +169,7 @@ function createGate(mode: GreenGateMode): GreenGate {
 }
 
 /** 一次工具结果是不是「项目级验收跑绿」：命令面判定与软提醒同一口径。 */
-function isGreenEvidenceCall(toolName: string, rawArgs: string | undefined): boolean {
+export function isGreenEvidenceCall(toolName: string, rawArgs: string | undefined): boolean {
   const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
   if (base !== 'execute_command') return false;
   const command = commandFromArgs(rawArgs);
