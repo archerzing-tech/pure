@@ -41,7 +41,32 @@
 - **Claude Code**：`/effort` 会话内分档（low…xhigh/max，max 明示易过度思考），`ultrathink` 单轮加深；`/plan` 只读探索；子 agent 独立上下文 + 自动压缩；`/autocompact` 窗口可配、默认按模型调优、thrash 保护停机报错。
 - **OpenCode**：build/plan 双主 agent（plan 只读、仅可写 plan 文件），general/explore/scout 子 agent 分工；reasoning `effort`/`budget` 变体按模型配置；compaction auto+keep 15k+buffer 15%，摘要复用 prompt cache 并可预写；`prune` 裁旧工具输出（默认关）。注：用户所称「opencode2」按其 v2 文档取证。
 
-## 四、验证与边界
+## 四、落地状态（2026-12-11，阶段 0–5）
+
+| 阶段 | 内容 | 落点 | 提交 | 默认 |
+|---|---|---|---|---|
+| 0 | 单轮 reasoning 峰值、绿后工具计数进入观测 | `promptObservability.ts` | `f64d381` | 总是记录（字段缺席=无数据） |
+| 1 | 思考硬顶（流中截断 + 续跑缝）与会话努力档 | `reasoningNudge.ts`、`AgentLoopEngine.ts`、GUI 设置、CLI `--effort` | `f64d381` | 硬顶 32000 字符，`PURE_REASONING_CAP_CHARS`；effort 缺省 auto |
+| 2 | 绿后重复项目验收的硬收口 | `stopAtGreen.ts`、`AgentLoopEngine.ts` | `885627f` | `PURE_GREEN_GATE=soft`（与历史行为一致） |
+| 3 | 落定完整性核查（动手类零动作） | `completionAudit.ts`、`AgentLoopEngine.ts` | `629ca90`、`27b9477` | 开，`PURE_COMPLETION_AUDIT=0` 关 |
+| 4 | 过半窗口时旧大工具输出头尾裁剪 | `toolOutputPrune.ts`、`ContextEngine.inputWindowTokens()` | `361d8ad` | 开，`PURE_TOOL_PRUNE=0` 关 |
+| 5 | 翻默认 | — | — | **未执行**，理由见下 |
+
+阶段 5 暂不翻默认的依据：本方案的收益指标是 frontier 长尾回合数（18 → ≤10）与
+重复验证次数，这两项只能在真机三连里读。现有证据只有 2026-12-11 的两次 CLI
+冒烟（一问一答回到 turn 1；动手类 4 轮完成、写入与验证真实发生），只能证明
+「不误触发」，不能证明收益。翻 `PURE_GREEN_GATE` 默认到 `hard` 会改变所有用户
+的停止行为，没有真机对照就翻，等于拿全量用户做 A/B。
+
+下一步（阶段 5 开工条件）：按 `docs/gui-eval-retrospective-2026-12.md` 的三件事
+复跑一次，用 `bun run report:gui --json` 对比回合数、`postGreenToolCalls`、
+`maxRoundReasoningChars` 三项；收益成立再翻默认，不成立就回退该机制而不是留半开。
+
+冒烟还暴露并修掉了一处真实缺口（`27b9477`）：引擎拿到的是装配后的 user 文本，
+`<task_context>` 里的工具说明含动作词，纯问答曾被判成施工并连推三轮。现在判形
+前先剥上下文块与代码块。
+
+## 五、验证与边界
 
 - 本轮为纯审视，无代码改动，未跑 typecheck/测试；引用的 pure 数据为既有证据：复跑报表（`session_1796970953086_3`，2026-12-11 已复算一致）、ab-short-request 判例（2026-11-20）、appwall 判例（`reasoningNudge.ts` 头注释）。
 - 三家文档为 2026-12-11 当日检索快照，版本演进后以官方文档为准；OpenCode `prune` 默认关闭，引用时不得说成默认开启。
