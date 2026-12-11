@@ -797,6 +797,50 @@ describe('AgentLoopEngine', () => {
     expect(round).toBeGreaterThanOrEqual(3);
   });
 
+  it('阶段 3 落定核查：续跑轮里上轮已写入的任务不再重复提醒', async () => {
+    // 真机三连判例（2026-12-11）：任务在前一轮已写盘，续跑/审计轮只交文字时
+    // 被判零动作、再烧一轮。记账口径改为当前任务段：段内已有成功的改世界
+    // 工具结果即算已动手。
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          yield { type: 'content', content: '已完成，见 index.html。' };
+          yield { type: 'done', content: '已完成，见 index.html。', toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const history: Message[] = [
+      { role: 'system', content: 'Code.' },
+      { role: 'user', content: '帮我做一个贪吃蛇小游戏' },
+      { role: 'tool', content: 'written', toolCallId: 'w1', toolName: 'write_file' },
+    ];
+    const historyBefore = JSON.stringify(history);
+    const events = await collect(engine.continue(
+      { sessionId: 's-resume', newUserPrompt: '继续', messages: history, budget: STD_BUDGET, userInternal: true },
+      baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'written', success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [WRITE_TOOL],
+        },
+        toolsDefs: [WRITE_TOOL],
+        userRequestText: '帮我做一个贪吃蛇小游戏',
+      }),
+    ));
+    expect(round).toBe(1);
+    expect(JSON.stringify(history)).toBe(historyBefore);
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed).toBeDefined();
+    if (completed && completed.type === 'Completed') {
+      expect((completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
+    }
+  });
+
   it('阶段 3 落定核查：纯问答零动作直接收尾，不被推去动手', async () => {
     const engine = new AgentLoopEngine();
     let round = 0;

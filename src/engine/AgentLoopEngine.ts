@@ -93,6 +93,29 @@ function isReadOnlyTool(name: string): boolean {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
   return READ_ONLY_TOOLS.has(base);
 }
+/** 落定核查的历史记账（2026-12-11 三连复核）：续跑/审计轮是新一次 runLoop，
+ *  本轮记账从零起算，上一轮已交付的任务会被判成零动作而多烧一轮（真机判例：
+ *  已写入仍注入 completion_audit×2）。口径按「当前任务段」算事实：从最后一条
+ *  非 internal 用户消息之后扫转录，段内出现过成功的改世界工具消息即算已动手。
+ *  任务段而非整会话——同一会话里的新任务自带新用户消息作边界，旧写入不应替
+ *  新任务背书。失败结果在转录里统一以 `Error: ` 开头（failedResultText），
+ *  成功则原样呈现，故不带前缀即视为成功；判不准时宁可算已动手（少提醒一次
+ *  好过把真交付判成空手），与本轮记账的 shell 口径一致。 */
+function historySegmentActed(messages: Message[]): boolean {
+  let start = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user' && !messages[i].internal) { start = i + 1; break; }
+  }
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'tool' || !m.toolName) continue;
+    if ((m.toolName === 'execute_command' || !isReadOnlyTool(m.toolName))
+      && !m.content.trimStart().startsWith('Error:')) {
+      return true;
+    }
+  }
+  return false;
+}
 /** 同回合重复读的短路范围（比 READ_ONLY_TOOLS 窄）：只收「同一参数 ⇒ 同一结果」
  *  的文件系统读取。web/git/sys_info 这类输出随时间或远端变化，重读是合法意图。 */
 const READ_REPEAT_TOOLS = new Set([
@@ -539,9 +562,10 @@ export class AgentLoopEngine {
     // continueGuard re-entries this run (plan-incomplete nudges), and
     // disconnected-tool-call recoveries (stream cut off mid tool call).
     let guardContinues = 0;
-    // 阶段 3 落定核查：这一轮有没有真的改变过什么。只读工具与引擎拒绝不算
-    // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。
-    let runActed = false;
+    // 阶段 3 落定核查：当前任务段有没有真的改变过什么。只读工具与引擎拒绝不算
+    // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。续跑轮的历史
+    // 段先算一遍（historySegmentActed），本轮内的真实执行由下面批次记账接续。
+    let runActed = historySegmentActed(messages);
     // 阶段 4：旧大输出头尾裁剪每回合至多一次。做完就不再扫——同一回合里刚裁过
     // 又膨胀回去，说明该由 ContextEngine 的压缩层接手，不是再裁一遍。
     let toolPruneApplied = false;
