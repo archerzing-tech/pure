@@ -52,6 +52,8 @@
 | [evals/ab-short-request-2026-11-20.md](evals/ab-short-request-2026-11-20.md) | 短请求思考档真实任务 A/B（v4.9.6 vs main）：确认不再降档；一次性记录，5 题两档全过、评测集已饱和，下一缺口是验收绿后的停止纪律 |
 | [evals/ab-stop-at-green-2026-11-21.md](evals/ab-stop-at-green-2026-11-21.md) | 验收即停提醒的真实 A/B（`8175fa8`）：300 文件 fixture 两臂绿后回合都是 1，**未测出收益**；长尾需多失败任务形态才能显形 |
 | [evals/turn-progress-baseline-2026-11-21.md](evals/turn-progress-baseline-2026-11-21.md) | 回合级「无进展」基线（`5ac6329`，17 个 fixture）：重复调用几乎不存在（>=3 次 0/17），无写入连中位 3——重复类判据不加、无写入阈值会误报 |
+| [benchmark-vs-mature-agents-2026-12-11.md](benchmark-vs-mature-agents-2026-12-11.md) | 对标 Codex / Claude Code / OpenCode 的过度思考、重复验证与上下文浪费审视：P0–P2 清单与阶段 0–5 施工记录 |
+| [benchmark-conclusions-stages-0-5-2026-12-11.md](benchmark-conclusions-stages-0-5-2026-12-11.md) | 阶段 0–5 结论文档（`ece4537`）：各阶段默认值与真机读数、硬档在多阶段验收上的误伤实证、翻默认的三条判据 |
 | [evals/pure-vs-freebuff-bigscreen-2026-11-23.md](evals/pure-vs-freebuff-bigscreen-2026-11-23.md) | 大屏任务同题真机 A/B：首轮两臂零交付、均死于坏图片 400；修复后能交付但 900s 未收尾，暴露并行 worker 共写同一文件的拼接残片 |
 
 ## 其他
