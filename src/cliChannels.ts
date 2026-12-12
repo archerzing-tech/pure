@@ -98,6 +98,7 @@ export async function runGateway(args: CliArgs): Promise<void> {
   await registerConfiguredDingTalk(registry, config);
   await registerConfiguredQQ(registry, config);
   await registerConfiguredTelegram(registry, config);
+  await registerConfiguredWeCom(registry, config);
 
   // 2026-10-01 真机：探活打 gateway.host:port，而端口唯一的绑定者是 webchat
   // 适配器——webchat 禁用时网关本身健康（飞书长连接已建立）但探针无门可敲，
@@ -304,6 +305,32 @@ async function registerConfiguredDingTalk(registry: ChannelRegistry, config: Ret
   }
 }
 
+/**
+ * 按配置注册企业微信智能机器人：长连接（BotID + Secret，无需公网回调）。
+ * Secret 只认 secretRef（不把长连接密钥明文写进 channels.json）。
+ */
+async function registerConfiguredWeCom(registry: ChannelRegistry, config: ReturnType<typeof loadChannelsConfig>['config']): Promise<void> {
+  const entry = config.channels.wecom;
+  if (!entry || entry.enabled === false) return;
+  const first = Object.entries(entry.accounts ?? {})[0];
+  const accountId = first?.[0] ?? 'main';
+  const account = (first?.[1] ?? {}) as Record<string, unknown>;
+  const botId = typeof account.botId === 'string' ? account.botId : '';
+  const secret = typeof account.secret === 'string' ? account.secret : resolveChannelSecret(account.secretRef);
+  if (!botId || !secret) {
+    channelsLog('wecom 已启用但缺少 botId / secret（或 secretRef），已跳过该通道');
+    return;
+  }
+  try {
+    const { createWeComWsTransport } = await import('./adapter/channels/wecom/wsTransport');
+    const { createWeComAdapter } = await import('./adapter/channels/wecom');
+    const transport = createWeComWsTransport({ botId, secret, log: channelsLog });
+    registry.register(createWeComAdapter({ accountId, transport }));
+  } catch (err) {
+    channelsLog(`wecom 通道不可用：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** 按配置注册 Telegram：纯 REST 长轮询 transport（无 SDK 依赖），缺 token 只 warn 跳过。
  *  telegram 的 token 本身就是密钥，明文不进 channels.json——只认 account.tokenRef。 */
 async function registerConfiguredTelegram(registry: ChannelRegistry, config: ReturnType<typeof loadChannelsConfig>['config']): Promise<void> {
@@ -321,7 +348,7 @@ async function registerConfiguredTelegram(registry: ChannelRegistry, config: Ret
     const { createTelegramHttpTransport } = await import('./adapter/channels/telegram/httpTransport');
     const { createTelegramAdapter } = await import('./adapter/channels/telegram');
     const transport = createTelegramHttpTransport({ botToken: token });
-    registry.register(createTelegramAdapter({ accountId, transport }));
+    registry.register(createTelegramAdapter({ accountId, transport, log: channelsLog }));
   } catch (err) {
     channelsLog(`telegram 通道不可用：${err instanceof Error ? err.message : String(err)}`);
   }

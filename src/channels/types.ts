@@ -16,6 +16,8 @@ export interface ChannelCapabilities {
   streaming: 'none' | 'edit' | 'card' | 'stream';
   maxTextLength: number;
   markdown: 'none' | 'basic' | 'full';
+  /** markdown 是否支持表格（企业微信智能机器人 / 飞书 post-md）。列表据此排版。 */
+  markdownTables?: boolean;
   /**
    * 出站是否能投递图片附件（默认由 media.images 推定）。与 media.images 分开：
    * 平台能收图片不代表适配器已实现图片上传，富输出降级矩阵用这个字段决定

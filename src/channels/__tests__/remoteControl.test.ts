@@ -132,7 +132,9 @@ describe('RemoteControl', () => {
     seedGuiSession(pureDir, 'session_bbb', { text: '生成日报', ts: now - 60_000 });
     const reply = await control.handle(inbound('/sessions'), 'qq:default:dm:p1');
     expect(reply?.kind).toBe('notice');
-    expect(reply?.text).toContain('pure 会话（共 2 个 · 1 个跑动中）');
+    expect(reply?.text).toContain('pure 桌面会话（2 个 · 1 个跑动中）');
+    // 列表自带可点按钮：每条会话一颗「看 N」，点一下就是 /attach。
+    expect(reply?.buttons?.some((b) => b.id === '/attach session_bbb')).toBe(true);
     expect(reply?.text).toContain('重构错误台账');
     // 无标题会话按设计用会话 id 兜底（标题只有 index.json 里的才有）。
     expect(reply?.text).toContain('1. session_bbb · ▶ 跑动中');
@@ -194,7 +196,89 @@ describe('RemoteControl', () => {
     expect(reply?.text).toContain('/status');
     expect(reply?.text).toContain('/stop');
     expect(reply?.text).toContain('/detach');
-    expect(reply?.text).toContain('/sessions → /attach');
+    expect(reply?.text).toContain('有哪些会话');
+    expect(reply?.text).toContain('看 2');
+  });
+
+  it('answers the natural-language list question without a slash command', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构错误台账', ts: now - 30_000 });
+    const reply = await control.handle(inbound('当前都有哪些会话在处理中'), 'qq:default:dm:p1');
+    expect(reply?.text).toContain('重构错误台账');
+    expect(reply?.buttons?.[0].id).toBe('/attach session_aaa');
+    // “有哪些会话”不能吞掉带谓词的真需求。
+    expect(await control.handle(inbound('帮我改一下这些会话的标题，列个清单'), 'qq:default:dm:p1')).toBeNull();
+  });
+
+  it('renders a markdown table when the channel supports markdown tables', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构 | 错误台账', settled: true });
+    const wired = new RemoteControl({
+      pureDir,
+      now: () => now,
+      capabilitiesFor: () => ({ chatTypes: ['dm'], media: {}, streaming: 'none', maxTextLength: 6000, markdown: 'full', markdownTables: true }),
+    });
+    const reply = await wired.handle(inbound('有哪些会话在跑', { channelId: 'wecom' }), 'wecom:main:dm:u1');
+    expect(reply?.text).toContain('| # | 会话 | 状态 | 最近 |');
+    expect(reply?.text).toContain('| :-- | :-- | :-- | :-- |');
+    // 标题里的竖线必须转义，否则表格会被切成多列。
+    expect(reply?.text).toContain('重构 \\| 错误台账');
+    expect(reply?.buttons?.[0].id).toBe('/attach session_aaa');
+
+    // 不支持表格的通道保持纯文本行（Telegram 不设 parse_mode）。
+    const plain = await control.handle(inbound('有哪些会话在跑'), 'qq:default:dm:p1');
+    expect(plain?.text).not.toContain('| :-- |');
+    expect(plain?.text).toContain('1. 重构 | 错误台账');
+  });
+
+  it('shows GUI-reported pause state and live step in list and status', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构错误台账', settled: true });
+    const wired = new RemoteControl({
+      pureDir,
+      now: () => now,
+      guiLive: () => [{ sessionId: 'session_aaa', running: false, paused: true }],
+    });
+    const list = await wired.handle(inbound('会话列表'), 'qq:default:dm:p1');
+    expect(list?.text).toContain('⏸ 已暂停');
+    expect(list?.text).toContain('发「继续」接着跑');
+    await wired.handle(inbound('看 1'), 'qq:default:dm:p1');
+    const status = await wired.handle(inbound('进度'), 'qq:default:dm:p1');
+    expect(status?.text).toContain('⏸ 已暂停');
+  });
+
+  it('attaches by natural language and refuses to guess on a bare「继续」', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构错误台账', settled: true });
+    const bare = await control.handle(inbound('继续'), 'qq:default:dm:p1');
+    expect(bare?.text).toContain('要接着跑哪个会话');
+    expect(bare?.buttons?.[0].id).toBe('/attach session_aaa');
+    expect((await control.handle(inbound('看 1'), 'qq:default:dm:p1'))?.text).toContain('已附着');
+    expect(control.registry.attachedSession('qq:default:dm:p1')).toBe('session_aaa');
+    expect((await control.handle(inbound('退出监督'), 'qq:default:dm:p1'))?.text).toContain('已停止订阅');
+    expect(control.registry.attachedSession('qq:default:dm:p1')).toBeUndefined();
+  });
+
+  it('lets a numbered session continue without attaching first', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构错误台账', settled: true });
+    const injected: Array<{ sessionId: string; text: string }> = [];
+    const wired = new RemoteControl({
+      pureDir,
+      now: () => now,
+      inject: async (sessionId, text) => {
+        injected.push({ sessionId, text });
+      },
+    });
+    await wired.handle(inbound('有哪些会话在跑'), 'qq:default:dm:p1');
+    const reply = await wired.handle(inbound('让 1 继续'), 'qq:default:dm:p1');
+    expect(reply?.text).toContain('已让「重构错误台账」继续');
+    expect(injected).toEqual([{ sessionId: 'session_aaa', text: '继续' }]);
+    // 只发指令，不静默附着订阅。
+    expect(wired.registry.attachedSession('qq:default:dm:p1')).toBeUndefined();
+  });
+
+  it('ignores natural language in groups unless the bot was addressed', async () => {
+    seedGuiSession(pureDir, 'session_aaa', { title: '重构错误台账' });
+    const group = inbound('当前都有哪些会话在处理中', { peer: { id: 'g1', kind: 'group' }, addressed: false });
+    expect(await control.handle(group, 'qq:default:group:g1')).toBeNull();
+    const addressed = inbound('当前都有哪些会话在处理中', { peer: { id: 'g1', kind: 'group' }, addressed: true });
+    expect((await control.handle(addressed, 'qq:default:group:g1'))?.text).toContain('重构错误台账');
   });
 
   it('attached chat plain messages reroute to inject, not the channel session', async () => {

@@ -11138,6 +11138,33 @@ export class SessionChatManager {
    * when this app instance already has it open. Returns the session's host so
    * a cold session can be rendered from disk into it. Never cancels work. */
   openSession(sessionId: string): OpenSessionResult {
+    const opened = this.ensureSession(sessionId);
+    this.makeActive(opened.controller, opened.host, sessionId);
+    // 微任务延迟「会话已切换」广播：消费方（main.ts 的输入历史/草稿/侧栏
+    // 高亮链）注册在模块前段、却引用模块后段才声明的 UI 常量。首个会话在
+    // 模块求值期被懒创建时（TaskQueue 构造、输入历史预热等内部查询都可能
+    // 触发），同步广播会踩进那些常量的 TDZ——2026-10-19 E2E 判例：模块
+    // 求值当场中断，半数 UI 没接线。微任务在求值整体结束后才跑，同一任
+    // 务轮内消费者语义不变（桶加载/草稿恢复均幂等）。
+    queueMicrotask(() => this.onSessionIdChanged?.(sessionId));
+    this.reapColdSessions();
+    return opened;
+  }
+
+  /**
+   * 后台会话入口（手机遥控）：建/取控制器，但绝不切换可见会话。
+   * 远处的手机不能替坐在电脑前的人换屏——当前对话、滚动位置与流式 UI 保持
+   * 原样。新宿目标 restored=pending：用户之后自己点开这个会话且它已空闲时，
+   * 侧栏走冷恢复整屏重建；否则看到的会是一段没有历史的空转写。
+   */
+  openSessionHidden(sessionId: string): OpenSessionResult {
+    const opened = this.ensureSession(sessionId);
+    if (!opened.warm) opened.host.dataset.restored = 'pending';
+    return opened;
+  }
+
+  /** 取/建控制器与宿主（激活与否由调用方决定）。 */
+  private ensureSession(sessionId: string): OpenSessionResult {
     let controller = this.controllers.get(sessionId) ?? null;
     let host = this.hosts.get(sessionId) ?? null;
     const warm = controller !== null;
@@ -11160,15 +11187,6 @@ export class SessionChatManager {
       this.controllers.set(sessionId, controller);
       this.hosts.set(sessionId, host);
     }
-    this.makeActive(controller, host!, sessionId);
-    // 微任务延迟「会话已切换」广播：消费方（main.ts 的输入历史/草稿/侧栏
-    // 高亮链）注册在模块前段、却引用模块后段才声明的 UI 常量。首个会话在
-    // 模块求值期被懒创建时（TaskQueue 构造、输入历史预热等内部查询都可能
-    // 触发），同步广播会踩进那些常量的 TDZ——2026-10-19 E2E 判例：模块
-    // 求值当场中断，半数 UI 没接线。微任务在求值整体结束后才跑，同一任
-    // 务轮内消费者语义不变（桶加载/草稿恢复均幂等）。
-    queueMicrotask(() => this.onSessionIdChanged?.(sessionId));
-    this.reapColdSessions();
     return { controller, host: host!, warm };
   }
 

@@ -2,7 +2,7 @@
 // Telegram Bot API 的纯 REST 传输：getUpdates 长轮询收、sendMessage 发。
 // 全部出站连接，无需公网回调地址；token 走 URL 路径段（telegram 官方鉴权
 // 方式），因此 fetchImpl 可注入（单测不发真网）。
-import type { TelegramRawMessage, TelegramTransport, TelegramTransportHandlers } from './types';
+import type { TelegramInlineButton, TelegramRawMessage, TelegramTransport, TelegramTransportHandlers } from './types';
 
 export interface TelegramHttpTransportOptions {
   botToken: string;
@@ -32,6 +32,17 @@ interface TelegramApiUpdate {
     chat: { id: number; type: string; title?: string; username?: string };
     from?: { id: number; username?: string; first_name?: string; last_name?: string };
   };
+  /** 内联按钮点击：data 是按钮回调数据，message 是带键盘的那条消息。 */
+  callback_query?: {
+    id: string;
+    data?: string;
+    from?: { id: number; username?: string; first_name?: string; last_name?: string };
+    message?: {
+      message_id: number;
+      date: number;
+      chat: { id: number; type: string; title?: string; username?: string };
+    };
+  };
 }
 
 const MAX_RETRY_DELAY_MS = 60_000;
@@ -47,16 +58,19 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
   let abort: AbortController | null = null;
   let botUsername: string | undefined;
 
-  async function callApi<T>(method: string, init?: { timeoutMs?: number; body?: unknown }): Promise<TelegramApiResponse<T>> {
-    abort = new AbortController();
-    const timer = init?.timeoutMs ? setTimeout(() => abort?.abort(), init.timeoutMs) : undefined;
+  async function callApi<T>(method: string, init?: { timeoutMs?: number; body?: unknown; trackAbort?: boolean }): Promise<TelegramApiResponse<T>> {
+    // 长轮询的 abort 单独挂账：其它请求（如 answerCallbackQuery）不能把
+    // stop() 要打断的那个控制器顶掉，否则 stop 后要等长轮询自己超时。
+    const localAbort = new AbortController();
+    if (init?.trackAbort) abort = localAbort;
+    const timer = init?.timeoutMs ? setTimeout(() => localAbort.abort(), init.timeoutMs) : undefined;
     try {
       const res = await fetchImpl(`${base}/${method}`, {
         method: init?.body ? 'POST' : 'GET',
         ...(init?.body
           ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(init.body) }
           : {}),
-        signal: abort.signal,
+        signal: localAbort.signal,
       });
       const text = await res.text();
       try {
@@ -70,8 +84,33 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
   }
 
   function toRaw(update: TelegramApiUpdate): TelegramRawMessage | null {
+    const callback = update.callback_query;
+    if (callback) {
+      const m = callback.message;
+      if (!m) return null;
+      // 按钮点击 → 与用户手打命令等价的入站消息；先应答，否则客户端转圈。
+      void callApi('answerCallbackQuery', { body: { callback_query_id: callback.id } }).catch(() => undefined);
+      if (!callback.data || !callback.data.trim()) return null;
+      return {
+        // update_id 全局唯一：同一 update 重推会被 offset 挡住，换一次点击就是新事件。
+        // 取负值避免与同 chat 的正常 message_id 在幂等键里撞车。
+        messageId: -update.update_id,
+        chat: {
+          id: m.chat.id,
+          type: m.chat.type as TelegramRawMessage['chat']['type'],
+          title: m.chat.title,
+          username: m.chat.username,
+        },
+        from: callback.from
+          ? { id: callback.from.id, username: callback.from.username, firstName: callback.from.first_name, lastName: callback.from.last_name }
+          : undefined,
+        date: m.date,
+        text: callback.data,
+        botUsername,
+      };
+    }
     const m = update.message;
-    if (!m) return null; // edited_message / callback_query 等先不消费
+    if (!m) return null; // edited_message 等先不消费
     return {
       messageId: m.message_id,
       chat: {
@@ -112,7 +151,8 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
         try {
           const res = await callApi<TelegramApiUpdate[]>('getUpdates', {
             timeoutMs: pollTimeoutSec * 1000 + 5_000,
-            body: { timeout: pollTimeoutSec, offset: offset || undefined, allowed_updates: ['message'] },
+            trackAbort: true,
+            body: { timeout: pollTimeoutSec, offset: offset || undefined, allowed_updates: ['message', 'callback_query'] },
           });
           if (stopped) break;
           if (!res.ok) {
@@ -146,11 +186,30 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
       abort?.abort(); // 打断挂起中的长轮询 fetch，让 start 循环尽快退出
     },
 
-    async sendText(chatId: string, text: string): Promise<string> {
+    async sendText(chatId: string, text: string, buttons?: TelegramInlineButton[]): Promise<string> {
+      // callback_data 硬上限 64 字节；斜杠命令（含 sessionId）远低于它。
+      const reply_markup = buttons?.length
+        ? { inline_keyboard: buttons.map((button) => [{ text: button.label, callback_data: button.data.slice(0, 64) }]) }
+        : undefined;
       const res = await callApi<{ message_id: number }>('sendMessage', {
-        body: { chat_id: chatId, text },
+        body: { chat_id: chatId, text, ...(reply_markup ? { reply_markup } : {}) },
       });
       if (!res.ok || !res.result) throw new Error(`telegram sendMessage failed: ${res.description ?? 'unknown'}`);
+      return String(res.result.message_id);
+    },
+
+    async sendRich(chatId: string, markdown: string, buttons?: TelegramInlineButton[]): Promise<string> {
+      const reply_markup = buttons?.length
+        ? { inline_keyboard: buttons.map((button) => [{ text: button.label, callback_data: button.data.slice(0, 64) }]) }
+        : undefined;
+      const res = await callApi<{ message_id: number }>('sendRichMessage', {
+        body: {
+          chat_id: chatId,
+          rich_message: { markdown },
+          ...(reply_markup ? { reply_markup } : {}),
+        },
+      });
+      if (!res.ok || !res.result) throw new Error(`telegram sendRichMessage failed: ${res.description ?? 'unknown'}`);
       return String(res.result.message_id);
     },
   };

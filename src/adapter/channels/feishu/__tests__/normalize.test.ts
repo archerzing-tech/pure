@@ -3,7 +3,10 @@ import {
   actionToInboundEvent,
   approvalDecisionFromAction,
   buildApprovalCard,
+  buildMarkdownCard,
+  cardActionCommand,
   chunkText,
+  commandToInboundEvent,
   decisionToReplyText,
   stripMentions,
   toInboundEvent,
@@ -94,5 +97,33 @@ describe('feishu cards', () => {
     const event = actionToInboundEvent(action, 'allow', 'main');
     expect(event.text).toBe('y');
     expect(event.peer).toMatchObject({ id: 'oc_9', kind: 'group' });
+  });
+
+  it('renders command buttons in a markdown card, three per action row', () => {
+    const buttons = Array.from({ length: 4 }, (_, i) => ({ id: `/attach session_${i}`, label: `会话${i}` }));
+    const card = buildMarkdownCard('pure 桌面会话', buttons) as {
+      elements: Array<{ tag: string; actions?: Array<{ text: { content: string }; value: Record<string, unknown> }> }>;
+    };
+    const rows = card.elements.filter((e) => e.tag === 'action');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].actions?.map((a) => a.value)).toEqual([
+      { cmd: '/attach session_0' },
+      { cmd: '/attach session_1' },
+      { cmd: '/attach session_2' },
+    ]);
+    expect(rows[1].actions?.[0].text.content).toBe('会话3');
+  });
+
+  it('routes a command button tap back as an inbound command on the same chat', () => {
+    const action: FeishuCardAction = {
+      openId: 'ou_1', chatId: 'oc_9', chatType: 'p2p', messageId: 'om_9', actionValue: { cmd: '/attach session_7' }, createTime: 1_700_000_000_000,
+    };
+    expect(cardActionCommand(action)).toBe('/attach session_7');
+    expect(cardActionCommand({ ...action, actionValue: { decision: 'allow' } })).toBeNull();
+    const event = commandToInboundEvent(action, '/attach session_7', 'main');
+    expect(event.text).toBe('/attach session_7');
+    expect(event.peer).toMatchObject({ id: 'oc_9', kind: 'dm' });
+    // 同一张卡片同一按钮的重复回调去重；另一次点击（新 createTime）= 新事件。
+    expect(commandToInboundEvent({ ...action, createTime: 1_700_000_000_001 }, '/attach session_7', 'main').messageId).not.toBe(event.messageId);
   });
 });

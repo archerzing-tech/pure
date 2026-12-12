@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { listSessionViews, readSessionTimeline, type SessionView } from '../shared/node/sessionViews';
 import type { BridgeSessionState } from '../shared/remoteBridge';
-import type { InboundEvent, OutboundMessage } from './types';
+import type { ChannelCapabilities, InboundEvent, OutboundButton, OutboundMessage } from './types';
 
 // ---------- 控制词解析 ----------
 
@@ -17,9 +17,75 @@ export type ControlCommand =
   | { kind: 'detach' }
   | { kind: 'status'; target?: string }
   | { kind: 'stop' }
-  | { kind: 'help' };
+  | { kind: 'help' }
+  /** 自然语言里「继续」但没有可续的目标（未附着）：遥控面回列表，不猜。 */
+  | { kind: 'resume' }
+  /** 「让 2 继续」：直接叫某个会话接着跑，不附带订阅（要看进度再自己进）。 */
+  | { kind: 'continue'; target: string };
 
 const COMMAND_RE = /^\/(sessions|attach|detach|status|stop|help)(?:\s+(.*))?$/i;
+
+/**
+ * 自然语言入口（2026-12 移动办公）：手机端只是对话窗口，用户不会记斜杠。
+ * 只认「整句且只表达这一个意图」的问法——带谓词的正经需求（「帮我改一下
+ * 这些会话的标题」）必须落回 agent，遥控面没有资格替它接活。
+ *
+ * 设计笔记：宁可漏认（用户再说一次 /sessions）也不误吞；每一条都锚定整句。
+ */
+export function parseNaturalCommand(text: string): ControlCommand | null {
+  const t = text.trim().replace(/[\s。.!！~～?？、，,]+$/u, '');
+  if (!t || t.startsWith('/')) return null;
+
+  // 列表：「当前都有哪些会话在处理中」「会话列表」「在跑什么」
+  if (
+    /^(?:(?:当前|现在|目前)\s*)?(?:都|还)?有(?:哪|几)(?:些|个)?(?:会话|任务|对话|窗口)(?:在)?(?:运行|处理|跑|执行|干活|忙)?(?:中|吗)?$/u.test(t) ||
+    /^(?:看|查|列|给)(?:一下)?(?:所有|全部)?(?:会话|任务)(?:列表|总览)?$/u.test(t) ||
+    /^(?:会话|任务)(?:列表|总览)$/u.test(t) ||
+    /^(?:在|正在)(?:跑|运行|处理|干)(?:什么|啥|哪些)$/u.test(t) ||
+    /^(?:list|show)(?:\s+me)?(?:\s+all)?\s+sessions?(?:\s+running)?$/iu.test(t) ||
+    /^(?:which|what)\s+sessions?\s+(?:are\s+)?(?:running|active)$/iu.test(t)
+  ) {
+    return { kind: 'sessions' };
+  }
+
+  // 退出监督：「退出」「不看了」「别推了」
+  if (/^(?:退出|退出监督|结束监督|不看了|别推了|停止推送|退订|离开)$/u.test(t)) {
+    return { kind: 'detach' };
+  }
+
+  // 停：「停下来」「中止」——与 /stop 同义，但要带目标感，避免吞掉「停止推送」
+  if (/^(?:停下|停下来|中止|取消当前任务|stop)$/iu.test(t)) {
+    return { kind: 'stop' };
+  }
+
+  // 进度：可带编号（「看第 2 个的进度」），也可裸问（问当前附着的）
+  const statusWithIndex = t.match(/^(?:看看?|查查?)?\s*(?:第\s*(\d+)\s*(?:个|号)\s*的?)\s*(?:进度|状态|跑到哪(?:里|儿)?了?|到哪一步了?|怎么样了?)$/u);
+  if (statusWithIndex) return { kind: 'status', target: statusWithIndex[1] };
+  if (/^(?:看看?|查查?)?\s*(?:一下)?\s*(?:进度|状态|跑到哪(?:里|儿)?了?|到哪一步了?|怎么样了?)$/u.test(t)) {
+    return { kind: 'status' };
+  }
+  if (/^(?:status|progress)$/iu.test(t)) return { kind: 'status' };
+
+  // 进入监督：必须带明确动作词或「第 N 个」，裸数字不做快捷——附着状态下
+  // 同一个输入既是编号又可能是插话内容，误触成本高（沿用 2026-11 决定）。
+  const attach = t.match(/^(?:进入|看|看看|监视|盯|打开|切到|切过去|连接?|连上|接管)\s*(?:第\s*)?(\d+)\s*(?:个|号)?$/u)
+    ?? t.match(/^第\s*(\d+)\s*(?:个|号)$/u);
+  if (attach) return { kind: 'attach', target: attach[1] };
+  const attachId = t.match(/^(?:进入|看|看看|监视|盯|打开|切到|切过去|连接?|连上|接管)\s*(session_[A-Za-z0-9_-]+)$/u);
+  if (attachId) return { kind: 'attach', target: attachId[1] };
+
+  // 「让 2 继续」「继续第 2 个」：点名续跑，不需要先进入监督。
+  const continueTarget = t.match(/^(?:让|叫|通知)\s*(?:第\s*)?(\d+)\s*(?:个|号)?\s*(?:继续|接着(?:做|跑|干)?)$/u)
+    ?? t.match(/^(?:继续|接着(?:做|跑|干)?)\s*(?:第\s*)?(\d+)\s*(?:个|号)?$/u);
+  if (continueTarget) return { kind: 'continue', target: continueTarget[1] };
+
+  // 续跑但还没挑目标：不猜是哪个会话，回列表让用户点。
+  if (/^(?:继续|接着(?:做|跑|干)?|往下(?:做|跑)?|接着来|go\s*on|continue)$/iu.test(t)) {
+    return { kind: 'resume' };
+  }
+
+  return null;
+}
 
 /**
  * 只认这六个词；其余 / 开头的文本（未知命令）原样放行给会话，
@@ -146,6 +212,12 @@ export class AttachRegistry {
 // ---------- 渲染 ----------
 
 const MAX_LIST_ROWS = 20;
+/** 可点按钮上限：列表长时全铺会变成一面墙（Telegram 键盘尤其难滑）。 */
+const MAX_LIST_BUTTONS = 6;
+
+function clipButtonLabel(text: string, max = 14): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
 
 const STATUS_MARK: Record<SessionView['status'], string> = {
   running: '▶',
@@ -180,6 +252,10 @@ function workspaceBasename(workspace: string | null | undefined): string | undef
 export interface SessionListRow {
   view: SessionView;
   title: string;
+  /** GUI 实时事实：这台会话停在可续跑的暂停态（磁盘事件看不出来）。 */
+  paused?: boolean;
+  /** 本 chat 当前正盯着它。 */
+  attached?: boolean;
 }
 
 /** 列表行标题优先级：index.json 标题 > workspace 尾段 > peer > 会话 id。 */
@@ -192,28 +268,75 @@ export function titleFor(view: SessionView, titles: Map<string, string>): string
   );
 }
 
+function escapeTableCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+}
+
+function statusCell(row: SessionListRow): string {
+  if (row.paused) return '⏸ 已暂停';
+  return `${STATUS_MARK[row.view.status]} ${STATUS_LABEL[row.view.status]}`;
+}
+
 /**
  * 会话列表文本。快照记忆由调用方（RemoteControl）负责——这里只管把
  * views 变成人能读的行，不掺注册表状态。
+ * opts.table：通道 markdown 支持表格（企业微信智能机器人 / 飞书 post-md）
+ * 时用表格排版；否则纯文本行——Telegram 不设 parse_mode，发 `|---|` 过去
+ * 只会是一堆竖线。
  */
-export function formatSessionList(rows: SessionListRow[], now: number): string {
+export function formatSessionList(rows: SessionListRow[], now: number, opts: { table?: boolean } = {}): string {
   if (rows.length === 0) {
     return 'pure 桌面端还没有会话记录。在桌面端跑起来一个对话后，再发 /sessions 查看。';
   }
   const shown = rows.slice(0, MAX_LIST_ROWS);
-  const running = rows.filter((r) => r.view.status === 'running').length;
+  const running = rows.filter((r) => r.view.status === 'running' && !r.paused).length;
+  const paused = rows.filter((r) => r.paused).length;
+  const counts = [
+    `${rows.length} 个`,
+    `${running} 个跑动中`,
+    ...(paused > 0 ? [`${paused} 个已暂停`] : []),
+  ].join(' · ');
+  const more = rows.length > shown.length ? `\n（共 ${rows.length} 个，只显示最近 ${shown.length} 个）` : '';
+  const footer = '回复「看 2」进入监督（跑动中可插话，暂停/空闲=接着做）· 「退出」结束监督 · /help 全部命令';
+
+  if (opts.table) {
+    const lines = shown.map((row, i) => {
+      const v = row.view;
+      const detail = row.paused
+        ? '发「继续」接着跑'
+        : v.status === 'running' && v.statusDetail
+          ? v.statusDetail
+          : formatAgo(v.lastActivityAt, now);
+      const surface = v.surface === 'gui' ? '' : ` · ${v.surface}`;
+      const title = `${row.title}${row.attached ? ' ◀' : ''}`;
+      return `| ${i + 1} | ${escapeTableCell(title)} | ${statusCell(row)} | ${escapeTableCell(detail + surface)} |`;
+    });
+    return (
+      `**pure 桌面会话**（${counts}）\n\n` +
+      '| # | 会话 | 状态 | 最近 |\n' +
+      '| :-- | :-- | :-- | :-- |\n' +
+      lines.join('\n') +
+      more +
+      `\n\n${footer}`
+    );
+  }
+
   const lines = shown.map((row, i) => {
     const v = row.view;
-    const detail = v.status === 'running' && v.statusDetail ? v.statusDetail : formatAgo(v.lastActivityAt, now);
+    const attachedMark = row.attached ? ' ◀ 监督中' : '';
     const surface = v.surface === 'gui' ? '' : ` · ${v.surface}`;
-    return `${i + 1}. ${row.title} · ${STATUS_MARK[v.status]} ${STATUS_LABEL[v.status]} · ${detail}${surface}`;
+    if (row.paused) {
+      // 暂停不是「跑完」：磁盘事件看不出暂停，真实原因只能是 GUI 报的。
+      return `${i + 1}. ${row.title} · ⏸ 已暂停${attachedMark} · 发「继续」接着跑${surface}`;
+    }
+    const detail = v.status === 'running' && v.statusDetail ? v.statusDetail : formatAgo(v.lastActivityAt, now);
+    return `${i + 1}. ${row.title} · ${STATUS_MARK[v.status]} ${STATUS_LABEL[v.status]} · ${detail}${attachedMark}${surface}`;
   });
-  const more = rows.length > shown.length ? `\n（共 ${rows.length} 个，只显示最近 ${shown.length} 个）` : '';
   return (
-    `pure 会话（共 ${rows.length} 个 · ${running} 个跑动中）\n` +
+    `pure 桌面会话（${counts}）\n` +
     lines.join('\n') +
     more +
-    '\n/attach <编号> 盯住看 · /status <编号> 看进度 · /help 全部命令'
+    `\n${footer}`
   );
 }
 
@@ -221,14 +344,16 @@ export function formatSessionList(rows: SessionListRow[], now: number): string {
 export function renderHelp(): string {
   return [
     'pure 手机遥控——桌面端跑会话，这里看进度、发指挥：',
-    '· /sessions　列出桌面端全部会话（▶=跑动中）',
-    '· /attach <编号>　盯住一个会话，动态推到这里',
-    '· /status <编号>　看它跑到哪一步',
+    '· 「有哪些会话在跑」或 /sessions　列出桌面端会话（▶跑动中 · ⏸已暂停）',
+    '· 「看 2」或 /attach <编号>　进入监督，动态推到这里',
+    '· 「进度」或 /status <编号>　看它跑到哪一步',
+    '· 直接发消息　已附着时=指挥那个会话（跑动中=插话，暂停/空闲=接着做）',
+    '· 发「继续」或「继续改 X」　让暂停的会话接着干',
+    '· 「让 2 继续」　不进入监督，直接叫第 2 个接着跑',
     '· /stop　让附着的会话停下（第一段=暂停，再发一次=硬停）',
-    '· /detach　不盯了',
+    '· 「退出」或 /detach　结束监督，不再推送',
     '· /help　本清单',
-    '· 直接发消息　已附着时=指挥那个会话（跑动中=插话，空闲=新回合）',
-    '上手三步：/sessions → /attach <编号> → 直接发消息。',
+    '上手三步：问一句有哪些会话 → 点/回编号进入监督 → 直接发消息。',
   ].join('\n');
 }
 
@@ -264,6 +389,8 @@ export interface RemoteControlDeps {
   guiOnline?: () => boolean;
   /** GUI 桥上报的 live 会话状态：跑动行的「正在跑什么」以 GUI 实时事实为准。 */
   guiLive?: () => BridgeSessionState[];
+  /** 通道能力：列表按 markdown 表格支持与否排版（缺失=纯文本）。 */
+  capabilitiesFor?: (channelId: string) => ChannelCapabilities | undefined;
   log?: (message: string) => void;
   now?: () => number;
 }
@@ -288,10 +415,27 @@ export class RemoteControl {
    * 不再进 channel 自己的会话——附着即改路由，设计核心概念）。
    */
   async handle(inbound: InboundEvent, sessionKey: string): Promise<OutboundMessage | null> {
+    const table = this.deps.capabilitiesFor?.(inbound.channelId)?.markdownTables === true;
     const cmd = parseControlCommand(inbound.text);
-    if (!cmd) {
-      const attached = this.registry.attachedSession(sessionKey);
-      if (!attached || !this.deps.inject) return null;
+    if (cmd) {
+      const reply = await this.dispatch(cmd, sessionKey, table);
+      if (reply) this.log(`remote control ${cmd.kind} from ${sessionKey}`);
+      return reply;
+    }
+
+    // 自然语言入口：群聊里只在点名时接（斜杠命令沿用既有语义）。
+    const naturalAllowed = inbound.peer.kind !== 'group' || inbound.addressed === true;
+    const natural = naturalAllowed ? parseNaturalCommand(inbound.text) : null;
+    if (natural && natural.kind !== 'resume') {
+      const reply = await this.dispatch(natural, sessionKey, table);
+      if (reply) this.log(`remote control ${natural.kind} (natural) from ${sessionKey}`);
+      return reply;
+    }
+
+    const attached = this.registry.attachedSession(sessionKey);
+    if (attached && this.deps.inject) {
+      // 控制词以外的每一句都是指挥：跑动中=插话，暂停/空闲=新回合（「继续」
+      // 就是这个分支，不需要额外的 resume 机制）。
       try {
         await this.deps.inject(attached, inbound.text);
         this.log(`remote inject → ${attached} from ${sessionKey}`);
@@ -301,15 +445,26 @@ export class RemoteControl {
         return { kind: 'notice', text: '指令没能送达桌面（GUI 可能已离线）——附着推送挂起，指令未执行。', final: true };
       }
     }
-    const reply = await this.dispatch(cmd, sessionKey);
-    if (reply) this.log(`remote control ${cmd.kind} from ${sessionKey}`);
-    return reply;
+    if (natural?.kind === 'resume') {
+      // 没有盯着任何会话时说「继续」：不猜目标，直接把可选项摆出来。
+      const list = this.buildSessionList(sessionKey, table);
+      return { kind: 'notice', text: `要接着跑哪个会话？\n${list.text}`, buttons: list.buttons, final: true };
+    }
+    return null;
   }
 
-  private async dispatch(cmd: ControlCommand, chatKey: string): Promise<OutboundMessage | null> {
+  private async dispatch(cmd: ControlCommand, chatKey: string, table = false): Promise<OutboundMessage | null> {
     switch (cmd.kind) {
-      case 'sessions':
-        return { kind: 'notice', text: this.renderSessionList(chatKey), final: true };
+      case 'sessions': {
+        const list = this.buildSessionList(chatKey, table);
+        return { kind: 'notice', text: list.text, buttons: list.buttons, final: true };
+      }
+      case 'resume': {
+        const list = this.buildSessionList(chatKey, table);
+        return { kind: 'notice', text: `要接着跑哪个会话？\n${list.text}`, buttons: list.buttons, final: true };
+      }
+      case 'continue':
+        return { kind: 'notice', text: await this.continueSession(chatKey, cmd.target), final: true };
       case 'attach':
         return { kind: 'notice', text: this.attach(chatKey, cmd.target), final: true };
       case 'detach':
@@ -346,25 +501,38 @@ export class RemoteControl {
     return this.titles;
   }
 
-  private renderSessionList(chatKey: string): string {
+  private buildSessionList(chatKey: string, table = false): { text: string; buttons: OutboundButton[] } {
     const views = listSessionViews(this.deps.pureDir);
     const titles = this.readTitles();
+    const attached = this.registry.attachedSession(chatKey);
     const live = new Map((this.deps.guiLive?.() ?? []).map((s) => [s.sessionId, s]));
     const rows = views.map((view) => {
       const merged: SessionView = { ...view };
       const liveState = live.get(view.sessionId);
-      if (merged.status === 'running' && liveState?.toolNow) {
-        merged.statusDetail = `跑动中 · ${liveState.toolNow}`;
-      } else if (merged.status !== 'running' && liveState?.running) {
-        // GUI 实时事实比磁盘事件推导新鲜：刚发起还没落 user_input 时兜住。
-        merged.status = 'running';
-        merged.statusDetail = liveState.toolNow ? `跑动中 · ${liveState.toolNow}` : '跑动中';
+      if (liveState) {
+        if (merged.status === 'running' && liveState.toolNow) {
+          merged.statusDetail = `跑动中 · ${liveState.toolNow}`;
+        } else if (merged.status !== 'running' && liveState.running) {
+          // GUI 实时事实比磁盘事件推导新鲜：刚发起还没落 user_input 时兜住。
+          merged.status = 'running';
+          merged.statusDetail = liveState.toolNow ? `跑动中 · ${liveState.toolNow}` : '跑动中';
+        }
       }
-      return { view: merged, title: titleFor(merged, titles) };
+      return {
+        view: merged,
+        title: titleFor(merged, titles),
+        // 暂停态只有 GUI 知道（磁盘事件里暂停和正常落定长得一样）。
+        paused: liveState?.paused === true && liveState.running !== true,
+        attached: attached === view.sessionId,
+      };
     });
     // 记住本次列表顺序：后续 /attach <n> / /status <n> 的编号以此为据。
     this.registry.rememberSnapshot(chatKey, views.map((v) => v.sessionId));
-    return formatSessionList(rows, this.now());
+    const buttons: OutboundButton[] = rows
+      .slice(0, MAX_LIST_BUTTONS)
+      .map((row, i) => ({ id: `/attach ${row.view.sessionId}`, label: `${i + 1}·${clipButtonLabel(row.title)}` }));
+    if (attached) buttons.push({ id: '/detach', label: '退出监督' });
+    return { text: formatSessionList(rows, this.now(), { table }), buttons };
   }
 
   private attach(chatKey: string, target: string): string {
@@ -394,10 +562,17 @@ export class RemoteControl {
     if (timeline.length > 0) {
       backfill = '\n—— 附着回填（最近动态）——\n' + timeline.map((e) => `· ${e.summary}`).join('\n');
     }
+    const live = this.deps.guiLive?.().find((s) => s.sessionId === sessionId);
+    const liveLine = live?.paused
+      ? ' · ⏸ 已暂停（发「继续」接着跑）'
+      : live?.running
+        ? ` · ▶ 跑动中${live.toolNow ? ` · ${live.toolNow}` : ''}`
+        : '';
+    const hint = '后续动态会推到这里；直接发消息即指挥它（跑动中=插话，暂停/空闲=接着做），发「退出」结束监督。';
     if (swapped) {
-      return `已改附到「${title}」（原附着 ${titles.get(previous!) ?? previous} 已解除）。后续动态会推到这里。${backfill}`;
+      return `已改附到「${title}」${liveLine}（原附着 ${titles.get(previous!) ?? previous} 已解除）。${hint}${backfill}`;
     }
-    return `已附着「${title}」。后续动态会推到这里；发消息即指挥它（跑动中=插话，空闲=新回合），/detach 停止。${backfill}`;
+    return `已附着「${title}」${liveLine}。${hint}${backfill}`;
   }
 
   private detach(chatKey: string): string {
@@ -424,7 +599,41 @@ export class RemoteControl {
     const view = views.find((v) => v.sessionId === sessionId);
     const title = this.readTitles().get(sessionId) ?? workspaceBasename(view?.workspace) ?? sessionId;
     const timeline = readSessionTimeline(this.deps.pureDir, sessionId, 8);
-    return formatStatus(view, title, timeline, this.now());
+    const base = formatStatus(view, title, timeline, this.now());
+    // 磁盘时间线只有「回合级」事实；正在跑第几步、是否暂停只有 GUI 知道。
+    const live = this.deps.guiLive?.().find((s) => s.sessionId === sessionId);
+    const extra: string[] = [];
+    if (live?.paused) {
+      extra.push('· ⏸ 已暂停：发「继续」或「继续改 X」接着跑');
+    } else if (live?.running) {
+      const step = typeof live.step === 'number' && live.step > 0 ? `（第 ${live.step} 步）` : '';
+      extra.push(`· ▶ 当前：${live.toolNow ?? '生成中'}${step}`);
+    }
+    return extra.length > 0 ? `${base}\n${extra.join('\n')}` : base;
+  }
+
+  /** 「让 2 继续」：只发指令，不自动附着（订阅永远显式）。 */
+  private async continueSession(chatKey: string, target: string): Promise<string> {
+    const sessionId = this.resolveTarget(chatKey, target);
+    if (!sessionId) return `编号 ${target} 无效或列表快照已过期——重新发「有哪些会话」再试。`;
+    if (!this.deps.inject) return '远程续跑需要桌面指挥链路（尚未接通）——请在桌面端让它继续。';
+    const title = this.readTitles().get(sessionId) ?? sessionId;
+    try {
+      await this.deps.inject(sessionId, '继续');
+      return `已让「${title}」继续。要看进度发「看 ${target}」进入监督。`;
+    } catch (err) {
+      this.log(`continue failed: ${err instanceof Error ? err.message : String(err)}`);
+      return '指令没能送达桌面（GUI 可能已离线）——未执行。';
+    }
+  }
+
+  /** 编号（列表快照）或裸会话 id；纯数字只走编号，不兜底成 id。 */
+  private resolveTarget(chatKey: string, target: string): string | undefined {
+    const isNumeric = /^\d+$/.test(target);
+    const sessionId = this.registry.resolveIndex(chatKey, target);
+    if (sessionId) return sessionId;
+    if (!isNumeric && /^[A-Za-z0-9_-]+$/.test(target)) return target;
+    return undefined;
   }
 
   private async stop(chatKey: string): Promise<string> {

@@ -17,7 +17,9 @@ import {
   approvalDecisionFromAction,
   buildApprovalCard,
   buildMarkdownCard,
+  cardActionCommand,
   chunkText,
+  commandToInboundEvent,
   toInboundEvent,
 } from './normalize';
 
@@ -72,6 +74,12 @@ export function createFeishuAdapter(deps: FeishuAdapterDeps): ChannelAdapter {
       await transport.start({
         onMessage: (raw) => context.onInbound(toInboundEvent(raw, accountId)),
         onCardAction: (action) => {
+          // 遥控列表的「看 2」按钮：value.cmd 就是那条命令，等同于用户手打。
+          const command = cardActionCommand(action);
+          if (command) {
+            context.onInbound(commandToInboundEvent(action, command, accountId));
+            return;
+          }
           const decision = approvalDecisionFromAction(action.actionValue);
           if (!decision) {
             context.log(`ignoring card action without a known decision (${JSON.stringify(action.actionValue)})`);
@@ -105,6 +113,9 @@ export function createFeishuAdapter(deps: FeishuAdapterDeps): ChannelAdapter {
           } else {
             result = { messageId: await transport.sendCard(target.peerId, buildMarkdownCard(msg.text)) };
           }
+        } else if (msg.buttons?.length) {
+          // notice 带按钮（遥控会话列表）：卡片才能承载可点的 action。
+          result = { messageId: await transport.sendCard(target.peerId, buildMarkdownCard(msg.text, msg.buttons)) };
         } else {
           result = { messageId: await sendChunked(target.peerId, msg.text) };
         }

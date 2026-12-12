@@ -32,10 +32,50 @@ export function toInboundEvent(raw: FeishuRawMessage, accountId: string): Inboun
 }
 
 
-export function buildMarkdownCard(text: string): unknown {
+export function buildMarkdownCard(text: string, buttons?: OutboundButton[]): unknown {
+  const elements: unknown[] = [{ tag: 'markdown', content: text }];
+  // 遥控列表的可点会话：每行三颗，避免长标题把一行挤成豆腐块。按钮 value
+  // 带 cmd（斜杠命令原文），点一下等于把那条命令发回本会话。
+  const actions = (buttons ?? []).filter((button) => button.id.trim() !== '');
+  for (let i = 0; i < actions.length; i += 3) {
+    elements.push({
+      tag: 'action',
+      actions: actions.slice(i, i + 3).map((button) => ({
+        tag: 'button',
+        text: { tag: 'plain_text', content: button.label },
+        type: 'default',
+        value: { cmd: button.id },
+      })),
+    });
+  }
   return {
     config: { wide_screen_mode: true, update_multi: true },
-    elements: [{ tag: 'markdown', content: text }],
+    elements,
+  };
+}
+
+/** 非审批卡片按钮：value.cmd 是遥控面收回来的命令原文。 */
+export function cardActionCommand(action: FeishuCardAction): string | null {
+  const cmd = action.actionValue?.cmd;
+  if (typeof cmd !== 'string') return null;
+  const trimmed = cmd.trim();
+  return trimmed.startsWith('/') ? trimmed : null;
+}
+
+/** 命令按钮回调 → 入站事件（等价于用户把这条命令打了一遍）。 */
+export function commandToInboundEvent(action: FeishuCardAction, command: string, accountId: string): InboundEvent {
+  return {
+    kind: 'message',
+    channelId: 'feishu',
+    accountId,
+    peer: { id: action.chatId, kind: action.chatType === 'p2p' ? 'dm' : 'group', name: undefined },
+    // 同一张卡片的同一按钮重试必须去重（飞书回调超时会重推）；换一条消息
+    // 或另一次点击就是新事件。
+    messageId: `feishu_card_${action.messageId}_${command.slice(0, 40)}_${action.createTime ?? Date.now()}`,
+    text: command,
+    attachments: [],
+    receivedAt: action.createTime ?? Date.now(),
+    addressed: true,
   };
 }
 

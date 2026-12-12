@@ -13,7 +13,7 @@ import type {
   SendResult,
 } from '../../../channels/types';
 import { chunkText } from '../../../channels/chunk';
-import type { TelegramAdapterOptions, TelegramTransport } from './types';
+import type { TelegramAdapterOptions, TelegramInlineButton, TelegramTransport } from './types';
 import { approvalHint, isRoutableChatType, toInboundEvent } from './normalize';
 
 export function telegramCapabilities(): ChannelCapabilities {
@@ -29,7 +29,8 @@ export function telegramCapabilities(): ChannelCapabilities {
     reactions: false,
     typing: false,
     editMessages: false,
-    buttons: false,
+    // 内联键盘：遥控列表「看 2」可点即用（审批仍走文字双轨，不混入 command 按钮）。
+    buttons: true,
     requiresMentionInGroup: true,
   };
 }
@@ -37,12 +38,18 @@ export function telegramCapabilities(): ChannelCapabilities {
 export function createTelegramAdapter(deps: TelegramAdapterOptions): ChannelAdapter {
   const accountId = deps.accountId ?? 'default';
   const transport: TelegramTransport = deps.transport;
+  const log = deps.log ?? (() => {});
   const capabilities = telegramCapabilities();
+  /** Rich Messages 的硬上限 32768 字符；留余量，超长直接走分片纯文本。 */
+  const RICH_MAX_CHARS = 30_000;
 
-  async function sendChunked(chatId: string, text: string): Promise<string> {
+  async function sendChunked(chatId: string, text: string, buttons?: TelegramInlineButton[]): Promise<string> {
     const chunks = chunkText(text, capabilities.maxTextLength);
     let last = '';
-    for (const chunk of chunks) last = await transport.sendText(chatId, chunk);
+    for (let i = 0; i < chunks.length; i += 1) {
+      // 键盘只挂在最后一帧：分块时前几帧挂一次就是重复按钮墙。
+      last = await transport.sendText(chatId, chunks[i], i === chunks.length - 1 ? buttons : undefined);
+    }
     return last;
   }
 
@@ -67,7 +74,22 @@ export function createTelegramAdapter(deps: TelegramAdapterOptions): ChannelAdap
 
     async send(target: ChannelTarget, msg: OutboundMessage): Promise<SendResult> {
       const text = msg.kind === 'approval' ? `${msg.text}${approvalHint(msg.buttons)}` : msg.text;
-      return { messageId: await sendChunked(target.peerId, text) };
+      // 审批卡的按钮 id 是决定名（allow/always/deny），不是命令；审批继续走
+      // 文字双轨，只有遥控面的命令按钮才上内联键盘。
+      const inline = msg.kind !== 'approval' && msg.buttons?.length
+        ? msg.buttons.map((button) => ({ label: button.label, data: button.id }))
+        : undefined;
+      // 最终回答走 Rich Messages：GFM 表格/长 markdown 在手机上才不是裸竖线。
+      // 失败（旧版 Bot API、自建服务器不支持）必须回退纯文本——升级渲染不能
+      // 让一条回答丢失。
+      if (msg.kind === 'final' && transport.sendRich && text.length <= RICH_MAX_CHARS) {
+        try {
+          return { messageId: await transport.sendRich(target.peerId, text, inline) };
+        } catch (err) {
+          log(`telegram sendRich failed, falling back to plain text: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      return { messageId: await sendChunked(target.peerId, text, inline) };
     },
 
     listAccountIds(): string[] {

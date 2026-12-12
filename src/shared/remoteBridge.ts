@@ -31,6 +31,12 @@ export interface BridgeSessionState {
   sessionId: string;
   /** running | idle —— GUI 引擎视角的事实。 */
   running: boolean;
+  /**
+   * 上一回合以「可续跑的暂停」收场（Esc/⏹ 第一段、/stop 第一段）。
+   * 磁盘事件看不出暂停与正常落定的区别，手机端要让用户看到「可以叫它
+   * 继续」的只有 GUI 这个事实源。
+   */
+  paused?: boolean;
   /** 当前工具名（跑动中才有；给 /sessions 列表的「正在跑什么」）。 */
   toolNow?: string;
   /** 当前回合第几步（工具调用计数）。 */
@@ -41,14 +47,15 @@ export interface BridgeSessionState {
 
 /** 投影帧：kind 决定通道出站的可靠性档位。 */
 export interface BridgeFrame {
-  kind: 'status' | 'tool' | 'turn' | 'error';
+  /** notice = 必须送达的状态转折（暂停/需要接手的时刻），不随进度帧丢弃。 */
+  kind: 'status' | 'tool' | 'turn' | 'error' | 'notice';
   /** 投影后的人类可读文本（已含状态 emoji 与安全摘要纪律）。 */
   text: string;
 }
 
-/** 投影帧 → 出站消息 kind：turn/error 可靠，status/tool 可丢。 */
+/** 投影帧 → 出站消息 kind：turn/error/notice 可靠，status/tool 可丢。 */
 export function frameToOutboundKind(frame: BridgeFrame): 'progress' | 'notice' {
-  return frame.kind === 'turn' || frame.kind === 'error' ? 'notice' : 'progress';
+  return frame.kind === 'turn' || frame.kind === 'error' || frame.kind === 'notice' ? 'notice' : 'progress';
 }
 
 // ---------- 工具行格式化 ----------
@@ -156,7 +163,7 @@ export class BridgeProjector {
   }
 
   /** 回合终局帧（Completed/Interrupted 由调用方分流后传进来，正文走 projectTurnText）。 */
-  turnFrame(kind: 'turn' | 'error' | 'status', text: string): BridgeFrame {
+  turnFrame(kind: 'turn' | 'error' | 'status' | 'notice', text: string): BridgeFrame {
     this.toolNow = undefined;
     return { kind, text };
   }

@@ -75,7 +75,7 @@ pure channels approve <CODE>   # 在本地（能读到 ~/.pure 的人）批准
 批准后再发消息即进入正常对话。已批准名单在 `~/.pure/channels/peers.json`（0600）。
 群聊默认只在 **@机器人** 时响应（`groupPolicy.mentionRequired: true`）。
 
-## 4. 接入飞书 / 钉钉
+## 4. 接入飞书 / 钉钉 / 企业微信
 
 密钥不写进 channels.json：`*Ref` 指向 `~/.pure/secrets.json` 的同名槽位
 （`{"feishu.appSecret": "xxx"}`），文件权限保持 0600。
@@ -91,6 +91,11 @@ pure channels approve <CODE>   # 在本地（能读到 ~/.pure 的人）批准
       "enabled": true,
       // robotCode 可省（优先从入站消息取；发图片需要它）；卡片实例更新未实现，降级为只发最终结果
       "accounts": { "main": { "clientId": "ding_xxx", "clientSecretRef": "dingtalk.clientSecret" } }
+    },
+    "wecom": {
+      "enabled": true,
+      // 智能机器人「长连接」：botId + 长连接 Secret（管理后台的 Secret，不是自建应用的 CorpSecret）
+      "accounts": { "main": { "botId": "aib_xxx", "secretRef": "wecom.botSecret" } }
     }
   }
 }
@@ -100,9 +105,13 @@ pure channels approve <CODE>   # 在本地（能读到 ~/.pure 的人）批准
 |:---|:---|:---|
 | 飞书 | 开放平台建**自建应用**，开「长连接」事件订阅（`im.message.receive_v1`），给机器人 `im:message` 读写与 `im:image` 权限 | **无需公网 IP** |
 | 钉钉 | 开放平台建**企业内部应用**，启用机器人 + Stream 模式 | **无需公网 IP** |
+| 企业微信 | 管理后台建**智能机器人**，取 BotID 与长连接 Secret，开启「长连接/主动消息」；无需 EncodingAESKey | **无需公网 IP** |
 | webchat | 无 | 仅本机/内网 |
 
-三家都是 WebSocket 长连接出站，gateway 不需要域名、证书与端口暴露。
+四家都是 WebSocket 长连接出站，gateway 不需要域名、证书与端口暴露。
+企业微信支持纯文本 / markdown（可带 GFM 表格与模板卡片按钮）与**流式输出**：每轮就在回调
+`req_id` 上开一条 stream 气泡（占位即 5 秒首响），进度快照原位全量替换，收尾 `finish:true`；
+主动推送/超过 5 分钟没有新鲜回调时自动退回 markdown 消息。媒体附件（AES 解密）仍未接。
 改完配置重启 gateway 即生效（缺凭据只 warn 跳过该通道，不影响其它通道）。
 
 ## 5. 权限默认值（务必读一遍）

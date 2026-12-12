@@ -361,7 +361,9 @@ export class SessionSidebar {
       // that was superseded mid-render left the host 'pending' (partial
       // content, no completion) — rebuild it from disk like a cold session so
       // returning shows the full transcript, not a half-rendered column.
-      if (opened.host.dataset.restored === 'pending') {
+      // 手机遥控起的后台会话也标 pending（历史只在控制器里、没渲染过）；它正
+      // 在跑时绝不重建——整屏重建会把在飞回合的转写冲掉。
+      if (opened.host.dataset.restored === 'pending' && !opened.controller.isStreaming()) {
         // fall through to the cold rebuild path below
       } else {
         if (this.isLoadStale(seq, switchSeq)) return;

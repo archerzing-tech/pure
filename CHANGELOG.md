@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.6
+
+**手机遥控监督闭环落地，企业微信长连接与 Telegram 富消息补齐**
+
+手机不再只是收回答的窗口：聊天里问「有哪些会话在跑」即可拿到列表，列表带平台按钮（飞书卡片 action、Telegram inline keyboard、企微模板卡片），点一下等于手打 `/attach <sessionId>`。附着后进入监督——桌面跑动中发消息就是插话，暂停/空闲时发「继续」就是新回合；暂停态只认 GUI 上报的事实（磁盘事件里暂停与正常落定同形），冷会话先回灌存档再指挥，且全程不切换桌面当前视图。自然语言入口整句锚定，「看 2 / 退出 / 让 2 继续」都走同一条命令解析，带谓词的正经需求仍落回 agent。
+
+新增企业微信「智能机器人」长连接适配器（BotID + Secret，无需公网回调与 EncodingAESKey）：出站 `aibot_send_msg` 主动推送，正文 markdown 支持 GFM 表格并按 6000 字符分片，按钮走 `button_interaction` 模板卡片（`event_key` 即命令原文），回答流式走 `aibot_respond_msg` 的 stream 气泡——首帧挂在回调 `req_id` 上占位以满足 5 秒首响，后续节流快照原位全量替换，final `finish:true` 收尾；没有新鲜回调或气泡过期时回退普通 markdown，内容不丢。会话列表按 `markdownTables` 能力分流，只有声明支持的通道才用表格排版。
+
+Telegram 的最终回答改用 Rich Messages（GFM + 表格 + 32k 字符），通知与审批保持纯文本以免被误解析；超长或服务端不支持时回退原有分片纯文本。
+
+验证：`bun run typecheck` 通过；`bun test src/channels src/adapter/channels src/ui/__tests__/chat.test.ts` 472 pass；`bun run lint:conventions` 通过；`bun run verify:channel-feishu` 在 mock transport + 真实遥控桥/RemoteControl 上跑通「列表 → 按钮 attach → 暂停中 /status → 继续 inject → 回合终点推送 → /stop」。真实飞书与企业微信机器人仍未做真机联调（缺凭据），企业微信媒体附件（aeskey AES 解密）未接。
+
 ## v4.13.5
 
 **GitHub 下载加速多途径化，并只认实测网络现状、不认地区**

@@ -122,6 +122,8 @@ export class Gateway {
             this.bridge.publish({ type: 'inject', msgId: `inj_${this.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, sessionId, text });
           },
           guiLive: () => this.bridge?.liveSessions() ?? [],
+          // 能力驱动排版：markdown 支持表格的通道（如企微智能机器人）列表用表格。
+          capabilitiesFor: (id) => options.registry.get(id)?.capabilities,
         })
       : undefined;
     this.broker = new ChannelApprovalBroker(

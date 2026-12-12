@@ -44,14 +44,28 @@ export interface TelegramTransportHandlers {
   log(message: string): void;
 }
 
+export interface TelegramInlineButton {
+  label: string;
+  /** 回调数据（点击后作为入站文本回到适配器；源为按钮的斜杠命令）。 */
+  data: string;
+}
+
 export interface TelegramTransport {
   start(handlers: TelegramTransportHandlers): Promise<void>;
   stop(): Promise<void>;
-  /** 发一条文本到 chat.id。返回平台 message_id（十进制字符串）。 */
-  sendText(chatId: string, text: string): Promise<string>;
+  /** 发一条文本到 chat.id。buttons 非空时附 inline_keyboard。返回平台 message_id。 */
+  sendText(chatId: string, text: string, buttons?: TelegramInlineButton[]): Promise<string>;
+  /**
+   * 富消息（Rich Messages，2026-06 起 Bot API）：GFM + 表格 + 32k 字符。
+   * 旧版 Bot API / 自建服务器可能没有这个方法——适配器必须在失败时回退到
+   * sendText，不能让一条回答因为渲染升级而丢失。
+   */
+  sendRich?(chatId: string, markdown: string, buttons?: TelegramInlineButton[]): Promise<string>;
 }
 
 export interface TelegramAdapterOptions {
   accountId?: string;
   transport: TelegramTransport;
+  log?: (message: string) => void;
 }
+

@@ -2,7 +2,7 @@
 
 > 配套文档：`docs/channel-gateway-design.md`（总体架构、会话路由、安全模型、渲染降级）
 > 本文只讲国内三家的**真实接入机制**与由此产生的设计修订。
-> 状态：设计稿；**飞书与钉钉适配器已实现**（`src/adapter/channels/feishu/`、`src/adapter/channels/dingtalk/`，官方 SDK 动态 import，验收 `bun run verify:channel-feishu` / `verify:channel-dingtalk` 走 mock transport）。企业微信仍为设计稿，标注「待实测」的条目在实现前必须真机核对，不要照抄。
+> 状态：**三家适配器均已实现**：飞书/钉钉（`src/adapter/channels/feishu/`、`src/adapter/channels/dingtalk/`，官方 SDK 动态 import，验收 `bun run verify:channel-feishu` / `verify:channel-dingtalk` 走 mock transport）；企业微信（`src/adapter/channels/wecom/`，内联长连接 transport，无需 SDK，单测覆盖订阅/回调/发送/凭据拒绝；流式走 `aibot_respond_msg` 的 `stream` 帧，与 `sendMarkdown` 可互相兜底）。企业微信的媒体附件仍未接（标「待实测」的协议条目在启用前必须真机核对），文档其余按设计保留。
 
 ## 0. 结论摘要
 
