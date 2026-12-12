@@ -1253,6 +1253,12 @@ describe('download_file · S2 单请求改写（GUI 侧镜像重试）', () => {
     // auto 模式读 netRoute 学习表直连死活（模块级单例），前组用例记下的
     // github 失败会让本组的「无证据直连先行」翻成镜像先行。
     resetLearnedRoutes();
+    // 还读网络账本：posture 在 netRoute 无结论时把账本 host 统计当第二证据
+    // 源，慢直连样本（headersEwma 超阀）同样判「镜像先行」。Windows 上进程内
+    // 跨文件顺序不同，别的用例（或别的文件）先记下的 github.com 慢样本会漏到
+    // 本组——2026-12-12 CI windows job 两个「无证据/直连先行」用例就是这样
+    // 翻面的。只清学习表不够，账本必须一并清零（两处算同一份证据面）。
+    resetNetLedgerForTests();
   });
 
   const NPM = 'https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz';

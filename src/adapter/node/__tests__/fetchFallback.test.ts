@@ -17,6 +17,7 @@ import {
   hostMatchesNoProxy,
   resolveEnvProxy,
 } from '../fetchFallback';
+import { resetLearnedRoutes } from '../../../shared/netRoute';
 
 /** Build a minimal single-page PDF whose content stream holds `content`. */
 function buildPdf(content: string): Uint8Array {
@@ -134,6 +135,11 @@ describe('CLI 出口代理路由（定义在 shared/cliFetch，三处调用点�
   beforeEach(() => {
     saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     setEnv({});
+    // 出口枚举走 netRoute.resolveNetRoute，学习表是进程级模块状态：同一次
+    // bun test 里别的文件若把 cohere.ai 学成「直连可用」，本组「代理优先主机
+    // 第一跳就是代理」就会翻成直连（2026-12-12 本地全量跑出过一次，单跑本
+    // 文件不复现）。显式清零，让断言只依赖本用例自己设的证据。
+    resetLearnedRoutes();
   });
 
   afterEach(() => {
