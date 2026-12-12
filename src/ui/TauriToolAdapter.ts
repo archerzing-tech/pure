@@ -35,7 +35,8 @@ import { installDesktopControl } from '../shared/desktopToolkit';
 import { blockedHostMessage, contentStatusFromMessage, detectHijack, hijackReason, hostBlocked, isNetworkError, netFailureHint, recordNetFailure, recordNetSuccess } from '../shared/netGuard';
 import { primaryRewrite } from '../shared/sourceRewrite';
 import { githubAutoMirrorFirst, githubDownloadAttempts, githubFallbackPrefixes, githubAllPathsDeadNotice, githubMirrorLadderPrefixes, isAlreadyMirrored, isGithubDownloadUrl, mirrorIsDead, normalizeGithubMirrorKey, recordMirrorOutcome, unwrapGithubMirrorUrl } from '../shared/githubAccel';
-import { netRouteProxyPair, netRouteSurfacePair, recordNetOutcome, recordNetSurfaceOutcome, unblockAttemptsBeforeMirror, type NetRoutePair } from '../shared/netRoute';
+import { netRouteProxyPair, netRouteSurfacePair, recordNetOutcome, recordNetSurfaceOutcome, unblockAttemptsBeforeMirror, directLatencyEmaOf, type NetRoutePair } from '../shared/netRoute';
+import { formatNetworkPostureLine, networkPosture } from '../shared/network/posture';
 import { destFromUrl } from '../shared/network/dest';
 import { recordAttempt, type Destination } from '../shared/network/ledger';
 // 换源工具的 GUI 侧接线。mirrorSources 是纯数据 + 纯函数，没有 node:* 依赖，
@@ -704,7 +705,11 @@ export class TauriToolAdapter implements ToolAdapter {
           },
         },
       });
-      const text = humanReadable ? renderProbeReportForHuman(report) : renderProbeReport(report);
+      const baseText = humanReadable ? renderProbeReportForHuman(report) : renderProbeReport(report);
+      // 本次探测只是「这一跳」的读数；末尾附一行学习表里的历史现状，让模型
+      // 能区分「从没通过」与「刚才还活着、是这一次抽风」。只读格式化，
+      // 不改上面的结论，也不触发新的探测。
+      const text = `${baseText}\n${formatNetworkPostureLine(networkPosture(target, { proxyUrl: this.proxyUrl || undefined }, Date.now(), directLatencyEmaOf))}`;
       // 不可达不是「工具坏了」：success:true 让模型读到归因，而不是把它当成
       // 需要重试的执行错误（与 CLI 侧同一处理）。
       return { id: toolId, toolName, result: text, success: true, duration: Date.now() - start };

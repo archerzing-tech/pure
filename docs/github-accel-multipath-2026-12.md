@@ -1,6 +1,8 @@
 # GitHub 加速多途径与运行时自适应（2026-12-12）
 
-> 状态：已落地代码，未发布。锚点：西安·中国移动实测（本机即大陆网络）两轮。
+> 状态：主体已落地代码并提交（`7302935` 多途径 + `685aab1` 去区域化），
+> 第二消费面（diagnose 附行）随后跟进，未发布。锚点：西安·中国移动实测
+> （本机即大陆网络）两轮。
 > 关联：`docs/network-layer-design-2026-11.md` 第六节矩阵（updater / install_cli
 > 路由外缺口）；`src/shared/githubAccel.ts`、`src/shared/netRoute.ts`、
 > `src/shared/mirrorSources.ts`。
@@ -77,6 +79,15 @@ reasons 判据短语），供一切「先试哪条路」的决策面共用——
 GitHub 判定顺序为：直连死→镜像先行、直连活→短路返回、代理活→直连
 先行、慢直连→镜像先行、无证据→直连先行。`netRoute.ts` 新增只读读口
 `directLatencyEmaOf` / `proxyLatencyEmaOf` 供 posture 消费双路 EMA。
+
+第二个消费面已落地（2026-12-12）：双端 `diagnose_network` 在探测报告末尾
+附一行 posture 格式化摘要（`formatNetworkPostureLine`，两端同一格式化器、
+同一口径）——本次探测是「这一跳」的读数，那一行是学习表/账本里的历史读数，
+互补而不互相覆盖；只读拼接，不改探测行为、不改任何结论。GUI 传宿主配置
+的代理；CLI 侧没有集中代理字段（走 `cliFetch` 环境代理），代理面如实
+unknown。LLM / web_fetch 选路脑（`resolveNetRoute` / `runRouted`）与 Rust
+侧 `install_cli` 各有自己的选路，暂不强接——强接等于把现状判断塞进已有
+决策面，收益未证、回归面大。
 
 ## 未做 / 待办
 

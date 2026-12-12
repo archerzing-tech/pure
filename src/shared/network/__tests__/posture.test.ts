@@ -89,3 +89,32 @@ describe('networkPosture · 代理面', () => {
     expect(p.direct).toBe('alive');
   });
 });
+
+describe('formatNetworkPostureLine · 诊断报告用的一行摘要', () => {
+  it('无样本：直连/代理都如实 unknown，并把「无样本」写在判据里', () => {
+    const line = postureMod.formatNetworkPostureLine(postureMod.networkPosture(GH));
+    expect(line).toContain('网络现状（实测）:');
+    expect(line).toContain('直连=unknown');
+    expect(line).toContain('代理=unknown');
+    expect(line).toContain('无样本');
+  });
+
+  it('慢直连带响应头 EMA（取整毫秒）；直连死 + 代理死时两面都报 dead', () => {
+    ledger.recordAttempt(
+      { key: GH, class: 'vcs', idempotent: true, replayable: true, mirrorable: false, expect: 'bytes' },
+      { transport: 'direct', ok: true, ms: 9000.4, msScope: 'headers' },
+    );
+    const slow = postureMod.formatNetworkPostureLine(postureMod.networkPosture(GH));
+    expect(slow).toContain('直连=slow');
+    expect(slow).toContain('响应头EMA≈9000ms');
+    expect(slow).toContain('direct-slow-ledger');
+    ledger.resetNetLedgerForTests();
+    netRoute.recordNetOutcome(GH, 'direct', false);
+    netRoute.recordProxyProbe(P, false);
+    const dead = postureMod.formatNetworkPostureLine(postureMod.networkPosture(GH, { proxyUrl: P }));
+    expect(dead).toContain('直连=dead');
+    expect(dead).toContain('代理=dead');
+    expect(dead).toContain('direct-dead');
+    expect(dead).toContain('proxy-dead');
+  });
+});

@@ -159,3 +159,18 @@ export function networkPosture(
     reasons,
   };
 }
+
+/**
+ * 把一份现状快照压成一行人眼可读的摘要，供诊断报告等展示面直接拼接。
+ * 为什么单独做格式化而不是让每个消费面自己拼：诊断报告（GUI/CLI 两端）、
+ * 设置面板、日志各自拼一份，措辞就会漂移成几套互相矛盾的现状说法——
+ * 现状识别只有一个模块，出口也只该有一个。纯函数：只读快照、不发探测、
+ * 不改判定；无样本时 reasons 为空就直说「无样本」，unknown 与 dead 的
+ * 区别在这一行里也必须看得出来（没测过 ≠ 测过且死）。
+ */
+export function formatNetworkPostureLine(posture: NetworkPosture): string {
+  const ema = posture.directLatencyEmaMs ?? posture.ledgerDirectEmaMs;
+  const emaText = ema !== undefined ? ` 响应头EMA≈${Math.round(ema)}ms` : '';
+  const reasons = posture.reasons.length > 0 ? posture.reasons.join(', ') : '无样本';
+  return `网络现状（实测）: 直连=${posture.direct}${emaText} 代理=${posture.proxy}（判据：${reasons}）`;
+}

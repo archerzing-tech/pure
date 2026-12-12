@@ -976,6 +976,10 @@ describe('GUI 侧 diagnose_network 工具执行', () => {
       expect(result.success).toBe(true);
       const text = String(result.result);
       expect(text).toContain('可达');
+      // 报告末尾恒附 posture 一行（学习表历史读数，只读）；无样本时如实 unknown。
+      expect(text).toContain('网络现状（实测）:');
+      expect(text).toContain('直连=unknown');
+      expect(text).toContain('无样本');
       // HTTP 通了但 TCP/TLS 没查：置信度只能是 medium，且能力自陈必须出现。
       expect(text).toContain('[SKIP] TCP');
       expect(text).toContain('[SKIP] TLS');
@@ -1023,6 +1027,7 @@ describe('GUI 侧 diagnose_network 工具执行', () => {
       const text = String(result.result);
       expect(text).toContain('DNS 正常');
       expect(text).toContain('劫持');
+      expect(text).toContain('网络现状（实测）:');
       expect(text).toContain('修复建议');
       expect(text).not.toContain('可达（四步全过）');
     } finally {

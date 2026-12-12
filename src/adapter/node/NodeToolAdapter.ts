@@ -31,7 +31,7 @@ import { blockedHostMessage, detectResponseHijack, hijackErrorMessage, hostBlock
 import { primaryRewrite } from '../../shared/sourceRewrite';
 import { formatBaselineFindings, pageBaselineCheck } from '../../shared/pageBaselineCheck';
 import { condenseToolBody, type SummarizeForExtract } from '../../shared/webExtract';
-import { recordNetOutcome, unblockAttemptsBeforeMirror } from '../../shared/netRoute';
+import { recordNetOutcome, unblockAttemptsBeforeMirror, directLatencyEmaOf } from '../../shared/netRoute';
 import { stripAnsi } from '../../shared/ansi';
 import { stripPowerShellStartupProgress } from '../../shared/powershellOutput';
 import { BACKGROUND_LOG_MISS_HINT, buildBackgroundLaunchPlan, buildBackgroundResult, buildWrapperScript, isBackgroundLogPath } from '../../shared/backgroundCommand';
@@ -63,6 +63,7 @@ import { switchPackageSource } from '../../shared/node/sourceSwitcher';
 import type { TrustTier } from '../../shared/mirrorSources';
 import { destFromUrl } from '../../shared/network/dest';
 import { recordAttempt } from '../../shared/network/ledger';
+import { formatNetworkPostureLine, networkPosture } from '../../shared/network/posture';
 import { TypeDiagnosticsService, formatTypeDiagnostics } from './typeDiagnostics';
 
 /** Windows has no POSIX shell (`sh`) or `diff` binary — PowerShell / Git for
@@ -3060,9 +3061,14 @@ export class NodeToolAdapter implements ToolAdapter {
         exitPathNote: 'TCP/TLS 为直连拨号（不经应用代理）；DNS/DoH 与 HTTP 走应用出口路由（含代理）',
         deps: { fetchImpl: ((input: any, init?: RequestInit) => cliFetch(String(input), init ?? {})) as unknown as typeof fetch },
       });
-      const text = args.humanReadable
+      const baseText = args.humanReadable
         ? renderProbeReportForHuman(report)
         : renderProbeReport(report);
+      // 末尾附一行实测现状（与 GUI 同一格式化器同一口径）：本次探测是这一跳
+      // 的读数，这一行是学习表/账本里的历史读数，两者互补而不互相覆盖。CLI
+      // 侧没有集中的代理配置字段（走 cliFetch 的环境代理），所以代理面如实
+      // unknown，不假装读过。
+      const text = `${baseText}\n${formatNetworkPostureLine(networkPosture(target, {}, Date.now(), directLatencyEmaOf))}`;
       // 不可达不是「工具坏了」：用 success:true + 结构化结论返回，让模型读到
       // 归因而不是把它当成需要重试的执行错误。
       return this.okResult('diagnose_network', text, start);
