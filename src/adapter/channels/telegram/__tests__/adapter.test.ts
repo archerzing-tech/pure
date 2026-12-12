@@ -7,6 +7,7 @@ interface MockTransport extends TelegramTransport {
   handlers?: TelegramTransportHandlers;
   texts: Array<{ chatId: string; text: string; buttons?: TelegramInlineButton[] }>;
   rich: Array<{ chatId: string; text: string; buttons?: TelegramInlineButton[] }>;
+  images: Array<{ chatId: string; name: string; bytes: number }>;
   richFails?: boolean;
 }
 
@@ -14,6 +15,7 @@ function mockTransport(): MockTransport {
   const transport: MockTransport = {
     texts: [],
     rich: [],
+    images: [],
     async start(handlers) { transport.handlers = handlers; },
     async stop() {},
     async sendText(chatId, text, buttons) { transport.texts.push({ chatId, text, buttons }); return `tg_t${transport.texts.length}`; },
@@ -21,6 +23,10 @@ function mockTransport(): MockTransport {
       if (transport.richFails) throw new Error('sendRichMessage not supported');
       transport.rich.push({ chatId, text, buttons });
       return `tg_r${transport.rich.length}`;
+    },
+    async sendImage(chatId, image, name) {
+      transport.images.push({ chatId, name, bytes: image.length });
+      return `tg_i${transport.images.length}`;
     },
   };
   return transport;
@@ -43,8 +49,16 @@ describe('telegram capabilities', () => {
     expect(caps.markdown).toBe('none');
     // 遥控列表改用内联键盘（审批仍走文字双轨：send 里按 kind 分流）。
     expect(caps.buttons).toBe(true);
+    expect(caps.media.images).toBe(true);
+    // 出站图片由 transport 是否实现 sendImage 决定（默认无实现时如实 false）。
     expect(caps.canDeliverImages).toBe(false);
     expect(caps.requiresMentionInGroup).toBe(true);
+  });
+
+  it('enables image delivery only when the transport implements sendImage', () => {
+    const { adapter } = setup();
+    expect(adapter.capabilities.canDeliverImages).toBe(true);
+    expect(adapter.capabilities.media.images).toBe(true);
   });
 });
 
@@ -134,6 +148,18 @@ describe('telegram adapter', () => {
     expect(transport.texts).toHaveLength(1);
     expect(transport.texts[0].text).toContain('要执行 rm -rf 吗');
     expect(transport.texts[0].text).toContain('回复 y 批准 / n 拒绝 / a 本次会话总是允许');
+  });
+
+  it('delivers attachments via sendImage and returns the last image id', async () => {
+    const { adapter, transport } = setup();
+    const result = await adapter.send({ accountId: 'main', peerId: '42', peerKind: 'dm' }, {
+      kind: 'final',
+      text: '',
+      attachments: [{ name: 'diagram-1.png', mimeType: 'image/png', data: new Uint8Array([1, 2, 3]) }],
+    });
+    expect(transport.texts).toHaveLength(0);
+    expect(transport.images).toEqual([{ chatId: '42', name: 'diagram-1.png', bytes: 3 }]);
+    expect(result.messageId).toBe('tg_i1');
   });
 
   it('listAccountIds reports the configured account', () => {

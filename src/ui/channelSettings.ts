@@ -14,7 +14,7 @@
 // gateway 无需重启即生效（零命令行）。
 import { isTauriRuntime, loadTauriCore } from '../shared/tauri';
 import { homeDir, join } from '@tauri-apps/api/path';
-import { parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
+import { channelHasHttpVerify, parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
 import { t } from '../shared/i18n';
 
 export interface ChannelAccountDraft {
@@ -29,7 +29,7 @@ export interface ChannelAccountDraft {
 type Draft = Partial<ChannelAccountDraft>;
 
 interface ChannelSpec {
-  id: 'feishu' | 'dingtalk' | 'qq' | 'telegram' | 'webchat';
+  id: 'feishu' | 'dingtalk' | 'qq' | 'telegram' | 'wecom' | 'webchat';
   name: string;
   icon: string;
   fields: { key: keyof ChannelAccountDraft; label: string; placeholder: string; secret?: boolean }[];
@@ -51,6 +51,7 @@ const SECRETS_KEY: Partial<Record<ChannelSpec['id'], string>> = {
   dingtalk: 'dingtalk.clientSecret',
   qq: 'qq.appSecret',
   telegram: 'telegram.botToken',
+  wecom: 'wecom.botSecret',
 };
 
 const SPECS: ChannelSpec[] = [
@@ -68,7 +69,7 @@ const SPECS: ChannelSpec[] = [
     status: 'implemented',
     onboarding: {
       fieldsLabel: 'App ID + App Secret',
-      nextStep: '在飞书里给机器人发条消息，首次会收到配对码——在下方批准即可开始对话',
+      nextStep: '开通后直接在飞书里给机器人发条消息即可对话，无需配对批准',
       consoleUrl: 'https://open.feishu.cn/app',
     },
   },
@@ -87,7 +88,7 @@ const SPECS: ChannelSpec[] = [
     status: 'implemented',
     onboarding: {
       fieldsLabel: 'Client ID (AppKey) + Client Secret (AppSecret)',
-      nextStep: '在钉钉里给机器人发条消息，首次会收到配对码——在下方批准即可开始对话',
+      nextStep: '开通后直接在钉钉里给机器人发条消息即可对话，无需配对批准',
       consoleUrl: 'https://open-dev.dingtalk.com/',
     },
   },
@@ -104,7 +105,7 @@ const SPECS: ChannelSpec[] = [
     status: 'implemented',
     onboarding: {
       fieldsLabel: 'AppID + AppSecret',
-      nextStep: '在 QQ 里加机器人为好友并发条消息，首次会收到配对码——在下方批准即可开始对话',
+      nextStep: '开通后直接在 QQ 里加机器人为好友并发条消息即可对话，无需配对批准',
       consoleUrl: 'https://q.qq.com/',
     },
   },
@@ -121,8 +122,25 @@ const SPECS: ChannelSpec[] = [
     status: 'implemented',
     onboarding: {
       fieldsLabel: 'Bot Token',
-      nextStep: '在 Telegram 里给机器人发条消息，首次会收到配对码——在下方批准即可开始对话',
+      nextStep: '开通后直接在 Telegram 里给机器人发条消息即可对话，无需配对批准',
       consoleUrl: 'https://t.me/BotFather',
+    },
+  },
+  {
+    id: 'wecom',
+    name: '企业微信',
+    icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 9v10M16 9v10"/></svg>',
+    fields: [],
+    guide: [
+      '企业微信客户端「工作台 → 智能机器人 → 创建 → 手动创建」',
+      '机器人配置里开启「长连接」/ API 模式，复制 BotID 与长连接 Secret（管理后台的 Secret，不是自建应用的 CorpSecret）',
+      '长连接接入（无需公网 IP / 回调域名）；凭据没有 HTTP 探活端点，开通后靠网关连接结果确认',
+    ],
+    status: 'implemented',
+    onboarding: {
+      fieldsLabel: 'BotID + 长连接 Secret',
+      nextStep: '开通后直接在企业微信里给智能机器人发条消息即可对话，无需配对批准',
+      consoleUrl: 'https://work.weixin.qq.com/',
     },
   },
   {
@@ -199,16 +217,19 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
   async function renderAll(): Promise<void> {
     const cfg = await readChannelsFile();
     cfg.channels = cfg.channels ?? {};
+    // 卡片头待批准徽章要看 pending 全表——一次读、按通道分桶，
+    // 免得每张卡各读一遍盘。
+    const pendingCounts = await countPendingPairings();
     wrap.replaceChildren();
     for (const spec of SPECS) {
-      wrap.appendChild(await buildCard(spec, cfg, () => {
+      wrap.appendChild(await buildCard(spec, cfg, pendingCounts, () => {
         expandedId = undefined;
         void renderAll();
       }));
     }
   }
 
-  async function buildCard(spec: ChannelSpec, cfg: ChannelsFile, onDone: () => void): Promise<HTMLElement> {
+  async function buildCard(spec: ChannelSpec, cfg: ChannelsFile, pendingCounts: Map<string, number>, onDone: () => void): Promise<HTMLElement> {
     const entry = cfg.channels![spec.id] ?? {};
     const account = Object.values(entry.accounts ?? {})[0] ?? {};
     const secretKey = SECRETS_KEY[spec.id];
@@ -236,6 +257,14 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
     badge.textContent = spec.status === 'planned'
       ? t('channel.planned')
       : enabled ? t('channel.badgeOn') : t('channel.badgeOff');
+    // 待批准徽章挂在卡片头：用户在平台发完消息回到设置页，没展开卡
+    // 也得一眼看到「有人等批准」——展开体内才提示等于没提示。
+    const pendingBadge = document.createElement('span');
+    pendingBadge.className = 'channel-badge channel-badge-pending';
+    const pendingHere = pendingCounts.get(spec.id) ?? 0;
+    if (pendingHere > 0) {
+      pendingBadge.textContent = t('channel.pairingPendingBadge').replace('{n}', String(pendingHere));
+    }
     if (spec.status !== 'planned' && secretKey) {
       void secretGet(secretKey).then((v) => {
         // 已启用 + 密钥在位 = 开通完成态（一键开通只产生这种组合——凭据
@@ -252,7 +281,7 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
     chevron.className = 'channel-chevron';
     chevron.textContent = '▾';
 
-    head.append(icon, name, badge, chevron);
+    head.append(icon, name, badge, pendingBadge, chevron);
 
     // 启用开关单独一层：点它不触发展开/收起。
     const toggleWrap = document.createElement('label');
@@ -377,19 +406,23 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
             setLine(t('channel.onboarding'), 'busy');
             try {
               // 探活先行：凭据被拒/网络不通都不写盘，结果行明说原因。
-              const verdict = await core.invoke<{ ok: boolean; kind: string; detail: string }>('channel_verify', {
-                platform: spec.id,
-                appId: parsed.primary,
-                appSecret: credentialForPlatform,
-              });
-              if (!verdict?.ok) {
-                if (verdict?.kind === 'network') {
-                  setLine(`${t('channel.onboardNetwork')}（${verdict.detail}）`, 'err');
-                } else {
-                  setLine(`${t('channel.onboardRejected')}：${verdict?.detail ?? ''}。${t('channel.onboardCheckHint')}`, 'err');
+              // 例外：企微等无探活端点的通道跳过探活直写盘，连接成败
+              // 由网关日志反馈（channelHasHttpVerify 同一判断源）。
+              if (channelHasHttpVerify(spec.id as OnboardChannelId)) {
+                const verdict = await core.invoke<{ ok: boolean; kind: string; detail: string }>('channel_verify', {
+                  platform: spec.id,
+                  appId: parsed.primary,
+                  appSecret: credentialForPlatform,
+                });
+                if (!verdict?.ok) {
+                  if (verdict?.kind === 'network') {
+                    setLine(`${t('channel.onboardNetwork')}（${verdict.detail}）`, 'err');
+                  } else {
+                    setLine(`${t('channel.onboardRejected')}：${verdict?.detail ?? ''}。${t('channel.onboardCheckHint')}`, 'err');
+                  }
+                  btn.disabled = false;
+                  return;
                 }
-                btn.disabled = false;
-                return;
               }
               // 凭据有效 → 落盘（secret 0600 + channels.json 保真直改 +
               // 启用开关 + 顶层 enabled 同步）。
@@ -401,17 +434,32 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
                 if (secretOnly) {
                   // token 即密钥：明文只进 secrets.json，通道配置只落指针。
                   acc.tokenRef = secretKey;
+                } else if (spec.id === 'wecom') {
+                  acc.botId = parsed.primary;
+                  acc.secretRef = secretKey;
                 } else {
                   acc[spec.id === 'dingtalk' ? 'clientId' : 'appId'] = parsed.primary;
                   acc[spec.id === 'dingtalk' ? 'clientSecretRef' : 'appSecretRef'] = secretKey;
                 }
                 entry.accounts.main = acc;
               });
-              let okLine = t('channel.onboardOk');
+              // 网关没跑就顺手拉起（gateway_start 同款 Rust 命令）——
+              // 「已保存待启动」是最常见的开通死胡同，自动闭环到「可对话」。
+              const hasVerify = channelHasHttpVerify(spec.id as OnboardChannelId);
+              let okLine = hasVerify ? t('channel.onboardOk') : t('channel.onboardSavedUnverified');
               try {
                 const status = await core.invoke<{ running: boolean; pid_alive: boolean }>('gateway_status');
-                if (!status.running && !status.pid_alive) okLine = t('channel.onboardOkStopped');
-              } catch { /* 状态读不到按「已保存」口径说话，不假装 */ }
+                if (!status.running && !status.pid_alive) {
+                  setLine(t('channel.onboardGatewayStarting'), 'busy');
+                  await core.invoke('gateway_start');
+                  const after = await core.invoke<{ running: boolean; pid_alive: boolean }>('gateway_status');
+                  if (after.running || after.pid_alive) {
+                    okLine = hasVerify ? t('channel.onboardGatewayStarted') : t('channel.onboardGatewayStartedUnverified');
+                  } else {
+                    okLine = t('channel.onboardGatewayStartFailed');
+                  }
+                }
+              } catch { okLine = t('channel.onboardGatewayStartFailed'); }
               setLine(okLine, 'ok');
               badge.className = 'channel-badge channel-badge-on';
               badge.textContent = t('channel.badgeActive');
@@ -507,6 +555,42 @@ export function renderChannelSettings(host: HTMLElement, onChange: () => void): 
     }
     return card;
   }
+
+  async function countPendingPairings(): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    const pending = await readJsonViaTauri('channels/pending-pairings.json');
+    for (const value of Object.values(pending ?? {})) {
+      const entry = value as PendingPairingEntry;
+      if (entry && typeof entry.code === 'string' && typeof entry.channelId === 'string') {
+        counts.set(entry.channelId, (counts.get(entry.channelId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  // 待批准轮询：用户在手机上发完消息回到 PC，卡片上还是「暂无待批准」
+  // 就等于逼他手动收起重展。页面可见时每 3 秒刷卡片头徽章与展开体
+  // 列表；主机脱离 DOM（切走设置页）自动停，不留悬空定时器。
+  const pairingTimer = setInterval(() => {
+    if (!host.isConnected) {
+      clearInterval(pairingTimer);
+      return;
+    }
+    if (document.visibilityState !== 'visible') return;
+    void (async () => {
+      const counts = await countPendingPairings();
+      const heads = wrap.querySelectorAll<HTMLElement>('.channel-card-head');
+      SPECS.forEach((spec, i) => {
+        const pendingEl = heads[i]?.querySelector<HTMLElement>('.channel-badge-pending');
+        const n = counts.get(spec.id) ?? 0;
+        if (pendingEl) pendingEl.textContent = n > 0 ? t('channel.pairingPendingBadge').replace('{n}', String(n)) : '';
+      });
+      if (expandedId) {
+        const listHost = wrap.querySelector<HTMLElement>('.channel-card-open .channel-pairing > div:last-child');
+        if (listHost) await renderPairingList(listHost, expandedId);
+      }
+    })();
+  }, 3000);
 
   void renderAll();
 }

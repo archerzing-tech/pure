@@ -31,7 +31,7 @@ export interface GatewayOptions {
   index: ChannelSessionIndex;
   /** 出站队列落盘路径；省略则纯内存（重启会丢未投递的可靠帧）。 */
   outboxPath?: string;
-  /** 入口信任门（dmPolicy: pairing）。省略则不配对（dm 全部放行）。 */
+  /** 入口信任门（dmPolicy 显式配 pairing/allowlist 时才生效）。省略则不配对（dm 全部放行）。 */
   pairing?: PairingGate;
   /** 审计（默认不落原文）。 */
   audit?: ChannelAuditLog;
@@ -253,7 +253,9 @@ export class Gateway {
 
     const pairing = this.options.pairing;
     if (pairing && event.peer.kind === 'dm') {
-      const policy = this.options.config.channels[event.channelId]?.dmPolicy ?? 'pairing';
+      // 缺省策略 open：用户在平台发条消息即可直接对话，不再多一道配对批准；
+      // 只有用户显式写 dmPolicy: pairing/allowlist 时才走配对门。
+      const policy = this.options.config.channels[event.channelId]?.dmPolicy ?? 'open';
       const check = pairing.check(event.channelId, event.peer.id, policy, event.peer.name);
       if (!check.allowed) {
         if (check.isNew && check.code) {

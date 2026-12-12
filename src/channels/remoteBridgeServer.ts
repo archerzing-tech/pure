@@ -2,8 +2,14 @@
 // 遥控桥网关侧：独立 localhost WS 端点（/internal/bridge），GUI WebView 作为
 // client 连入（docs/remote-session-control-2026-11.md 架构决策 2）。
 // 不挂在 webchat 的 Bun.serve 上——遥控面不得依赖任何通道开关；也不复用
-// health server——那条命只在 webchat 关闭时存在。独立 serve，端口三档退让
-// （port → port+1 → 0 随机），实际端口写发现文件 bridge.json，GUI 靠它连接。
+// health server——那条命只在 webchat 关闭时存在。独立 serve，端口经发现文件
+// bridge.json 下发，GUI 靠它连接。
+// 端口归属（2026-12-12 端口冲突复盘）：gateway.port 这一个端口的归属者只能是
+// webchat 或 cliChannels 健康应答器——Rust 探针与用户页面都打它。桥若也抢同一
+// 端口，启动顺序就决定谁绑得上，后绑者必然失败（真机证据：bridge 先起，
+// webchat 随后绑同端口报 EADDRINUSE，整条 webchat 通道消失）。故桥的 preferred
+// 起点直接错开到 gateway.port + 1000；若仍被真实占用，继续 +1 退让到 +8，
+// 实际绑定端口写进发现文件（那是唯一事实源），不假装桥在主端口上。
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BridgeFrame, BridgeGatewayMessage, BridgeGuiMessage, BridgeSessionState } from '../shared/remoteBridge';
@@ -104,12 +110,16 @@ export function createRemoteBridge(options: RemoteBridgeOptions): RemoteBridge {
 
   return {
     async start() {
-      // 两档退让（port → port+1）。不退随机端口：Bun port:0 的 server.port
-      // 返回 0 而非实际绑定值，发现文件会写错端口。
-      if (await tryBind(options.port)) {
-        boundPort = options.port;
-      } else if (await tryBind(options.port + 1)) {
-        boundPort = options.port + 1;
+      // 主端口 gateway.port 归 webchat/健康应答器，桥从 +1000 起试（见文件头）。
+      // 窗口 8 个：正常环境 +1000 即中；窗口用尽只关遥控投影，不拖累通道主职能。
+      const attempts = 8;
+      for (let i = 0; i < attempts; i++) {
+        const candidate = options.port + 1000 + i;
+        if (candidate > 65535) break;
+        if (await tryBind(candidate)) {
+          boundPort = candidate;
+          break;
+        }
       }
       if (boundPort === null || !server) {
         options.log('bridge: all port attempts failed — remote control projection disabled this run');

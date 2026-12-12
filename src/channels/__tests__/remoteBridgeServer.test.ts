@@ -119,6 +119,36 @@ describe('createRemoteBridge', () => {
     ws.close();
   });
 
+  it('主端口原封不动留给 webchat，桥从 +1000 起', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'pure-bridge-'));
+    const mainPort = portSeq++;
+    // 模拟 webchat 已占住主端口（同机同 host 的第一个绑定者）。
+    const squatter = Bun.serve({ hostname: HOST, port: mainPort, fetch: () => new Response('ok') });
+    try {
+      const bridge = makeBridge(mainPort);
+      const port = await bridge.start();
+      expect(port).toBe(mainPort + 1000);
+      expect(JSON.parse(readFileSync(bridgeDiscoverPath(dir), 'utf8')).port).toBe(mainPort + 1000);
+      // 主端口仍由先到者应答，探针/页面打主端口不受桥影响。
+      const health = await fetch(`http://${HOST}:${mainPort}/healthz`);
+      expect(health.status).toBe(200);
+    } finally {
+      squatter.stop(true);
+    }
+  });
+
+  it('首选桥端口被占时顺延到 +1001，而不是放弃遥控面', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'pure-bridge-'));
+    const mainPort = portSeq++;
+    const squatter = Bun.serve({ hostname: HOST, port: mainPort + 1000, fetch: () => new Response('ok') });
+    try {
+      const bridge = makeBridge(mainPort);
+      expect(await bridge.start()).toBe(mainPort + 1001);
+    } finally {
+      squatter.stop(true);
+    }
+  });
+
   it('stop removes the discover file and kills the server', async () => {
     dir = mkdtempSync(join(tmpdir(), 'pure-bridge-'));
     const bridge = makeBridge(portSeq++);

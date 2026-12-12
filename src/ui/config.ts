@@ -416,7 +416,9 @@ export function defaults(): PureConfig {
     model: '',
     baseURL: '',
     language: 'zh-CN',
-    theme: 'light',
+    // 新装默认暗色：2026-12 起启动基线就是深色，用户显式选过的值仍然优先
+    // （defaults() 只在没有存储值/字段缺失时生效）。
+    theme: 'dark',
     fontSize: 'medium',
     density: 'comfortable',
     toolCardsExpanded: true,

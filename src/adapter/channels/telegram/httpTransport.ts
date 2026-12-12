@@ -212,5 +212,24 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
       if (!res.ok || !res.result) throw new Error(`telegram sendRichMessage failed: ${res.description ?? 'unknown'}`);
       return String(res.result.message_id);
     },
+
+    async sendImage(chatId: string, image: Uint8Array, name: string): Promise<string> {
+      // sendPhoto 走 multipart/form-data 上传字节（Bot API 的文件上传唯一方式）：
+      // photo 字段是文件本体，chat_id 是文本字段。fetch 的 FormData 原生支持
+      // 二进制 Blob，name 进文件名（服务端不依赖扩展名识别图片内容）。
+      const form = new FormData();
+      form.append('chat_id', chatId);
+      form.append('photo', new Blob([image.buffer as ArrayBuffer], { type: 'image/png' }), name);
+      const res = await fetchImpl(`${base}/sendPhoto`, { method: 'POST', body: form });
+      const text = await res.text();
+      let parsed: TelegramApiResponse<{ message_id: number }>;
+      try {
+        parsed = JSON.parse(text) as TelegramApiResponse<{ message_id: number }>;
+      } catch {
+        parsed = { ok: false, description: `HTTP ${res.status} ${text.slice(0, 120)}` };
+      }
+      if (!parsed.ok || !parsed.result) throw new Error(`telegram sendPhoto failed: ${parsed.description ?? 'unknown'}`);
+      return String(parsed.result.message_id);
+    },
   };
 }

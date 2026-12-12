@@ -352,9 +352,10 @@ Telegram 不属于国内三家，但它是本仓第四个 IM 适配器，能力�
 ```ts
 {
   chatTypes: ['dm', 'group'],
-  media: { images: false, audio: false, video: false, files: false },
+  media: { images: true, audio: false, video: false, files: false },
   streaming: 'none',        // 不逐帧编辑；最终回答单独走 Rich Messages
   markdown: 'none',         // sendMessage 不开 parse_mode，避免转义炸消息
+  canDeliverImages: true,   // transport 实现 sendImage（sendPhoto）才宣称；与飞书/钉钉/QQ 同型
   typing: false,
   editMessages: false,
   buttons: true,            // inline keyboard（callback_data ≤ 64 字节）
@@ -363,4 +364,6 @@ Telegram 不属于国内三家，但它是本仓第四个 IM 适配器，能力�
 ```
 
 Rich Messages 只用于 `kind === 'final'` 的回答（GFM 表格、32k 字符）；通知与审批
-保持纯文本，超长或服务端不支持时回退分片纯文本。
+保持纯文本，超长或服务端不支持时回退分片纯文本。出站图片走 Bot API `sendPhoto`
+（multipart 上传），能力声明由 transport 是否实现 `sendImage` 决定，富块
+（chart / svg）按「通道投影优先，`richOutput` 光栅化兜底」真投递 PNG。

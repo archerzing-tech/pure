@@ -167,11 +167,13 @@ export class PairingGate {
   }
 }
 
-/** 未配对来源的固定文案（gateway 只回这一句，不进 agent）。 */
+/** 未配对来源的固定文案（gateway 只回这一句，不进 agent）。
+ *  批准入口在桌面应用「设置 → 频道」卡内一键点，CLI 命令只是无头环境的
+ *  兜底——手机端看到命令文本无从执行，按它找入口反而是死路。 */
 export function pairingNotice(code: string): string {
   return [
     '这是未配对的来源，已挡在 agent 之外。',
-    `请让管理员在本机运行：pure channels approve ${code}`,
+    `请在桌面端 pure 的「设置 → 频道」里批准配对码 ${code}（点一下即可），或在本机运行：pure channels approve ${code}`,
     '批准后这条会话才会开始工作。',
   ].join('\n');
 }

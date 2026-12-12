@@ -61,6 +61,12 @@ export interface TelegramTransport {
    * sendText，不能让一条回答因为渲染升级而丢失。
    */
   sendRich?(chatId: string, markdown: string, buttons?: TelegramInlineButton[]): Promise<string>;
+  /**
+   * 出站图片（Bot API sendPhoto，multipart 上传）：返回平台 message_id。
+   * 适配器据此声明 canDeliverImages——实现即宣称，没实现就如实降级为文本，
+   * 与飞书/钉钉/QQ 的 sendImage 同一接缝语义。
+   */
+  sendImage?(chatId: string, image: Uint8Array, name: string): Promise<string>;
 }
 
 export interface TelegramAdapterOptions {

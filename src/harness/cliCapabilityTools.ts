@@ -15,7 +15,7 @@ import { DYNAMIC_CAPABILITY_TOOL_DEFS, isDynamicCapabilityTool } from '../shared
 import type { DynamicMcpConnectionResult } from '../shared/dynamicCapabilityTools';
 import type { MCPServerConfig } from '../adapter/mcp/MCPTransport';
 import { mcpRegistrySearchUrl, parseMcpRegistryPayload } from '../shared/mcpRegistry';
-import { parseCredentialPaste, verifyChannelCredentials, type OnboardChannelId } from '../shared/channelCredentials';
+import { channelHasHttpVerify, parseCredentialPaste, verifyChannelCredentials, type OnboardChannelId } from '../shared/channelCredentials';
 import { installDesktopControl, type DesktopToolkitDeps } from '../shared/desktopToolkit';
 import { fetchSkillBody, searchHubSkills, splitSkillMarkdown, sanitizeSkillName, normalizeHubRepo, skillContentHash } from '../ui/skillHub';
 import { skillsRootDir, readSkillSidecar, writeSkillSidecar } from '../cliSkillStore';
@@ -261,6 +261,7 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     // telegram 单 token（token 本身即密钥）：secretsKey 存的是 token 本身，
     // channels.json 只落 tokenRef 指针，明文不进通道配置。
     telegram: { secretsKey: 'telegram.botToken', primaryField: 'token', secondaryRefField: 'tokenRef', label: 'Telegram' },
+    wecom: { secretsKey: 'wecom.botSecret', primaryField: 'botId', secondaryRefField: 'secretRef', label: '企业微信' },
   };
 
   /**
@@ -274,7 +275,7 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     const channel = String(args.channel ?? '').trim() as OnboardChannelId;
     const meta = CliCapabilityToolAdapter.CHANNEL_SECRETS[channel];
     if (!meta) {
-      return { id: toolCall.id, toolName: 'configure_channel', error: `configure_channel: channel 必须是 feishu / dingtalk / qq / telegram 之一（收到 "${channel}"）`, success: false, duration: Date.now() - start };
+      return { id: toolCall.id, toolName: 'configure_channel', error: `configure_channel: channel 必须是 feishu / dingtalk / qq / telegram / wecom 之一（收到 "${channel}"）`, success: false, duration: Date.now() - start };
     }
     const credentialsText = String(args.credentials ?? '').trim();
     if (!credentialsText) {
@@ -288,7 +289,7 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     if (!primary || (!secretOnly && !secondary)) {
       const missingHint = secretOnly
         ? '请用户从 @BotFather 复制 bot token（形如 123456:ABC-DEF… 的一段值）。'
-        : `请用户对照平台控制台补齐两段值：${channel === 'dingtalk' ? 'Client ID + Client Secret' : 'AppID + AppSecret'}。`;
+        : `请用户对照平台控制台补齐两段值：${channel === 'dingtalk' ? 'Client ID + Client Secret' : channel === 'wecom' ? 'BotID + 长连接 Secret' : 'AppID + AppSecret'}。`;
       return {
         id: toolCall.id,
         toolName: 'configure_channel',
@@ -298,13 +299,17 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
       };
     }
 
-    // 探活先行：拒绝/网络不通都不写盘。
-    const verdict = await verifyChannelCredentials(channel, primary, secondary, this.verifyFetch);
+    // 探活先行：拒绝/网络不通都不写盘。企微没有 HTTP 探活端点（长连接订阅
+    // 本身即验证），跳过探活直写盘，连接成败靠网关日志反馈——不假装已验证。
+    const hasHttpVerify = channelHasHttpVerify(channel);
+    const verdict = hasHttpVerify
+      ? await verifyChannelCredentials(channel, primary, secondary, this.verifyFetch)
+      : { ok: true as const };
     if (!verdict.ok) {
       const rejectedHint = verdict.kind === 'rejected'
         ? (secretOnly
           ? `${meta.label}凭据被平台拒绝：${verdict.detail}。请在 Telegram 里找 @BotFather /mybots 核对 token（revoke 过旧 token 即失效），核对后再发我一次。没有写入任何配置。`
-          : `${meta.label}凭据被平台拒绝：${verdict.detail}。请回平台控制台核对 ${channel === 'dingtalk' ? 'Client ID/Client Secret' : 'AppID/AppSecret'} 是否配对（secret 重置过旧值即失效），核对后再发我一次。没有写入任何配置。`)
+          : `${meta.label}凭据被平台拒绝：${verdict.detail}。请回平台控制台核对 ${channel === 'dingtalk' ? 'Client ID/Client Secret' : channel === 'wecom' ? 'BotID/长连接 Secret' : 'AppID/AppSecret'} 是否配对（secret 重置过旧值即失效），核对后再发我一次。没有写入任何配置。`)
         : `${meta.label}平台探活失败（网络不通）：${verdict.detail}。配置未写入——请检查本机网络/代理后再试。`;
       return { id: toolCall.id, toolName: 'configure_channel', error: rejectedHint, success: false, duration: Date.now() - start };
     }
@@ -345,6 +350,8 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
       writeFileSync(secretsPath, JSON.stringify(secrets, null, 2), 'utf8');
       try { chmodSync(secretsPath, 0o600); } catch { /* 权限收紧失败不回滚写入 */ }
       entry.enabled = args.enable === false ? false : true;
+      // 默认直接对话：开通不写入 dmPolicy（gateway 缺省 open），不再要配对批准；
+      // 用户手写过的 dmPolicy 原样保留（保真直改，不覆盖已有决策）。
       entry.accounts = accounts;
       channels[channel] = entry;
       cfg.channels = channels;
@@ -360,9 +367,9 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
     const afterLine = gatewayAlive
       ? '网关正在运行，几秒内自动热载生效（无需重启）。'
       : '网关当前未运行——配置已保存，下次启动网关（设置页「启动」或命令行 `pure gateway`）即生效。';
-    const pairingLine = '首次在平台里给机器人发消息会收到一个配对码，把配对码告诉我或运行 `pure channels approve <码>` 即可完成绑定。';
+    const pairingLine = '开通完成——直接在平台里给机器人发消息即可对话，无需配对批准。';
     const result = [
-      `✅ ${meta.label}通道已开通（凭据已通过平台验证）`,
+      hasHttpVerify ? `✅ ${meta.label}通道已开通（凭据已通过平台验证）` : `✅ ${meta.label}通道已开通（凭据已保存；该通道无 HTTP 探活，连接结果以网关日志为准）`,
       afterLine,
       pairingLine,
     ].join('\n');

@@ -16281,6 +16281,13 @@ button svg,
 .channel-badge-on {
   color: var(--accent);
 }
+.channel-badge-pending {
+  color: #d97706;
+  font-weight: 600;
+}
+.channel-badge-pending:empty {
+  display: none;
+}
 .channel-chevron {
   margin-left: auto;
   color: var(--text-secondary);

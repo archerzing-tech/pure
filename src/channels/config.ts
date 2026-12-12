@@ -12,6 +12,7 @@ export interface ChannelAccountConfig {
 
 export interface ChannelEntryConfig {
   enabled: boolean;
+  /** 私信入口策略：缺省 open（直接对话）；显式写 pairing/allowlist 才走配对门。 */
   dmPolicy?: 'pairing' | 'allowlist' | 'open';
   groupPolicy?: 'mention' | 'all' | 'off';
   accounts?: Record<string, ChannelAccountConfig>;

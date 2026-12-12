@@ -39,11 +39,13 @@ describe('Gateway', () => {
   });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-  function makeGateway(record: FakeRecord, specs: BuildSessionSpec[], pairing?: PairingGate, limiter?: PeerRateLimiter) {
+  function makeGateway(record: FakeRecord, specs: BuildSessionSpec[], pairing?: PairingGate, limiter?: PeerRateLimiter, dmPolicy?: 'pairing' | 'allowlist' | 'open') {
     const registry = new ChannelRegistry({ log: () => {} });
     registry.register(fakeAdapter(record));
+    const config = defaultChannelsConfig();
+    if (dmPolicy !== undefined) config.channels = { fake: { enabled: true, dmPolicy } };
     return new Gateway({
-      config: defaultChannelsConfig(),
+      config,
       pairing,
       limiter,
       registry,
@@ -120,7 +122,7 @@ describe('Gateway', () => {
     const record: FakeRecord = { stopped: false, sent: [] };
     const specs: BuildSessionSpec[] = [];
     const gate = new PairingGate({ pendingPath: join(dir, 'pending.json'), peersPath: join(dir, 'peers.json'), log: () => {} });
-    const gateway = makeGateway(record, specs, gate);
+    const gateway = makeGateway(record, specs, gate, undefined, 'pairing');
     await gateway.start();
 
     record.ctx!.onInbound(inbound('dm-1'));
@@ -132,6 +134,20 @@ describe('Gateway', () => {
     record.ctx!.onInbound(inbound('dm-2'));
     await delay(60);
     expect(specs).toHaveLength(1);
+    await gateway.stop();
+  });
+
+  it('routes dms directly when dmPolicy is omitted (default open, no pairing approval)', async () => {
+    const record: FakeRecord = { stopped: false, sent: [] };
+    const specs: BuildSessionSpec[] = [];
+    const gate = new PairingGate({ pendingPath: join(dir, 'pending.json'), peersPath: join(dir, 'peers.json'), log: () => {} });
+    const gateway = makeGateway(record, specs, gate);
+    await gateway.start();
+    record.ctx!.onInbound(inbound('dm-open-1'));
+    await delay(60);
+    expect(specs).toHaveLength(1);
+    expect(record.sent.some((m) => m.text.includes('pure channels approve'))).toBe(false);
+    expect(gate.listPending()).toHaveLength(0);
     await gateway.stop();
   });
 

@@ -5,7 +5,7 @@
 
 import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition, GeneratedImage } from '../shared/types';
 import { homeDir, join as joinPath } from '@tauri-apps/api/path';
-import { parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
+import { channelHasHttpVerify, parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
 import type { Channel } from '@tauri-apps/api/core';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA, isPublicToolName } from '../shared/toolDefs';
 import { runGitTool, type GitToolName } from '../tools/impl/git';
@@ -1579,8 +1579,8 @@ export class TauriToolAdapter implements ToolAdapter {
           // CORS 拦，探测必须住 Rust）→ secret_set + channels.json 保真直改。
           // 探活不过一个字节都不落盘。
           const channel = String(args.channel ?? '').trim();
-          const meta = ({ feishu: { secretsKey: 'feishu.appSecret', primaryField: 'appId', secondaryRefField: 'appSecretRef', label: '飞书' }, dingtalk: { secretsKey: 'dingtalk.clientSecret', primaryField: 'clientId', secondaryRefField: 'clientSecretRef', label: '钉钉' }, qq: { secretsKey: 'qq.appSecret', primaryField: 'appId', secondaryRefField: 'appSecretRef', label: 'QQ' }, telegram: { secretsKey: 'telegram.botToken', primaryField: 'token', secondaryRefField: 'tokenRef', label: 'Telegram' } } as Record<string, { secretsKey: string; primaryField: string; secondaryRefField: string; label: string }>)[channel];
-          if (!meta) return { id: toolCall.id, toolName: name, error: `configure_channel: channel 必须是 feishu / dingtalk / qq / telegram 之一（收到 "${channel}"）`, success: false, duration: Date.now() - start };
+          const meta = ({ feishu: { secretsKey: 'feishu.appSecret', primaryField: 'appId', secondaryRefField: 'appSecretRef', label: '飞书' }, dingtalk: { secretsKey: 'dingtalk.clientSecret', primaryField: 'clientId', secondaryRefField: 'clientSecretRef', label: '钉钉' }, qq: { secretsKey: 'qq.appSecret', primaryField: 'appId', secondaryRefField: 'appSecretRef', label: 'QQ' }, telegram: { secretsKey: 'telegram.botToken', primaryField: 'token', secondaryRefField: 'tokenRef', label: 'Telegram' }, wecom: { secretsKey: 'wecom.botSecret', primaryField: 'botId', secondaryRefField: 'secretRef', label: '企业微信' } } as Record<string, { secretsKey: string; primaryField: string; secondaryRefField: string; label: string }>)[channel];
+          if (!meta) return { id: toolCall.id, toolName: name, error: `configure_channel: channel 必须是 feishu / dingtalk / qq / telegram / wecom 之一（收到 "${channel}"）`, success: false, duration: Date.now() - start };
           const credentialsText = String(args.credentials ?? '').trim();
           if (!credentialsText) return { id: toolCall.id, toolName: name, error: 'configure_channel 需要 credentials——把用户提供的凭据文本原样传入（不要自己拆字段）', success: false, duration: Date.now() - start };
           // telegram 单 token（secretOnly）：token 即全部凭据，完整性只查 primary。
@@ -1590,10 +1590,14 @@ export class TauriToolAdapter implements ToolAdapter {
           const secret = parsed?.secondary ?? '';
           if (!appId || (!secretOnly && !secret)) {
             const missing = [!appId ? meta.primaryField : '', !secretOnly && !secret ? '密钥' : ''].filter(Boolean).join('、');
-            const hint = secretOnly ? '请用户从 @BotFather 复制 bot token。' : '请用户对照平台控制台补齐两段值。';
+            const hint = secretOnly ? '请用户从 @BotFather 复制 bot token。' : channel === 'wecom' ? '请用户在企业微信「工作台 → 智能机器人」里补齐 BotID + 长连接 Secret。' : '请用户对照平台控制台补齐两段值。';
             return { id: toolCall.id, toolName: name, error: `凭据解析不完整（缺 ${missing}）。${hint}`, success: false, duration: Date.now() - start };
           }
-          const verdict = await this.call('channel_verify', { platform: channel, appId, appSecret: secretOnly ? '' : secret }) as { ok: boolean; kind: string; detail: string };
+          // 企微没有 HTTP 探活端点（Rust channel_verify 也没有 wecom 分支）：跳过探活直写盘，连接成败靠网关日志，不假装已验证。
+          const hasHttpVerify = channelHasHttpVerify(channel as OnboardChannelId);
+          const verdict = hasHttpVerify
+            ? await this.call('channel_verify', { platform: channel, appId, appSecret: secretOnly ? '' : secret }) as { ok: boolean; kind: string; detail: string }
+            : { ok: true, kind: '', detail: '' };
           if (!verdict?.ok) {
             const message = verdict?.kind === 'network'
               ? `${meta.label}平台探活失败（网络不通）：${verdict?.detail}。配置未写入——请检查本机网络/代理后再试。`
@@ -1638,8 +1642,8 @@ export class TauriToolAdapter implements ToolAdapter {
           } catch {
             afterLine = '配置已保存；若网关正在运行，稍候自动热载生效。';
           }
-          const pairingLine = '首次在平台里给机器人发消息会收到一个配对码，把配对码告诉我即可完成绑定（频道设置页也能一键批准）。';
-          return { id: toolCall.id, toolName: name, result: `✅ ${meta.label}通道已开通（凭据已通过平台验证）\n${afterLine}\n${pairingLine}`, success: true, duration: Date.now() - start };
+          const pairingLine = '开通完成——直接在平台里给机器人发消息即可对话，无需配对批准。';
+          return { id: toolCall.id, toolName: name, result: `${hasHttpVerify ? `✅ ${meta.label}通道已开通（凭据已通过平台验证）` : `✅ ${meta.label}通道已开通（凭据已保存；该通道无 HTTP 探活，连接结果以网关日志为准）`}\n${afterLine}\n${pairingLine}`, success: true, duration: Date.now() - start };
         }
         case 'read_file': {
           // 图片视觉输入（电脑端操作能力 P2）：扩展名判图片→read_image_file

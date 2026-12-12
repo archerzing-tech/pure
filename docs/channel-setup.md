@@ -26,7 +26,7 @@
   "channels": {
     "webchat": {
       "enabled": true,
-      "dmPolicy": "open"          // 本机自测用 open 免配对；对外建议删掉这行走默认 pairing
+      "dmPolicy": "open"          // 缺省即 open（直接对话）；只有显式配 pairing/allowlist 才走配对门
     }
   },
   "bindings": [
@@ -48,8 +48,8 @@
 > webchat 自带极简页面 + WebSocket，同一端口同时服务页面与 `/ws`。
 
 想在**手机**上用（同一局域网）：把 `gateway.host` 改成 `0.0.0.0`（监听所有网卡，端口不放通公网），
-手机浏览器访问 `http://<电脑局域网 IP>:18790`。webchat 的 `dmPolicy: "open"` 意味着同网段
-任何人都能聊，对外环境删掉这行走默认配对门。
+手机浏览器访问 `http://<电脑局域网 IP>:18790`。注意：缺省 `dmPolicy: "open"` 意味着
+同网段任何人都能聊；只在可信网络用，介意就显式配 `dmPolicy: "allowlist"` 并在 peers 名单里批准。
 
 ## 2.5 手机会话总览（「会话」栏）
 
@@ -63,17 +63,34 @@ webchat 页面顶部有「对话 / 会话」两个标签。**会话**栏是服�
   由 gateway 落账；更早的旧通道会话没有事件日志，总览里显示为 idle。
 - 状态推导：最后一条用户输入之后还没有回合落定 = 在跑；落定了 = 完成/失败；没有日志 = 闲置。
 
-## 3. 配对（默认安全门）
+## 3. 配对（显式开启才生效）
 
-`dmPolicy` 缺省为 `pairing`：未配对的人发私信，bot 只回一条配对码，**不会进 agent**。
+`dmPolicy` 缺省为 `open`：开通后在平台里给机器人发条消息即可直接对话，不需要任何
+配对批准——这是默认路径。只有你在 channels.json 里**显式**写了
+`dmPolicy: "pairing"`（或 `"allowlist"`）时，未配对的私信才会被挡在 agent 之外，
+bot 只回一条配对码。
+
+桌面端 pure 里批准（显式 pairing 时，点一下即可，不需要命令行）：打开「设置 → 频道」，
+展开对应通道卡片，待批准列表里点「批准」。卡片头会显示「待批准 N」徽章，设置页开着时
+每 3 秒自动刷新，不用反复收起重展。批准直接改盘上的待批准/已批准名单，gateway 按文件
+变化增量重读，无需重启。
+
+无桌面端时才用命令行兜底（在能读到 `~/.pure` 的机器上执行）：
 
 ```bash
 pure channels pending          # 查看待批准：显示 配对码 + 来源
-pure channels approve <CODE>   # 在本地（能读到 ~/.pure 的人）批准
+pure channels approve <CODE>   # 在本地批准
 ```
 
-批准后再发消息即进入正常对话。已批准名单在 `~/.pure/channels/peers.json`（0600）。
-群聊默认只在 **@机器人** 时响应（`groupPolicy.mentionRequired: true`）。
+开通通道时不用记这些命令：桌面端「设置 → 频道」粘贴凭据一键开通（含自动探活、自动拉起网关）；
+对话里让 agent 调 `configure_channel` 也能开通（企微无 HTTP 探活端点，直写盘后靠网关连接日志确认）。
+粘贴解析对格式/大小写宽容：两行 key:value（大小写、下划线/连字符/空格、中文冒号都认）、
+同行并排、说明文夹带、JSON（含嵌套与围栏）、值带引号/尾随标点、全角字母数字、裸两值混说明
+都直接认出，不用用户再对格式。
+
+批准后（或缺省 open 时发第一条消息）会话即进入正常对话。已批准名单在
+`~/.pure/channels/peers.json`（0600）。群聊默认只在 **@机器人** 时响应
+（`groupPolicy.mentionRequired: true`）。
 
 ## 4. 接入飞书 / 钉钉 / 企业微信
 

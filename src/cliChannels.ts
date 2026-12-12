@@ -370,7 +370,7 @@ function printChannels(args: CliArgs): void {
   } else {
     for (const [id, entry] of entries) {
       const accounts = entry.accounts ? Object.keys(entry.accounts).join(', ') : 'default';
-      process.stdout.write(`    ${cyan(id)} ${entry.enabled === false ? dim('disabled') : green('enabled')} ${dim(`dm=${entry.dmPolicy ?? 'pairing'} group=${entry.groupPolicy ?? 'mention'} accounts=${accounts}`)}\n`);
+      process.stdout.write(`    ${cyan(id)} ${entry.enabled === false ? dim('disabled') : green('enabled')} ${dim(`dm=${entry.dmPolicy ?? 'open'} group=${entry.groupPolicy ?? 'mention'} accounts=${accounts}`)}\n`);
     }
   }
   process.stdout.write(`    ${dim('default:')} workspace=${config.default.workspace ?? '(none)'} mode=${config.default.permissionMode} profile=${config.default.toolProfile}\n`);

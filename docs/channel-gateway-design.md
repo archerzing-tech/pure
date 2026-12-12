@@ -288,7 +288,7 @@ InboundEvent ──► ChannelEventBus ──► SessionRouter ──► AgentSe
 ### 6.1 三层（对齐 OpenClaw，但复用 pure 已有原语）
 
 ```text
-第一层  入口信任     dmPolicy: pairing(默认) | allowlist | open
+第一层  入口信任     dmPolicy: open(默认) | pairing | allowlist
                     首次私信生成配对码 → 必须在本地批准
                     群聊默认只在 @提及 / 触发前缀时响应
         ────────────────────────────────────────────

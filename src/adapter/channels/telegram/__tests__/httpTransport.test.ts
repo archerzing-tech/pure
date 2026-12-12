@@ -18,18 +18,22 @@ function makeFetch(routes: {
   getUpdates: (body: { offset?: number }) => Response;
   sendMessage?: (body: unknown) => Response;
   sendRichMessage?: (body: unknown) => Response;
+  sendPhoto?: (form: FormData) => Response;
   answerCallbackQuery?: (body: unknown) => Response;
 }, calls: Array<{ method: string; path: string; body?: unknown }>) {
-  return (async (url: string, init?: { method?: string; body?: string }) => {
+  return (async (url: string, init?: { method?: string; body?: string | FormData }) => {
     const path = String(url).replace(/^.*\/bot[^/]+\//, '');
-    calls.push({ method: init?.method ?? 'GET', path, body: init?.body ? JSON.parse(init.body) : undefined });
+    const rawBody = init?.body;
+    const jsonBody = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
+    calls.push({ method: init?.method ?? 'GET', path, body: rawBody instanceof FormData ? rawBody : jsonBody });
     switch (path) {
       case 'deleteWebhook': return routes.deleteWebhook?.() ?? json({ ok: true, result: true });
       case 'getMe': return routes.getMe();
-      case 'getUpdates': return routes.getUpdates((init?.body ? JSON.parse(init.body) : {}) as { offset?: number });
-      case 'sendMessage': return routes.sendMessage?.(init?.body ? JSON.parse(init.body) : undefined) ?? json({ ok: true, result: { message_id: 9 } });
-      case 'sendRichMessage': return routes.sendRichMessage?.(init?.body ? JSON.parse(init.body) : undefined) ?? json({ ok: true, result: { message_id: 11 } });
-      case 'answerCallbackQuery': return routes.answerCallbackQuery?.(init?.body ? JSON.parse(init.body) : undefined) ?? json({ ok: true, result: true });
+      case 'getUpdates': return routes.getUpdates((jsonBody ?? {}) as { offset?: number });
+      case 'sendMessage': return routes.sendMessage?.(jsonBody) ?? json({ ok: true, result: { message_id: 9 } });
+      case 'sendRichMessage': return routes.sendRichMessage?.(jsonBody) ?? json({ ok: true, result: { message_id: 11 } });
+      case 'sendPhoto': return routes.sendPhoto?.(rawBody as FormData) ?? json({ ok: true, result: { message_id: 13 } });
+      case 'answerCallbackQuery': return routes.answerCallbackQuery?.(jsonBody) ?? json({ ok: true, result: true });
       default: throw new Error(`fetchStub: no route for ${path}`);
     }
   }) as typeof fetch;
@@ -198,5 +202,23 @@ describe('telegram httpTransport', () => {
     }, calls);
     const transport = createTelegramHttpTransport({ botToken: TOKEN, apiBase: 'http://mock', fetchImpl });
     await expect(transport.sendText('42', 'x')).rejects.toThrow(/chat not found/);
+  });
+
+  it('sendImage 走 sendPhoto multipart，chat_id + photo 文件字段齐全', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fetchImpl = makeFetch({
+      getMe: () => json(ME_OK),
+      getUpdates: () => json({ ok: true, result: [] }),
+    }, calls);
+    const transport = createTelegramHttpTransport({ botToken: TOKEN, apiBase: 'http://mock', fetchImpl });
+    const id = await transport.sendImage!('42', new Uint8Array([137, 80, 78, 71]), 'diagram-1.png');
+    expect(id).toBe('13');
+    const sent = calls.find((c) => c.path === 'sendPhoto');
+    expect(sent?.method).toBe('POST');
+    const form = sent?.body as FormData;
+    expect(form.get('chat_id')).toBe('42');
+    const photo = form.get('photo') as File;
+    expect(photo.name).toBe('diagram-1.png');
+    expect(photo.size).toBe(4);
   });
 });

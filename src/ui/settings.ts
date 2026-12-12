@@ -904,7 +904,7 @@ export class SettingsPanel {
           o.classList.toggle('active', active);
           o.setAttribute('aria-checked', String(active));
         });
-        this.applyTheme(el.getAttribute('data-theme') || 'light');
+        this.applyTheme(el.getAttribute('data-theme') || 'dark');
         this.autoSave();
       };
       el.addEventListener('click', selectTheme);
@@ -4772,7 +4772,7 @@ export class SettingsPanel {
       characterProfileId: (document.getElementById('cfg-character') as HTMLSelectElement | null)?.value
         || DEFAULT_CHARACTER_PROFILE_ID,
       city: (document.getElementById('cfg-city') as HTMLInputElement | null)?.value.trim() ?? '',
-      theme: (document.querySelector('.theme-option.active')?.getAttribute('data-theme') || 'light') as PureConfig['theme'],
+      theme: (document.querySelector('.theme-option.active')?.getAttribute('data-theme') || 'dark') as PureConfig['theme'],
       fontSize: (document.getElementById('cfg-fontsize') as HTMLSelectElement).value as PureConfig['fontSize'],
       density: (document.getElementById('cfg-density') as HTMLSelectElement).value as PureConfig['density'],
       toolCardsExpanded: (document.getElementById('cfg-tool-cards-expanded') as HTMLInputElement | null)?.checked ?? true,

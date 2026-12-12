@@ -4,6 +4,22 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.8
+
+**通道接入去掉了配对门槛：粘贴凭据即可开通，发消息即对话**
+
+过去接入一个通道要在设置页填 ID/Key、在平台里给机器人发条消息、等回一个配对码，再回 PC 执行 `pure channels approve <code>`——三道门每一步都能卡住人。现在 `dmPolicy` 缺省为 `open`：没有显式声明策略的通道，私信直接进 agent，不再产生配对码，也不需要批准。`PairingGate` 没有被拆掉，只是不再是默认路径——显式写 `pairing` / `allowlist` 的通道照旧拦截并回码，设置页的一键批准与 CLI `pure channels approve` 都保留，供想收紧的配置使用。
+
+设置页补上企业微信卡片，开通后自动拉网关联调、卡片头显示待批准数并 3 秒轮询，GUI 与 CLI 两条 `configure_channel` 路径都不再写入 `dmPolicy`（用户手写过就原样保留）。没有 HTTP 探活端点的通道（企业微信）不再假装验过凭据，跳过探活直写盘，文案如实写「连接结果以网关日志为准」。
+
+粘贴凭据的解析重写为一轮容错归一：NFKC 全半角、智能引号、零宽字符与 BOM 先清掉，然后 Telegram 形状扫描 → JSON（含围栏与嵌套下探）→ 标签扫描 → 裸值兜底四路互补，只认出一半也不提前返回。标签大小写不敏感、下划线/连字符/空格等价、同一行并排多标签、说明文里夹带一行都能认；值剥引号与尾随标点；只剩裸值时挑「像 ID 的那个 + 最长的」，说明性英文词与中文整句进停用表挡住。
+
+顺带修掉一个真机端口冲突：遥控桥与 WebChat 都去抢网关主端口，桥先起则 WebChat 后绑必然 `EADDRINUSE`，整条 WebChat 通道消失。主端口现在专属 WebChat / 健康应答器（Rust 探针与手机页面打的就是它），桥改从 `gateway.port + 1000` 起试并最多顺延 8 个端口，实际端口仍写 `bridge.json` 由 GUI 发现。Telegram 出站发图接上 `sendPhoto`，`canDeliverImages` 由 transport 是否实现 `sendImage` 决定，不再写死。
+
+设置侧另有两处改动：导航里的「工具」改为「工具&搜索」（英文 `Tools & Search`），页面标题同步；新安装的默认外观改为暗色——`defaults()` 与首帧 `data-theme` 都写暗色，用户显式选过的亮色/跟随系统仍然优先。
+
+验证：`bun run typecheck` 通过；`bun run lint:conventions` 通过；通道与桥定向测试 74 pass；`verify:channel-feishu` / `verify:channel-wecom` / `verify:channel-dingtalk` 在三家 mock transport 上各跑真实 gateway + 遥控桥均 PASS。缺省放行用全新临时目录、空 `peers.json`、从未批准过的 peer 做了三态对照（缺省直达并回话、显式 `pairing` 被挡并发码、批准后恢复直达）；真实网关进程上启用 WebChat 时主端口 18790 与桥端口 19790 同时就绪。真实平台侧仍需用未批准过的账号各发一条消息做最终确认。
+
 ## v4.13.7
 
 **企业微信入站媒体解密落地，通道验收与文档一致性补上机器闸门**
