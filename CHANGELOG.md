@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.9
+
+**测试的网络状态清理收敛成一个助手，CI 不再看文件顺序脸色**
+
+进程级网络状态有四份：netRoute 学习表、网络账本、netGuard 熔断、GitHub 镜像健康。`bun test` 在同一进程里跑完所有文件，这四份跨文件真共享；断言「无证据就直连先行」的用例只要漏清其中一份，就会被前一个文件的残留翻面，而文件顺序在不同平台与 runner 上并不一致。CI 的 `windows` job 从 4.13.5 起连红三个版本，本地全量偶尔也会红一条代理路由用例——都是同一个成因：`download_file` 的 auto 镜像决策在 netRoute 无结论时把账本当第二证据源，`beforeEach` 却只清了学习表。
+
+现新增 `shared/network/testSupport.ts` 的 `resetNetworkStateForTests()`，一次清完四份；七个会读这些状态的测试文件（tauriToolAdapter 的镜像决策与入账组、githubAccel 的三个组、fetchFallback 的出口路由组、NodeToolAdapter 的入账组，以及 netRoute / ledger / posture 自身的契约测试）统一在 `beforeEach` 调它，不再各清一两份。
+
+另做了一轮非网络单例盘点：`resetSessionMessageCacheForTests`、config 缓存、`globalThis.fetch` 模拟、`process.env` 改写等位置逐个核对——前两者要么走 Tauri 路径（测试未触发）、要么调用点已显式 `invalidateConfigCache`，其余都有成对恢复，未发现新的顺序依赖。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 通过；`bun test --timeout 10000` 全量 6416 pass / 0 fail；把 440 个测试文件按逆序重跑一遍同样 6415 pass / 0 fail；推送后 CI `windows` / `test` / `rust` 全绿。
+
 ## v4.13.8
 
 **通道接入去掉了配对门槛：粘贴凭据即可开通，发消息即对话**
