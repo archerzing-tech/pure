@@ -154,6 +154,7 @@ import {
   normalizeGithubMirrorPrefix,
   probeGithubMirrorLatency,
   recordMirrorOutcome,
+  mainlandMirrorPrior,
 } from '../shared/githubAccel';
 import { listToolInventory } from './toolInventory';
 import { probeMcpServerTools, renderMcpPoisonRow, renderMcpResourcesRow, type McpProbeResult, type McpProbeResource } from './mcpProbe';
@@ -554,7 +555,7 @@ export class SettingsPanel {
       try {
         const mirrorCfg = loadConfig() ?? defaults();
         // auto（默认）证据先行：raw host 直连被实测打死才给镜像档，健康直连不绕镜像。
-        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror);
+        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
         const index = await fetchHubIndex(repo, '', mirrorPrefixes);
         const cfg = mirrorCfg;
         const installed = new Set((cfg.hubSkills ?? []).map(s => s.name));
@@ -604,7 +605,7 @@ export class SettingsPanel {
       try {
         const mirrorCfg = loadConfig() ?? defaults();
         // auto（默认）证据先行：raw host 直连被实测打死才给镜像档，健康直连不绕镜像。
-        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror);
+        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
         const raw = await fetchSkillBody(repo, skill, '', mirrorPrefixes);
         if (raw === null) {
           setHubStatus(t('hub.bodyFailed').replace('{s}', skill), true);
@@ -2424,12 +2425,12 @@ export class SettingsPanel {
       } else {
         results = await Promise.all(entries.map((entry) => probeGithubMirrorLatency(entry.prefix)));
       }
-      // 测速结果写入节点健康缓存（与下载链共用，见 githubAccel.mirrorHealth）：
-      // 刚测出 dead 的节点在接下来 5 分钟内不再被下载链白打；反之下载链学到的
-      // 失败也会让这里的刷新显示红色。双向一致，不再两处各记各的。
+      // 测速结果写入节点健康（与下载链共用同一本账，见 githubAccel 的健康区）：
+      // 刚测出 dead 的节点在接下来 5 分钟内不再被下载链白打，延迟样本同时喂
+      // EMA 排序——下次下载链按本次测速结果排顺序，不需要用户再动任何开关。
       entries.forEach((entry, i) => {
         const result = results[i];
-        if (result) recordMirrorOutcome(entry.key, result.ok, result.error);
+        if (result) recordMirrorOutcome(entry.key, result.ok, result.error, result.latencyMs);
       });
       box.innerHTML = entries.map((entry, i) => {
         const result = results[i] ?? { ok: false, latencyMs: 0, error: 'no result' };

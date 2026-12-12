@@ -605,6 +605,50 @@ export function directRouteDead(hostOrUrl: string, now = Date.now()): boolean {
 }
 
 /**
+ * 只读：该 host 的直连路是否有近期成功证据（30 分钟学习窗内钉过 direct 且
+ * 未被死路半边覆盖）。与 directRouteDead 对称——auto 模式大陆区域先验需要
+ * 「直连刚跑通过」的一侧证据，才能决定不绕公共代理。
+ */
+export function directRouteAlive(hostOrUrl: string, now = Date.now()): boolean {
+  const host = normalizeRouteHost(hostOrUrl);
+  if (!host) return false;
+  ensureLoaded();
+  const entry = learned.get(host);
+  if (!entry || !isRouteEntry(entry)) return false;
+  if (now - entry.at > LEARNED_ROUTE_TTL_MS) return false;
+  if (entry.route !== 'direct') return false;
+  return !(entry.deadUntil !== undefined && now < entry.deadUntil);
+}
+
+/**
+ * 只读：该 host 直连路的响应头时延 EMA（双槽读侧）。供 network/posture 的
+ * 现状聚合判定「慢直连」——样本存在即是证据，不受当前钉路影响：换路记账
+ * 时保留对立路样本（recordRouteForKey 换路分支的既有语义），所以代理路
+ * 正在 serving 时也能读到直连槽的历史样本。过期行返回 undefined。
+ */
+export function directLatencyEmaOf(hostOrUrl: string, now = Date.now()): number | undefined {
+  const host = normalizeRouteHost(hostOrUrl);
+  if (!host) return undefined;
+  ensureLoaded();
+  const entry = learned.get(host);
+  if (!entry || !isRouteEntry(entry)) return undefined;
+  if (now - entry.at > LEARNED_ROUTE_TTL_MS) return undefined;
+  return entry.latencyEmaDirect;
+}
+
+/** 只读：该 host 代理路的响应头时延 EMA。与 directLatencyEmaOf 对称，
+ *  供 posture 的「谁快用谁」参考与诊断展示。 */
+export function proxyLatencyEmaOf(hostOrUrl: string, now = Date.now()): number | undefined {
+  const host = normalizeRouteHost(hostOrUrl);
+  if (!host) return undefined;
+  ensureLoaded();
+  const entry = learned.get(host);
+  if (!entry || !isRouteEntry(entry)) return undefined;
+  if (now - entry.at > LEARNED_ROUTE_TTL_MS) return undefined;
+  return entry.latencyEmaProxy;
+}
+
+/**
  * 从真实结果里学习：成功的那条路被记住（带时间戳），失败把「正在用的那条
  * 路」的记忆清掉，让分类重新决策。失败的路由从不被「学习」——否则重试会
  * 被自己的记忆堵死。

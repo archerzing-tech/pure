@@ -756,7 +756,7 @@ describe('Tauri egress routing', () => {
     // 只锁「代理传下去 + 反向兜底存在」这条契约；Hub 内部有 6 条候选 URL 的
     // 阶梯，不适合在这里断言调用次数。
     const src = readFileSync(new URL('../TauriToolAdapter.ts', import.meta.url), 'utf8');
-    const hubIdx = src.indexOf("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror)");
+    const hubIdx = src.indexOf("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: this.proxyUrl })");
     expect(hubIdx).toBeGreaterThan(-1);
     const window = src.slice(Math.max(0, hubIdx - 400), hubIdx + 200);
     expect(window).toContain('this.runRouted(');
@@ -1397,23 +1397,23 @@ describe('download_file · S2 单请求改写（GUI 侧镜像重试）', () => {
     const out = await adapter.execute(toolCall('download_file', { url: GH }));
     expect(out.success).toBe(true);
     expect(commands).toHaveLength(1);
-    expect(commands[0]).toContain(`url='https://ghfast.top/${GH}'`);
+    expect(commands[0]).toContain(`url='https://cors.isteed.cc/${GH}'`);
     const parsed = JSON.parse(String(out.result)) as { rewrite?: { rule?: string } };
-    expect(parsed.rewrite?.rule).toBe('github-mirror:ghfast');
+    expect(parsed.rewrite?.rule).toBe('github-mirror:cors-isteed');
   });
 
   it('auto 直连先行但直连失败：镜像链在失败分支入场接住', async () => {
     const commands: string[] = [];
-    // 原站失败、镜像活：直跳 1 次 + 链首 ghfast 接住。
-    const adapter = mirrorFirstAdapter(commands, 'auto', (cmd) => !cmd.includes(`url='${GH}'`) || cmd.includes('ghfast.top/'));
+    // 原站失败、镜像活：直跳 1 次 + 链首 isteed（大陆实测最快节点）接住。
+    const adapter = mirrorFirstAdapter(commands, 'auto', (cmd) => !cmd.includes(`url='${GH}'`) || cmd.includes('cors.isteed.cc/'));
     const out = await adapter.execute(toolCall('download_file', { url: GH }));
     expect(out.success).toBe(true);
     // 先断言每一跳的身份再断言跳数：跳数挂时能直接看到第一跳到底是什么。
     expect(commands[0]).toContain(`url='${GH}'`);
-    expect(commands[1]).toContain(`url='https://ghfast.top/${GH}'`);
+    expect(commands[1]).toContain(`url='https://cors.isteed.cc/${GH}'`);
     expect(commands).toHaveLength(2);
     const parsed = JSON.parse(String(out.result)) as { rewrite?: { rule?: string } };
-    expect(parsed.rewrite?.rule).toBe('github-mirror:ghfast');
+    expect(parsed.rewrite?.rule).toBe('github-mirror:cors-isteed');
   });
 
   it('auto 全灭：聚合列账；第二发不再白打已知死节点（健康缓存跳过）', async () => {
@@ -1513,10 +1513,10 @@ describe('download_file · S2 单请求改写（GUI 侧镜像重试）', () => {
       !['ghfast.top/', 'gh-proxy.com/', 'ghproxy.net/', 'gh.ddlc.top/', 'cors.isteed.cc/'].some((h) => cmd.includes(h)));
     const out = await adapter.execute(toolCall('download_file', { url: `https://ghfast.top/${GH}` }));
     expect(out.success).toBe(true);
-    // 显式 1 跳 + 内层 4 跳（gh-proxy → ghproxy-net → gh-ddlc → cors.isteed）+ 直连。
+    // 显式 1 跳 + 内层 4 跳（isteed → ddlc → ghproxy-net → gh-proxy）+ 直连。
     expect(commands).toHaveLength(6);
     expect(commands[0]).toContain(`https://ghfast.top/${GH}`);
-    expect(commands[1]).toContain('gh-proxy.com/');
+    expect(commands[1]).toContain('cors.isteed.cc/');
     expect(commands.filter((cmd) => cmd.includes('ghfast.top/'))).toHaveLength(1);
   });
 

@@ -1,7 +1,7 @@
 // GitHub 下载加速的共享层：回退链是「下载不死」的唯一保证，所以这里锁的是
 // 顺序与边界，而不是某个镜像当前能不能通（网络事实由设置页测速回答）。
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import {
   DEFAULT_GITHUB_MIRROR,
   GITHUB_MIRRORS,
@@ -14,8 +14,12 @@ import {
   githubMirrorPrefix,
   githubProbeEntries,
   isGithubDownloadUrl,
+  isMainlandChinaTimeZone,
+  mainlandMirrorPrior,
   mirrorIsDead,
+  rankedPublicMirrors,
   recordMirrorOutcome,
+  reloadMirrorHealthForTests,
   resetMirrorHealth,
   unwrapGithubMirrorUrl,
   latencyBucket,
@@ -24,7 +28,12 @@ import {
   probeGithubMirrorLatency,
   withGithubMirrorPrefix,
 } from '../githubAccel';
-import { recordNetOutcome, resetLearnedRoutes } from '../netRoute';
+import { recordNetOutcome, recordProxyProbe, resetLearnedRoutes } from '../netRoute';
+import { recordAttempt, resetNetLedgerForTests } from '../network/ledger';
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+
+beforeAll(() => GlobalRegistrator.register());
+afterAll(() => GlobalRegistrator.unregister());
 
 const PUBLIC_PREFIXES = GITHUB_MIRRORS
   .filter((m) => m.key !== 'custom' && m.key !== 'direct' && m.key !== 'auto')
@@ -263,5 +272,111 @@ describe('GitHub 加速 · auto 模式（证据先行，不读静态分类）', 
     expect(githubMirrorLadderPrefixes(raw, 'auto')).toEqual([]);
     recordNetOutcome(raw, 'direct', false);
     expect(githubMirrorLadderPrefixes(raw, 'auto')).toEqual(githubFallbackPrefixes('auto'));
+  });
+});
+
+describe('GitHub 加速 · 运行时健康排序与落盘（已编译应用自适应）', () => {
+  beforeEach(() => {
+    resetMirrorHealth();
+    resetLearnedRoutes();
+  });
+
+  it('无健康记录时退化为声明顺序（最新声明序：isteed → ddlc → ghproxy.net → gh-proxy → ghfast）', () => {
+    const ranked = rankedPublicMirrors().map((m) => m.key);
+    expect(ranked).toEqual(['cors-isteed', 'gh-ddlc', 'ghproxy-net', 'gh-proxy', 'ghfast']);
+  });
+
+  it('近期活节点按延迟 EMA 排序，近期死节点沉底——不靠重新编译感知节点生死', () => {
+    recordMirrorOutcome('ghfast', true, undefined, 9000);
+    recordMirrorOutcome('cors-isteed', true, undefined, 300);
+    recordMirrorOutcome('gh-ddlc', true, undefined, 1200);
+    recordMirrorOutcome('ghproxy-net', true, undefined, 600);
+    recordMirrorOutcome('gh-proxy', false, 'connect timeout');
+    const ranked = rankedPublicMirrors().map((m) => m.key);
+    expect(ranked).toEqual(['cors-isteed', 'ghproxy-net', 'gh-ddlc', 'ghfast', 'gh-proxy']);
+    // 选中节点永远第一，不被排序改写（显式表态优先于学习表）。
+    expect(githubFallbackPrefixes('gh-proxy')[0]).toBe('https://gh-proxy.com');
+    // 死期过后记录过期：节点回声明序位置（本例声明序末位即 ghfast，gh-proxy 回其声明位）。
+    const later = rankedPublicMirrors(Date.now() + MIRROR_HEALTH_TTL_MS + 1000).map((m) => m.key);
+    expect(later).toEqual(['cors-isteed', 'gh-ddlc', 'ghproxy-net', 'gh-proxy', 'ghfast']);
+  });
+
+  it('健康排序证据落盘跨会话：reload 后仍成立，重启不重付死节点超时', () => {
+    recordMirrorOutcome('ghfast', false, 'connect timeout');
+    recordMirrorOutcome('gh-ddlc', true, undefined, 500);
+    const raw = localStorage.getItem('pure.githubMirrorHealth.v1');
+    expect(raw).toContain('ghfast');
+    // 模拟重启：内存全清，仅靠存档重灌。
+    resetMirrorHealth();
+    localStorage.setItem('pure.githubMirrorHealth.v1', raw ?? '{}');
+    reloadMirrorHealthForTests();
+    expect(mirrorIsDead('ghfast')).toBe(true);
+    const ranked = rankedPublicMirrors().map((m) => m.key);
+    expect(ranked[0]).toBe('gh-ddlc');
+    expect(ranked.at(-1)).toBe('ghfast');
+  });
+
+  it('大陆时区先验：无直连成功证据时镜像先行；有证据则让直连先行；非大陆时区恒不触发', () => {
+    const url = 'https://github.com/o/r/releases/download/v1/a.zip';
+    expect(isMainlandChinaTimeZone('Asia/Shanghai')).toBe(true);
+    expect(isMainlandChinaTimeZone('Asia/Urumqi')).toBe(true);
+    expect(isMainlandChinaTimeZone('America/Los_Angeles')).toBe(false);
+    expect(isMainlandChinaTimeZone('')).toBe(false);
+    // 无证据 + 大陆先验 → 镜像先行（只改顺序，不改信任边界）。
+    expect(githubAutoMirrorFirst(url, Date.now(), { mainlandPrior: true })).toBe(true);
+    // 不传先验 → 与从前一致，直连先行。
+    expect(githubAutoMirrorFirst(url)).toBe(false);
+    // 直连刚跑通 → 先验让位，直连先行（不被无证据状态锁死在镜像上）。
+    recordNetOutcome(url, 'direct', true);
+    expect(githubAutoMirrorFirst(url, Date.now(), { mainlandPrior: true })).toBe(false);
+  });
+
+  it('大陆先验双闸：时区命中但无Alive节点证据时不触发（避免盲打公共链）', () => {
+    // 本机时区不确定（CI 可能非大陆），只断言：无 Alive 证据时必为 false。
+    resetMirrorHealth();
+    expect(mainlandMirrorPrior()).toBe(false);
+    recordMirrorOutcome('cors-isteed', true, undefined, 400);
+    // 有 Alive 证据后，先验值 = 时区是否大陆（本机时区决定，不可假设）。
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(mainlandMirrorPrior()).toBe(isMainlandChinaTimeZone(tz));
+  });
+});
+
+describe('GitHub 加速 · auto 判定吃网络现状（posture）', () => {
+  beforeEach(() => {
+    resetMirrorHealth();
+    resetLearnedRoutes();
+    resetNetLedgerForTests();
+  });
+
+  it('慢直连（账本 headersEwma 超阈值）→ 镜像先行；刚跑通的直连不被慢样本翻面', () => {
+    const url = 'https://github.com/o/r/releases/download/v1/a.zip';
+    // 慢样本走账本证据面喂入：netRoute 写侧对 proxy-first 主机的慢直连
+    // 成功样本拒绝钉路且不入双槽（2026-10-20 判例），账本是独立第二证据源——
+    // 这正是 posture 双证据源设计的用意，此处按真实喂法对账。
+    const dest = (key: string): import('../network/types').Destination => ({
+      key, class: 'vcs', idempotent: true, replayable: true, mirrorable: false, expect: 'bytes',
+    });
+    recordAttempt(dest('github.com'), { transport: 'direct', ok: true, ms: 9000, msScope: 'headers' });
+    expect(githubAutoMirrorFirst(url)).toBe(true);
+    // 直连刚跑通（一笔快样本）后，alive 证据压过慢样本——与 netRoute 写侧同语义。
+    recordNetOutcome(url, 'direct', true);
+    expect(githubAutoMirrorFirst(url)).toBe(false);
+  });
+
+  it('代理活着时不镜像先行；代理死期则恢复镜像先行', () => {
+    const url = 'https://github.com/o/r/releases/download/v1/a.zip';
+    const P = 'http://127.0.0.1:7890';
+    const dest = (key: string): import('../network/types').Destination => ({
+      key, class: 'vcs', idempotent: true, replayable: true, mirrorable: false, expect: 'bytes',
+    });
+    recordAttempt(dest('github.com'), { transport: 'direct', ok: true, ms: 9000, msScope: 'headers' });
+    expect(githubAutoMirrorFirst(url, Date.now(), { proxyUrl: P })).toBe(true);
+    // 代理健康活证据：镜像先行让位（代理路本身就是直连的正确替代）。
+    recordProxyProbe(P, true, Date.now(), 200);
+    expect(githubAutoMirrorFirst(url, Date.now(), { proxyUrl: P })).toBe(false);
+    // 代理死期：不算数，回到慢直连判据 → 镜像先行。
+    recordProxyProbe(P, false);
+    expect(githubAutoMirrorFirst(url, Date.now(), { proxyUrl: P })).toBe(true);
   });
 });

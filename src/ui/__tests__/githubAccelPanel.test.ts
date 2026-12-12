@@ -65,7 +65,7 @@ describe('设置页 · GitHub 加速', () => {
   it('Skill Hub 浏览 / 安装把回退链传下去（否则开关只改了设置页的外观）', () => {
     const src = read('../settings.ts');
     // auto（默认）证据先行：raw host 直连死才给镜像档；显式节点恒给链。
-    expect(src).toContain("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror)");
+    expect(src).toContain("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) })");
     expect(src).toContain('fetchHubIndex(repo, \'\', mirrorPrefixes)');
     expect(src).toContain('fetchSkillBody(repo, skill, \'\', mirrorPrefixes)');
   });

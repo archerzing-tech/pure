@@ -75,7 +75,7 @@ export interface EcosystemMirrors {
   verifiedAt: string;
 }
 
-export const VERIFIED_AT = '2026-10-09';
+export const VERIFIED_AT = '2026-12-12';
 
 export const MIRROR_SOURCES: Record<Ecosystem, EcosystemMirrors> = {
   npm: {
@@ -240,17 +240,20 @@ export const MIRROR_SOURCES: Record<Ecosystem, EcosystemMirrors> = {
     displayName: 'GitHub 代码/归档',
     upstream: 'https://github.com',
     sources: [
-      { url: 'https://codeload.github.com', trust: 't0', operator: 'GitHub 官方', notes: '官方 tarball/zip 端点，实测 200 —— T0 官方同源，零信任成本' },
+      { url: 'https://codeload.github.com', trust: 't0', operator: 'GitHub 官方',       notes: '官方 tarball/zip 端点 —— T0 官方同源，零信任成本；2026-12-12 大陆实测 codeload 归档慢（12s 窗口 ~1052KB），可用作兜底', },
       { url: 'https://raw.githubusercontent.com', trust: 't0', operator: 'GitHub 官方', notes: '官方 raw 端点' },
-      { url: 'https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}', trust: 't1', operator: 'jsDelivr CDN', notes: '公共 CDN，有 Terms of Use' },
-      { url: 'https://ghfast.top', trust: 't2', operator: '第三方公益代理', notes: '实测 200 但耗时 8s，无 SLA，响应体可被任意替换' },
-      { url: 'https://gh-proxy.com', trust: 't2', operator: '第三方公益代理', notes: '实测 429 限流——公益代理约一半已死' },
-      { url: 'https://ghproxy.net', trust: 't2', operator: '第三方公益代理', notes: '实测 200 但耗时 8.8s' },
+      { url: 'https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}', trust: 't1', operator: 'jsDelivr CDN', notes: '公共 CDN，有 Terms of Use；2026-12-12 大陆实测 raw 可达（0.74s）' },
+      { url: 'https://cors.isteed.cc', trust: 't2', operator: '第三方公益代理', notes: '2026-12-12 大陆实测最快（~280KB/s，release Range 512KiB 全量返回）；无 SLA，响应体可被任意替换' },
+      { url: 'https://gh.ddlc.top', trust: 't2', operator: '第三方公益代理', notes: '2026-12-12 大陆实测次快（~270KB/s）；无 SLA，响应体可被任意替换' },
+      { url: 'https://ghproxy.net', trust: 't2', operator: '第三方公益代理', notes: '2026-12-12 大陆实测极慢（12s 窗口仅回 ~510KB 后被截断），只配作链尾兜底' },
+      { url: 'https://gh-proxy.com', trust: 't2', operator: '第三方公益代理', notes: '2026-12-12 大陆实测超时不可用；运行时健康学习会自动沉底，节点恢复即复活' },
+      { url: 'https://ghfast.top', trust: 't2', operator: '第三方公益代理', notes: '2026-12-12 大陆实测超时不可用（15720B/12s）；运行时健康学习会自动沉底，节点恢复即复活' },
     ],
     sessionEnvKeys: [],
     notes: [
       'jsDelivr 下不了 release 二进制：单文件 20MB 上限，且 release 端点已被官方关闭。要 release 资产只能用 codeload 或官方域名。',
-      'T2 公益代理（ghfast.top / gh-proxy.com / ghproxy.net）实测约一半已死或严重限流，且无 SLA、响应体可被任意替换——默认关闭；即便用户显式开启，下载二进制也必须校验 sha256。',
+      'T2 公益代理节点寿命以周计：运行时健康学习（落盘持久、按延迟排序、死节点沉底）决定实际顺序，清单声明顺序只是冷启动先验；即便用户显式开启，下载二进制也必须校验 sha256。',
+      '2026-12-12 大陆实测：isteed/ddlc ~270-280KB/s 可用，ghfast/gh-proxy 已超时不可用，ghproxy.net 极慢；新增别名（ghproxy.cc/gh-proxy.net/ghproxy.com/mirror.ghproxy.com/gh.api.aa1.cc/ghps.cc/ghproxy.cyou）全部实测不可用，不予收录。',
       'GitHub 相关工具没有环境变量换法：只给命令/URL 建议。',
     ],
     verifiedAt: VERIFIED_AT,
