@@ -616,12 +616,13 @@ describe('resolveDownloadOutSpec', () => {
 // 兜底）——同一个配置在两个出口得到两种相反的答案。
 
 describe('Tauri egress routing', () => {
+  // 四份网络证据面都是进程级单例（CI 的 bun 跨测试文件共享）：别的文件若把
+  // 知名代理优先主机学成 direct、或把本组要用的 host 判死/判慢，静态分类断言
+  // 与「直连失败→代理兜底」的跳数都会被记忆压过（2026-12-12 Linux CI 判例：
+  // 前一组残留的熔断与慢样本把三条出口路由同时翻成失败）。每组前成套清零。
+  beforeEach(() => resetNetworkStateForTests());
+
   const PROXY = 'http://127.0.0.1:7890';
-  // 学习表是进程级模块状态（CI 的 bun 跨测试文件共享）：知名代理优先主机若
-  // 先被别的文件学成 direct，静态分类断言就会被记忆压过。开跑前沿既定的
-  // 「失败即擦除」路径显式清掉 direct 记忆——无记忆时是无操作。
-  recordNetOutcome('github.com', 'direct', false);
-  recordNetOutcome('raw.githubusercontent.com', 'direct', false);
 
   it('web_fetch 直连优先，直连网络失败后用代理兜底重试一次', async () => {
     const seen: Array<string | undefined> = [];
@@ -942,6 +943,11 @@ describe('renderProbeReport（能力自陈 + 置信度下调，GUI/CLI 共用同
 });
 
 describe('GUI 侧 diagnose_network 工具执行', () => {
+  // posture 行断言的是「无样本 → 直连=unknown」：不清学习表与账本的话，别的
+  // 文件留下的实测证据会让这一行变成 alive/dead，把「如实报 unknown」的契约
+  // 变成顺序依赖（2026-12-12 Linux CI 判例）。
+  beforeEach(() => resetNetworkStateForTests());
+
   it('空 target 直接报错，不进入探测', async () => {
     const invoke = async () => { throw new Error('must not be called'); };
     const result = await new TauriToolAdapter('/ws', '', '', '', invoke).execute(toolCall('diagnose_network', { target: '' }));
