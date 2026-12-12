@@ -16,11 +16,10 @@ import {
 // GUI 侧的护栏/归因/渲染现在与 CLI 同源（shared/netProbeCore）：GUI 不再自带
 // 一份 report 类型与渲染器，那正是本轮收口删掉的重复。
 import { renderProbeReport, renderProbeReportForHuman, type NetProbeReport } from '../../shared/netProbeCore';
-import { recordNetOutcome, resetLearnedRoutes } from '../../shared/netRoute';
-import { resetNetLedgerForTests, ledgerSnapshot } from '../../shared/network/ledger';
+import { recordNetOutcome } from '../../shared/netRoute';
+import { ledgerSnapshot } from '../../shared/network/ledger';
 import { beforeEach } from 'bun:test';
-import { resetNetGuardForTests } from '../../shared/netGuard';
-import { resetMirrorHealth } from '../../shared/githubAccel';
+import { resetNetworkStateForTests } from '../../shared/network/testSupport';
 import { quota, resetSearchCookieJar } from '../../tools/impl/webSearch';
 import { asBranchMergeCommitPort } from '../../shared/branchMergeCommit';
 
@@ -1244,21 +1243,15 @@ describe('GUI 侧 source:auto 测速（默认档不能跳过）', () => {
 describe('download_file · S2 单请求改写（GUI 侧镜像重试）', () => {
   // 熔断计数（netGuard.hosts）是模块级单例：本组用例会真实累积各镜像 host 的
   // 失败，跨用例残留会让 HOST_TRIP_THRESHOLD 提前触发、hostBlocked 即时拒绝
-  // 干扰后续断言。每组用例前清零（netRoute 的 resetLearnedRoutes 同款问题）。
+  // 干扰后续断言。每组用例前清零（同族单例：学习表 / 账本 / 熔断 / 镜像健康）。
   // mirrorHealth 同理：下载链现在会给加速节点记健康账，前一用例的失败记录
   // 会让后一用例的先行链把节点过滤光（链条缩短，跳数断言全崩）。
   beforeEach(() => {
-    resetNetGuardForTests();
-    resetMirrorHealth();
-    // auto 模式读 netRoute 学习表直连死活（模块级单例），前组用例记下的
-    // github 失败会让本组的「无证据直连先行」翻成镜像先行。
-    resetLearnedRoutes();
-    // 还读网络账本：posture 在 netRoute 无结论时把账本 host 统计当第二证据
-    // 源，慢直连样本（headersEwma 超阀）同样判「镜像先行」。Windows 上进程内
-    // 跨文件顺序不同，别的用例（或别的文件）先记下的 github.com 慢样本会漏到
-    // 本组——2026-12-12 CI windows job 两个「无证据/直连先行」用例就是这样
-    // 翻面的。只清学习表不够，账本必须一并清零（两处算同一份证据面）。
-    resetNetLedgerForTests();
+    // auto 镜像链的四份证据面（学习表 / 账本 / 熔断 / 镜像健康）都是进程级
+    // 单例，跨文件共享：只清学习表时，别的用例留下的 github.com 慢直连样本会
+    // 经 posture 把「无证据直连先行」翻成镜像先行（2026-12-12 CI windows job
+    // 红了三个版本的两个用例）。统一成套清。
+    resetNetworkStateForTests();
   });
 
   const NPM = 'https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz';
@@ -1649,7 +1642,7 @@ describe('install_agent_skill version stamping (GUI tool path)', () => {
 });
 
 describe('netLedger 接线（P0b runRouted 入账）', () => {
-  beforeEach(() => resetNetLedgerForTests());
+  beforeEach(() => resetNetworkStateForTests());
 
   it('web_fetch 成功样本入账：host 层 direct 计数 + class 层 web-page + total 口径', async () => {
     const invoke = async (command: string) =>

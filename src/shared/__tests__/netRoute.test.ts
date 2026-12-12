@@ -8,6 +8,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { resetNetworkStateForTests } from '../network/testSupport';
 
 let netRoute: typeof import('../netRoute');
 
@@ -17,12 +18,11 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  localStorage.removeItem('pure.netRoute.v1');
   // 学习表是模块级单例：同文件其他用例刻意让它存活，但跨文件的下载类测试
   // 会写入 github.com 等真实 host 的记录，把这里的分类断言翻面。每个用例
-  // 前清空内存记忆（文件头「跨用例存活」的语义由各用例自行构造，不依赖
-  // 前一个用例的残留）。
-  netRoute?.resetLearnedRoutes();
+  // 前成套清零（学习表 + 账本 + 熔断 + 镜像健康，文件头「跨用例存活」的
+  // 语义由各用例自行构造，不依赖前一个用例的残留）。
+  resetNetworkStateForTests();
 });
 
 afterAll(() => GlobalRegistrator.unregister());

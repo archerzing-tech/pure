@@ -26,8 +26,9 @@ import {
   probeGithubMirrorLatency,
   withGithubMirrorPrefix,
 } from '../githubAccel';
-import { recordNetOutcome, recordProxyProbe, resetLearnedRoutes } from '../netRoute';
-import { recordAttempt, resetNetLedgerForTests } from '../network/ledger';
+import { recordNetOutcome, recordProxyProbe } from '../netRoute';
+import { recordAttempt } from '../network/ledger';
+import { resetNetworkStateForTests } from '../network/testSupport';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 
 beforeAll(() => GlobalRegistrator.register());
@@ -183,7 +184,7 @@ describe('GitHub 加速 · 测速判定', () => {
 describe('GitHub 加速 · 节点健康缓存（全灭处理）', () => {
   beforeEach(() => {
     // 用例间互不污染（同文件其他组也会驱动真实记账路径）。
-    resetMirrorHealth();
+    resetNetworkStateForTests();
   });
 
   it('记账后 TTL 内判死，过期后自动复活', () => {
@@ -226,11 +227,11 @@ describe('GitHub 加速 · 节点健康缓存（全灭处理）', () => {
 
 describe('GitHub 加速 · auto 模式（证据先行，不读静态分类）', () => {
   const scrub = (): void => {
-    // resetLearnedRoutes 全清（内存+持久档，2026-10-31 起）：只清内存的话，
-    // loaded 拨回 false 后下一次 ensureLoaded 会把前序用例 persist 的
-    // github.com 记录原样灌回来，翻面「无证据直连先行」断言。
-    resetLearnedRoutes();
-    resetMirrorHealth();
+    // 全清（内存+持久档，2026-10-31 起）：只清内存的话，loaded 拨回 false 后
+    // 下一次 ensureLoaded 会把前序用例 persist 的 github.com 记录原样灌回来，
+    // 翻面「无证据直连先行」断言。auto 还读账本当第二证据源，账本必须一并清
+    // （2026-12-12 CI windows job 判例）。
+    resetNetworkStateForTests();
   };
   beforeEach(scrub);
   // 路由学习是模块级单例：本组写入的结局不清掉，会翻面后续文件里的
@@ -275,8 +276,7 @@ describe('GitHub 加速 · auto 模式（证据先行，不读静态分类）', 
 
 describe('GitHub 加速 · 运行时健康排序与落盘（已编译应用自适应）', () => {
   beforeEach(() => {
-    resetMirrorHealth();
-    resetLearnedRoutes();
+    resetNetworkStateForTests();
   });
 
   it('无健康记录时退化为声明顺序（最新声明序：isteed → ddlc → ghproxy.net → gh-proxy → ghfast）', () => {
@@ -318,9 +318,7 @@ describe('GitHub 加速 · 运行时健康排序与落盘（已编译应用自�
 
 describe('GitHub 加速 · auto 判定吃网络现状（posture）', () => {
   beforeEach(() => {
-    resetMirrorHealth();
-    resetLearnedRoutes();
-    resetNetLedgerForTests();
+    resetNetworkStateForTests();
   });
 
   it('慢直连（账本 headersEwma 超阈值）→ 镜像先行；刚跑通的直连不被慢样本翻面', () => {

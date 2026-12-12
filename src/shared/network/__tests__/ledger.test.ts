@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { Attempt, Destination, Stat } from '../types';
+import { resetNetworkStateForTests } from '../testSupport';
 
 let ledger: typeof import('../ledger');
 let types: typeof import('../types');
@@ -15,7 +16,7 @@ beforeAll(async () => {
   types = await import('../types');
 });
 
-beforeEach(() => ledger.resetNetLedgerForTests());
+beforeEach(() => resetNetworkStateForTests());
 afterAll(() => GlobalRegistrator.unregister());
 
 const llmDest = (key = 'open.bigmodel.cn'): Destination => ({

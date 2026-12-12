@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeToolAdapter, detectLocalTimeLine, detectNetworkSummary, detectRuntimeVersions, encodePowerShellCommand, expandTilde, extendedProbePath, powershellFileLaunchArgs, powershellNeedsFileLaunch, powershellWrappedCommand, tokenizeFindQuery } from '../NodeToolAdapter';
 import type { ToolCall, ToolResult } from '../../../shared/types';
+import { resetNetworkStateForTests } from '../../../shared/network/testSupport';
 
 function makeCall(command: string): ToolCall {
   return {
@@ -955,7 +956,9 @@ describe('NodeToolAdapter web_fetch netLedger 接线（P0b）', () => {
     delete process.env.PURE_CACHE_DIR;
     safeRm(workspace2);
   });
-  beforeEach(() => ledger.resetNetLedgerForTests());
+  // web_fetch 的入账与选路读同一组进程级证据面：只清账本时，别的用例
+  // 留下的学习表结局仍会把首跳翻转（统一清四份）。
+  beforeEach(() => resetNetworkStateForTests());
 
   const mockFetch = (impl: () => Response): void => {
     originalFetch = globalThis.fetch;

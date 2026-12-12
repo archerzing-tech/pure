@@ -7,6 +7,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { resetNetworkStateForTests } from '../testSupport';
 
 let postureMod: typeof import('../posture');
 let netRoute: typeof import('../../netRoute');
@@ -19,10 +20,7 @@ beforeAll(async () => {
   ledger = await import('../ledger');
 });
 
-beforeEach(() => {
-  netRoute.resetLearnedRoutes();
-  ledger.resetNetLedgerForTests();
-});
+beforeEach(() => resetNetworkStateForTests());
 
 afterAll(() => GlobalRegistrator.unregister());
 
