@@ -219,7 +219,7 @@ pure 独有的插话协议是这套设计最有价值的部分——手机发的
 | --- | --- | --- | --- | --- | --- |
 | 飞书 | 都支持（含 `:OK:` 类飞书表情） | 卡片富文本支持粗体/斜体/列表/链接/代码块；`post` 消息的 `md` 标签支持 CommonMark 0.31 + GFM | 卡片富文本（JSON 2.0）支持表格（最多 5 行数据、可分页）；`post` 的 md 支持 GFM 表格 | 卡片 action 按钮（本仓已接入） | 会话列表用卡片 + 按钮；回答里的表格目前仍是卡片 JSON 1.0，未升级到 2.0/post-md |
 | Telegram | 都支持 | `sendMessage` 需显式 parse_mode（MarkdownV2/HTML），本仓未开，避免转义炸消息；2026-06 起 Bot API 有 Rich Messages（GFM、表格、32k 字符） | 普通消息不支持；Rich Messages 支持（≤20 列） | inline keyboard（已接入，callback_data ≤ 64 字节） | 列表仍用纯文本 + 内联键盘；**最终回答已走 Rich Messages**（超过 30k 字符或服务端不支持时回退普通分片） |
-| 企业微信 | 都支持 | 智能机器人 markdown 支持标题/粗体/链接/代码/列表；群机器人 markdown 仅子集 | 智能机器人 markdown 支持 GFM 表格（20480 字节上限，本仓按 6000 字符分片） | 模板卡片按钮（已接入；`event_key` 即命令原文） | **适配器已落地**（长连接；出站 `aibot_send_msg`，回答流式走 `aibot_respond_msg` 的 stream 气泡原位替换 + `finish`）；媒体附件未接；个人微信无官方机器人接口 |
+| 企业微信 | 都支持 | 智能机器人 markdown 支持标题/粗体/链接/代码/列表；群机器人 markdown 仅子集 | 智能机器人 markdown 支持 GFM 表格（20480 字节上限，本仓按 6000 字符分片） | 模板卡片按钮（已接入；`event_key` 即命令原文） | **适配器已落地**（长连接；出站 `aibot_send_msg`，回答流式走 `aibot_respond_msg` 的 stream 气泡原位替换 + `finish`）；入站媒体已接（每 URL aeskey 解密落盘），出站发图未接；个人微信无官方机器人接口 |
 
 因此默认仍是**纯文本行 + emoji + 平台按钮**（任何端都不会退化成裸 `**` 或 `|---|`）；声明了 `markdownTables` 的通道（企微）列表升级为表格，Telegram 只在**最终回答**上用 Rich Messages，通知与审批保持纯文本以免被 GFM 误解析。
 

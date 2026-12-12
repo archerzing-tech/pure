@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.7
+
+**企业微信入站媒体解密落地，通道验收与文档一致性补上机器闸门**
+
+企业微信长连接回调里的附件 URL 带**每个 URL 独立**的 aeskey，此前只能回一句「附件能力未接入」。现在收到图片/文件/语音/视频即下载、AES-256-CBC 解密（IV 取 aeskey 前 16 字节）、按 32 字节块自行去 PKCS#7 填充（Node 默认按 16 字节块判定，pad>16 的合法数据会被误判），再按魔数修正 mime、清洗文件名后落到临时目录，把本地路径写进消息正文交给 agent；下载/解密失败只降级成一行提示，不影响文字回合，日志里 URL 替换成 `<url>`（URL 本身就是一次性凭据）。出站发图仍未接，`canDeliverImages` 保持 false。
+
+新增 `verify:channel-wecom`：mock 长连接 transport 上跑真实 gateway/适配器/遥控桥，断言流式一轮只开一条气泡、节流快照原位替换、final 同一条气泡 finish 且不重复发 markdown，以及表格列表 + 模板卡片按钮 → attach → 暂停中「继续」inject → 终点推送 → `/stop`。另新增能力声明文档一致性测试：解析 `cn-im-channels.md` 的四份能力块（飞书/企微/钉钉/Telegram）逐字段对比适配器导出值，缺字段或值漂移直接失败；文档补上企微 `markdownTables` 与 Telegram 能力对照节。
+
+验证：`bun run typecheck` 通过；`bun test src/channels src/adapter/channels src/ui/__tests__/chat.test.ts` 485 pass；`bun run lint:conventions` 通过；`verify:channel-wecom` 与 `verify:channel-feishu` 均 PASS。真实飞书/企微机器人仍未真机联调（缺凭据）。
+
 ## v4.13.6
 
 **手机遥控监督闭环落地，企业微信长连接与 Telegram 富消息补齐**

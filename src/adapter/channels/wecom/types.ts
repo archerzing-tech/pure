@@ -11,6 +11,20 @@
 /** 会话形态：单聊用 userid 当 chatid，群聊用回调里的 chatid。 */
 export type WeComChatType = 'single' | 'group';
 
+/**
+ * 媒体引用：长连接回调里的 URL 是加密的，且**每个 URL 一个 aeskey**
+ * （区别于 webhook 模式统一的 EncodingAESKey），下载后自行 AES-256-CBC 解密。
+ * URL 5 分钟内有效，所以必须收到就下，不能排队。
+ */
+export interface WeComMediaRef {
+  url: string;
+  aeskey: string;
+  /** file 类型的原文件名；图片/语音/视频平台不提供。 */
+  name?: string;
+  /** transport 按 msgtype 给的默认类型；适配器解出字节后会按魔数修正。 */
+  mimeType: string;
+}
+
 /** 归一前的回调：transport 从 aibot_msg_callback / aibot_event_callback 裁出。 */
 export interface WeComRawMessage {
   /** 回调唯一 id（body.msgid），网关按它去重。 */
@@ -29,6 +43,8 @@ export interface WeComRawMessage {
   eventKey?: string;
   /** 事件时间戳（秒）。 */
   createTime?: number;
+  /** 附件（图片/文件/语音/视频），已解密前的下载引用；群聊只有 text/mixed。 */
+  media?: WeComMediaRef[];
 }
 
 export interface WeComTransportHandlers {
@@ -77,4 +93,9 @@ export interface WeComTransportOptions {
 export interface WeComAdapterOptions {
   accountId?: string;
   transport: WeComTransport;
+  /** 测试注入：下载加密附件（默认真实 fetch）。 */
+  fetchImpl?: typeof fetch;
+  /** 测试注入：附件落地目录（默认系统临时目录下的 pure-wecom-media）。 */
+  mediaDir?: string;
+  log?: (message: string) => void;
 }

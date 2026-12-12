@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.13.6",
+  "version": "4.13.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -25,6 +25,7 @@
     "verify:auto-continue-abort": "bun run scripts/verify-auto-continue.ts --scenario=abort",
     "verify:channel-loop": "bun run scripts/verify-channel-loop.ts",
     "verify:channel-feishu": "bun run scripts/verify-channel-feishu.ts",
+    "verify:channel-wecom": "bun run scripts/verify-channel-wecom.ts",
     "verify:channel-dingtalk": "bun run scripts/verify-channel-dingtalk.ts",
     "verify:channel-diagrams": "bun run scripts/verify-channel-diagrams.ts",
     "verify:channel-projection": "bun run scripts/verify-channel-projection.ts",

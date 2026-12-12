@@ -5,6 +5,7 @@
 // （每个机器人同时只能有一条连接），所以重连退避必须老实。
 import type {
   WeComChatType,
+  WeComMediaRef,
   WeComRawMessage,
   WeComSendTarget,
   WeComTransport,
@@ -63,7 +64,30 @@ export function extractInboundText(body: Record<string, unknown>): string {
     }
   }
   const label = MSG_LABEL[msgType] ?? msgType ?? '未知';
-  return `[收到${label}消息：桌面端附件能力尚未接入这条通道]`;
+  return `[收到${label}消息]`;
+}
+
+/** 回调里的附件引用：URL + 每 URL 独立的 aeskey（图片/语音/视频/文件）。 */
+function mediaOf(body: Record<string, unknown>): WeComMediaRef[] {
+  const out: WeComMediaRef[] = [];
+  const kinds: Array<[string, string]> = [
+    ['image', 'image/jpeg'],
+    ['voice', 'audio/amr'],
+    ['video', 'video/mp4'],
+    ['file', 'application/octet-stream'],
+  ];
+  for (const [field, mimeType] of kinds) {
+    const item = body[field] as { url?: unknown; aeskey?: unknown; filename?: unknown } | undefined;
+    if (typeof item?.url === 'string' && typeof item.aeskey === 'string') {
+      out.push({
+        url: item.url,
+        aeskey: item.aeskey,
+        mimeType,
+        ...(typeof item.filename === 'string' && item.filename ? { name: item.filename } : {}),
+      });
+    }
+  }
+  return out;
 }
 
 function toRawMessage(frame: WeComFrame): WeComRawMessage | null {
@@ -87,6 +111,10 @@ function toRawMessage(frame: WeComFrame): WeComRawMessage | null {
         ? event.EventKey
         : undefined,
     createTime: typeof body.create_time === 'number' ? body.create_time : undefined,
+    ...(() => {
+      const media = mediaOf(body);
+      return media.length > 0 ? { media } : {};
+    })(),
   };
 }
 

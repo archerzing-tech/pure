@@ -2,7 +2,7 @@
 
 > 配套文档：`docs/channel-gateway-design.md`（总体架构、会话路由、安全模型、渲染降级）
 > 本文只讲国内三家的**真实接入机制**与由此产生的设计修订。
-> 状态：**三家适配器均已实现**：飞书/钉钉（`src/adapter/channels/feishu/`、`src/adapter/channels/dingtalk/`，官方 SDK 动态 import，验收 `bun run verify:channel-feishu` / `verify:channel-dingtalk` 走 mock transport）；企业微信（`src/adapter/channels/wecom/`，内联长连接 transport，无需 SDK，单测覆盖订阅/回调/发送/凭据拒绝；流式走 `aibot_respond_msg` 的 `stream` 帧，与 `sendMarkdown` 可互相兜底）。企业微信的媒体附件仍未接（标「待实测」的协议条目在启用前必须真机核对），文档其余按设计保留。
+> 状态：**三家适配器均已实现**：飞书/钉钉（`src/adapter/channels/feishu/`、`src/adapter/channels/dingtalk/`，官方 SDK 动态 import，验收 `bun run verify:channel-feishu` / `verify:channel-dingtalk` 走 mock transport）；企业微信（`src/adapter/channels/wecom/`，内联长连接 transport，无需 SDK，单测覆盖订阅/回调/发送/凭据拒绝；流式走 `aibot_respond_msg` 的 `stream` 帧，与 `sendMarkdown` 可互相兜底；验收 `bun run verify:channel-wecom` 在 mock transport + 真实遥控桥上跑流式与监督闭环）。企业微信入站媒体已接（`media.ts`：每 URL aeskey 的 AES-256-CBC 解密 + 32 字节块 PKCS#7 去填充 + 魔数修正 mime + 落盘给 agent），出站发图仍未接（标「待实测」的协议条目在启用前必须真机核对），文档其余按设计保留。
 
 ## 0. 结论摘要
 
@@ -133,6 +133,7 @@
   media: { images: true, audio: true, video: true, files: true }, // 仅在 dm 下可用
   streaming: 'stream',      // 新取值：全量替换式流式消息（非 edit、非卡片）
   markdown: 'full',
+  markdownTables: true,     // 智能机器人 markdown 支持 GFM 表格（遥控列表据此排版）
   typing: false,            // 无 typing → 立即建流当占位
   editMessages: true,       // 通过 stream 续帧实现等价效果
   buttons: true,            // 模板卡片 + template_card_event
@@ -147,8 +148,9 @@
 - 一段正文结束就 `finish: true` 并换新的 `stream.id`，避免一轮回复全挤在一条气泡里；
 - 协议简单（JSON `cmd` 帧 + 30s 心跳），**可以零依赖自己实现**（Node/Bun 内置 WebSocket 即可），
   也可以用官方 `aibot-node-sdk`。建议先用官方 SDK 打通，再评估是否内联（减少依赖 vs 减少维护量）；
-- 媒体解密要自己写（AES-256-CBC + PKCS#7），这是三家唯一需要写密码学代码的地方——建议放到
-  `src/adapter/channels/wecom/mediaCrypto.ts` 并配单测（用固定向量校验）。
+- 媒体解密要自己写（AES-256-CBC + PKCS#7），这是三家唯一需要写密码学代码的地方——已落在
+  `src/adapter/channels/wecom/media.ts`，固定向量单测锁住「32 字节块填充」与 pad>16 的合法数据；
+  下载失败只降级成一行提示（URL 5 分钟失效，重试无意义）。
 
 ---
 
@@ -339,3 +341,26 @@ streaming: 'none' | 'edit' | 'card' | 'stream';
 | §8 通道选型 | 本文替代该表的国内部分；个人微信维持「默认关闭」结论 |
 | §9 配置 | `channels.json` 增加 `streaming.throttleMs` / `streaming.ackPlaceholder` / `streaming.cardFallbackToText` / `groupPolicy.mentionRequired` |
 | §10 路线图 | Phase 2 的内容按 §8 顺序细化；gateway 进程锁提到 Phase 0（它是正确性问题，不是优化） |
+
+---
+
+## 10. Telegram（能力声明对照）
+
+Telegram 不属于国内三家，但它是本仓第四个 IM 适配器，能力声明同样由
+`ChannelCapabilities` 驱动，放在这里与上面三份对照，避免两处文档各说一套：
+
+```ts
+{
+  chatTypes: ['dm', 'group'],
+  media: { images: false, audio: false, video: false, files: false },
+  streaming: 'none',        // 不逐帧编辑；最终回答单独走 Rich Messages
+  markdown: 'none',         // sendMessage 不开 parse_mode，避免转义炸消息
+  typing: false,
+  editMessages: false,
+  buttons: true,            // inline keyboard（callback_data ≤ 64 字节）
+  requiresMentionInGroup: true,
+}
+```
+
+Rich Messages 只用于 `kind === 'final'` 的回答（GFM 表格、32k 字符）；通知与审批
+保持纯文本，超长或服务端不支持时回退分片纯文本。

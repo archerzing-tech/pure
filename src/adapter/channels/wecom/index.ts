@@ -4,23 +4,29 @@
 // 出站走 aibot_send_msg：不依赖回调的 req_id，也不受 5 秒首响约束（平台对
 // 回调回复才要求 5 秒；主动推送在用户先说过话后会话内可用，28 小时窗口内）。
 // markdown 支持表格与列表（正文按字节限长，中文保守按 6000 字符分片）。
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   ChannelAdapter,
   ChannelCapabilities,
   ChannelRuntimeContext,
   ChannelTarget,
+  InboundEvent,
   OutboundMessage,
   SendOptions,
   SendResult,
 } from '../../../channels/types';
 import { chunkText } from '../../../channels/chunk';
-import type { WeComAdapterOptions, WeComChatType, WeComSendTarget } from './types';
+import type { WeComAdapterOptions, WeComChatType, WeComRawMessage, WeComSendTarget } from './types';
 import { buildCommandCard, toInboundEvent } from './normalize';
+import { decryptWeComMedia, safeMediaName, sniffMediaMime } from './media';
 
 export const WECOM_CAPABILITIES: ChannelCapabilities = {
   chatTypes: ['dm', 'group'],
-  // 附件能力尚未接入（媒体需按每条 URL 的 aeskey 自行解密）。
-  media: {},
+  // 入站附件走「每条 URL 独立 aeskey」解密（群聊只支持 text/mixed，媒体仅在单聊）；
+  // 出站发图尚未接，所以 canDeliverImages 仍为 false。
+  media: { images: true, audio: true, video: true, files: true },
   streaming: 'stream',
   // 平台 markdown 上限 20480 字节；中文 3 字节/字，6000 字符留足余量。
   maxTextLength: 6000,
@@ -43,6 +49,40 @@ export function createWeComAdapter(deps: WeComAdapterOptions): ChannelAdapter {
   const accountId = deps.accountId ?? 'main';
   const transport = deps.transport;
   const capabilities = WECOM_CAPABILITIES;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const mediaDir = deps.mediaDir ?? join(tmpdir(), 'pure-wecom-media');
+  const log = deps.log ?? (() => {});
+
+  /**
+   * 入站附件：解密后就地落盘，把 localPath 交给 agent。下载/解密失败只降级成
+   * 一行提示（回调 URL 5 分钟失效，失败重试也没意义），不影响文字回合。
+   */
+  async function withMedia(raw: WeComRawMessage, event: InboundEvent): Promise<InboundEvent> {
+    if (!raw.media?.length) return event;
+    mkdirSync(mediaDir, { recursive: true });
+    const attachments = [...event.attachments];
+    const notes: string[] = [];
+    const idBase = raw.msgId.replace(/[^A-Za-z0-9_-]/g, '') || 'msg';
+    for (const [index, media] of raw.media.entries()) {
+      try {
+        const res = await fetchImpl(media.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = decryptWeComMedia(new Uint8Array(await res.arrayBuffer()), media.aeskey);
+        const mimeType = sniffMediaMime(data, media.mimeType);
+        const name = safeMediaName(media.name, `${idBase}-${index + 1}`, mimeType);
+        const localPath = join(mediaDir, `${idBase}-${index + 1}-${name}`);
+        writeFileSync(localPath, data);
+        attachments.push({ name, mimeType, localPath });
+        notes.push(`附件已解密保存：${localPath}`);
+      } catch (err) {
+        // 日志里不带 URL/aeskey（URL 本身就是一次性凭据）。
+        const message = (err instanceof Error ? err.message : String(err)).split(media.url).join('<url>');
+        log(`wecom media failed: ${message}`);
+        notes.push('附件下载/解密失败（详见 gateway 日志）');
+      }
+    }
+    return { ...event, attachments, text: [event.text, ...notes].filter(Boolean).join('\n') };
+  }
 
   function targetOf(target: ChannelTarget): WeComSendTarget {
     const chatType: WeComChatType = target.peerKind === 'group' ? 'group' : 'single';
@@ -91,7 +131,17 @@ export function createWeComAdapter(deps: WeComAdapterOptions): ChannelAdapter {
             if (raw.eventType) context.log(`wecom event ${raw.eventType} ignored`);
             return;
           }
-          context.onInbound(event);
+          if (!raw.media?.length) {
+            context.onInbound(event);
+            return;
+          }
+          void withMedia(raw, event).then(
+            (withFiles) => context.onInbound(withFiles),
+            (err) => {
+              context.log(`wecom media pipeline failed: ${err instanceof Error ? err.message : String(err)}`);
+              context.onInbound(event);
+            },
+          );
         },
       });
       context.log('wecom long connection ready (aibot)');

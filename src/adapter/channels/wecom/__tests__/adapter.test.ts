@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'bun:test';
+import { createCipheriv } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createWeComAdapter, WECOM_CAPABILITIES } from '../index';
 import type { WeComRawMessage, WeComSendTarget, WeComTransport, WeComTransportHandlers } from '../types';
 import type { ChannelRuntimeContext, InboundEvent } from '../../../../channels/types';
@@ -40,13 +44,32 @@ function mockTransport(): MockTransport {
   return transport;
 }
 
-function setup() {
+function setup(overrides: { fetchImpl?: typeof fetch; mediaDir?: string } = {}) {
   const transport = mockTransport();
   const inbound: InboundEvent[] = [];
   const logs: string[] = [];
   const ctx: ChannelRuntimeContext = { accountId: 'main', onInbound: (e) => inbound.push(e), log: (m) => logs.push(m) };
-  const adapter = createWeComAdapter({ accountId: 'main', transport });
+  const adapter = createWeComAdapter({ accountId: 'main', transport, log: (m) => logs.push(m), ...overrides });
   return { transport, adapter, inbound, logs, ctx };
+}
+
+const KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
+const AESKEY_B64 = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
+
+function encryptMedia(plain: Uint8Array): Uint8Array {
+  const pad = 32 - (plain.length % 32);
+  const padded = Buffer.concat([Buffer.from(plain), Buffer.alloc(pad, pad)]);
+  const cipher = createCipheriv('aes-256-cbc', KEY, KEY.subarray(0, 16));
+  cipher.setAutoPadding(false);
+  return new Uint8Array(Buffer.concat([cipher.update(padded), cipher.final()]));
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 function raw(overrides: Partial<WeComRawMessage> = {}): WeComRawMessage {
@@ -61,6 +84,9 @@ describe('wecom capabilities', () => {
     expect(WECOM_CAPABILITIES.streaming).toBe('stream');
     expect(WECOM_CAPABILITIES.editMessages).toBe(true);
     expect(WECOM_CAPABILITIES.maxTextLength).toBe(6000);
+    // 入站媒体已接（dis 解密落盘）但出站发图未接：capability 要分开声明。
+    expect(WECOM_CAPABILITIES.media).toMatchObject({ images: true, audio: true, video: true, files: true });
+    expect(WECOM_CAPABILITIES.canDeliverImages).toBe(false);
   });
 });
 
@@ -136,6 +162,48 @@ describe('wecom adapter', () => {
     });
     expect(transport.cards).toHaveLength(0);
     expect(transport.markdowns[0].content).toContain('回复 y 批准');
+  });
+
+  it('decrypts inbound media, writes it to disk and attaches the local path', async () => {
+    const mediaDir = mkdtempSync(join(tmpdir(), 'wecom-media-test-'));
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const encrypted = encryptMedia(png);
+    const { adapter, transport, inbound, ctx } = setup({
+      mediaDir,
+      fetchImpl: (async () => new Response(Buffer.from(encrypted))) as unknown as typeof fetch,
+    });
+    await adapter.start(ctx);
+    transport.handlers!.onMessage(raw({
+      msgType: 'image',
+      text: '[收到图片消息]',
+      media: [{ url: 'https://media.example/enc', aeskey: AESKEY_B64, mimeType: 'image/jpeg' }],
+    }));
+    await waitUntil(() => inbound.length === 1);
+    const event = inbound[0];
+    expect(event.text).toContain('附件已解密保存');
+    expect(event.attachments).toHaveLength(1);
+    const attachment = event.attachments[0];
+    expect(attachment.mimeType).toBe('image/png');
+    expect(existsSync(attachment.localPath)).toBe(true);
+    expect(Buffer.from(readFileSync(attachment.localPath))).toEqual(Buffer.from(png));
+  });
+
+  it('keeps the text turn alive when media decryption fails', async () => {
+    const mediaDir = mkdtempSync(join(tmpdir(), 'wecom-media-test-'));
+    const { adapter, transport, inbound, ctx, logs } = setup({
+      mediaDir,
+      fetchImpl: (async () => new Response(new Uint8Array([1, 2, 3, 4]))) as unknown as typeof fetch,
+    });
+    await adapter.start(ctx);
+    transport.handlers!.onMessage(raw({
+      msgType: 'image',
+      text: '[收到图片消息]',
+      media: [{ url: 'https://media.example/bad', aeskey: AESKEY_B64, mimeType: 'image/jpeg' }],
+    }));
+    await waitUntil(() => inbound.length === 1);
+    expect(inbound[0].attachments).toHaveLength(0);
+    expect(inbound[0].text).toContain('附件下载/解密失败');
+    expect(logs.some((m) => m.includes('wecom media failed'))).toBe(true);
   });
 
   it('does not let a card failure break the text delivery', async () => {
