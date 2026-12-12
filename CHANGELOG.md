@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.5
+
+**GitHub 下载加速多途径化，并只认实测网络现状、不认地区**
+
+大陆不可达 GitHub 时，原链路只有「直连失败后再换镜像」，声明序首位的公共节点 ghfast.top 与 gh-proxy.com 已全部超时，每次下载先烧两跳完整超时。公共节点寿命以周计生死轮换，编译期顺序注定与实测脱节。现改为官方等价端点、用户代理、公共前缀代理链（健康延迟 EMA 排序、死节点沉底、复活回升、跨会话落盘）、直连兜底与 updater 多端点五条途径，每跳失败自动落下一条，全灭列账；用户显式选直连永不被自动策略改写，显式节点恒排链头。
+
+同时把网络现状识别独立成只读模块 `src/shared/network/posture.ts`：聚合 netRoute 学习表、网络账本与代理健康，只回答直连/代理的可用度档位与命中的判据，不选路、不发探测。曾引入的大陆时区先验已整批撤销——人在哪里不决定走哪条路，没测过就如实标 unknown，测过且死才降档。GitHub 判定顺序为直连死→镜像先行、直连活→短路、代理活→直连先行、慢直连（账本或 EMA 任一证据超 4s）→镜像先行、无证据→直连先行。
+
+第二个消费面已落地：双端 `diagnose_network` 在探测报告末尾附一行 `formatNetworkPostureLine` 摘要（formatting 单源、两端同口径），让模型能区分「从没通过」与「刚还活着、这一次抽风」；只读拼接，不改探测与归因。LLM / web_fetch 选路与 Rust 侧 `install_cli` 各有选路脑，未强接。
+
+验证：`bun run typecheck` 通过；posture、githubAccel、netRoute、tauriToolAdapter 定向 244 pass、NodeToolAdapter 91 pass（2 skip，既有）。公共代理无 SLA，代码只能保证「任一途径可用即成功」；长期稳定仍需用户侧自有中继、自定义镜像或可用代理。
+
 ## v4.13.4
 
 **绿后收口把「写一步验一步」判成重复验收：改世界作废旧绿，验收即停提醒退为 A/B 臂**
