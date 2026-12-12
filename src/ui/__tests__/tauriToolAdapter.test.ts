@@ -756,7 +756,7 @@ describe('Tauri egress routing', () => {
     // 只锁「代理传下去 + 反向兜底存在」这条契约；Hub 内部有 6 条候选 URL 的
     // 阶梯，不适合在这里断言调用次数。
     const src = readFileSync(new URL('../TauriToolAdapter.ts', import.meta.url), 'utf8');
-    const hubIdx = src.indexOf("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: this.proxyUrl })");
+    const hubIdx = src.indexOf("githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror, Date.now(), { proxyUrl: this.proxyUrl })");
     expect(hubIdx).toBeGreaterThan(-1);
     const window = src.slice(Math.max(0, hubIdx - 400), hubIdx + 200);
     expect(window).toContain('this.runRouted(');

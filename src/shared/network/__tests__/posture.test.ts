@@ -1,8 +1,9 @@
 // src/shared/network/__tests__/posture.test.ts
-// 网络现状识别的契约：多信号组合判例（直连死活、慢直连、代理健康、
-// 区域先验、账本证据）与优先级——硬证据（死/活结局）永远压过软信号
-// （时延、先验）。GitHub 加速只是第一个消费者（见 githubAccel 的
-// githubAutoMirrorFirst），本文件锁的是 posture 自身的读侧语义。
+// 网络现状识别的契约：多信号组合判例（直连死活、慢直连、代理健康、账本
+// 证据）与优先级——硬证据（死/活结局）永远压过软信号（时延）。只认实测，
+// 不认时区/区域：无证据恒 unknown。GitHub 加速只是第一个消费者（见
+// githubAccel 的 githubAutoMirrorFirst），本文件锁的是 posture 自身的读侧
+// 语义。
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
@@ -29,13 +30,10 @@ const GH = 'github.com';
 const P = 'http://127.0.0.1:7890';
 
 describe('networkPosture · 直连面', () => {
-  it('无任何证据：direct=unknown，先验只在大陆时区时命中', () => {
-    const p = postureMod.networkPosture(GH, { timeZone: 'America/Los_Angeles' });
+  it('无任何证据：direct=unknown，不降档、不猜测', () => {
+    const p = postureMod.networkPosture(GH);
     expect(p.direct).toBe('unknown');
-    expect(p.mainlandPrior).toBe(false);
-    const cn = postureMod.networkPosture(GH, { timeZone: 'Asia/Shanghai' });
-    expect(cn.mainlandPrior).toBe(true);
-    expect(cn.reasons).toContain('mainland-no-evidence');
+    expect(p.reasons).toEqual([]);
   });
 
   it('直连死期 → dead；直连刚跑通 → alive（且覆盖慢样本）', () => {
@@ -75,7 +73,7 @@ describe('networkPosture · 直连面', () => {
   });
 });
 
-describe('networkPosture · 代理面与区域先验', () => {
+describe('networkPosture · 代理面', () => {
   it('代理死期 → proxy=dead；代理活 → alive；无 proxyUrl → unknown', () => {
     netRoute.recordProxyProbe(P, false);
     expect(postureMod.networkPosture(GH, { proxyUrl: P }).proxy).toBe('dead');
@@ -85,18 +83,9 @@ describe('networkPosture · 代理面与区域先验', () => {
     expect(postureMod.networkPosture(GH).proxy).toBe('unknown');
   });
 
-  it('区域先验在有直连活证据时让位（大陆用户直连刚跑通不绕路）', () => {
+  it('直连刚跑通 → alive（不读时区，不猜区域）', () => {
     netRoute.recordNetOutcome(GH, 'direct', true);
-    const p = postureMod.networkPosture(GH, { timeZone: 'Asia/Shanghai' });
+    const p = postureMod.networkPosture(GH);
     expect(p.direct).toBe('alive');
-    expect(p.mainlandPrior).toBe(false);
-  });
-
-  it('isMainlandTimeZone 只认大陆常用时区', () => {
-    expect(postureMod.isMainlandTimeZone('Asia/Shanghai')).toBe(true);
-    expect(postureMod.isMainlandTimeZone('Asia/Urumqi')).toBe(true);
-    expect(postureMod.isMainlandTimeZone('Asia/Tokyo')).toBe(false);
-    expect(postureMod.isMainlandTimeZone('')).toBe(false);
-    expect(postureMod.isMainlandTimeZone(null)).toBe(false);
   });
 });

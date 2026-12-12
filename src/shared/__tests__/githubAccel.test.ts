@@ -14,8 +14,6 @@ import {
   githubMirrorPrefix,
   githubProbeEntries,
   isGithubDownloadUrl,
-  isMainlandChinaTimeZone,
-  mainlandMirrorPrior,
   mirrorIsDead,
   rankedPublicMirrors,
   recordMirrorOutcome,
@@ -316,30 +314,6 @@ describe('GitHub 加速 · 运行时健康排序与落盘（已编译应用自�
     expect(ranked.at(-1)).toBe('ghfast');
   });
 
-  it('大陆时区先验：无直连成功证据时镜像先行；有证据则让直连先行；非大陆时区恒不触发', () => {
-    const url = 'https://github.com/o/r/releases/download/v1/a.zip';
-    expect(isMainlandChinaTimeZone('Asia/Shanghai')).toBe(true);
-    expect(isMainlandChinaTimeZone('Asia/Urumqi')).toBe(true);
-    expect(isMainlandChinaTimeZone('America/Los_Angeles')).toBe(false);
-    expect(isMainlandChinaTimeZone('')).toBe(false);
-    // 无证据 + 大陆先验 → 镜像先行（只改顺序，不改信任边界）。
-    expect(githubAutoMirrorFirst(url, Date.now(), { mainlandPrior: true })).toBe(true);
-    // 不传先验 → 与从前一致，直连先行。
-    expect(githubAutoMirrorFirst(url)).toBe(false);
-    // 直连刚跑通 → 先验让位，直连先行（不被无证据状态锁死在镜像上）。
-    recordNetOutcome(url, 'direct', true);
-    expect(githubAutoMirrorFirst(url, Date.now(), { mainlandPrior: true })).toBe(false);
-  });
-
-  it('大陆先验双闸：时区命中但无Alive节点证据时不触发（避免盲打公共链）', () => {
-    // 本机时区不确定（CI 可能非大陆），只断言：无 Alive 证据时必为 false。
-    resetMirrorHealth();
-    expect(mainlandMirrorPrior()).toBe(false);
-    recordMirrorOutcome('cors-isteed', true, undefined, 400);
-    // 有 Alive 证据后，先验值 = 时区是否大陆（本机时区决定，不可假设）。
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(mainlandMirrorPrior()).toBe(isMainlandChinaTimeZone(tz));
-  });
 });
 
 describe('GitHub 加速 · auto 判定吃网络现状（posture）', () => {

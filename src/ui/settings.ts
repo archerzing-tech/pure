@@ -154,7 +154,6 @@ import {
   normalizeGithubMirrorPrefix,
   probeGithubMirrorLatency,
   recordMirrorOutcome,
-  mainlandMirrorPrior,
 } from '../shared/githubAccel';
 import { listToolInventory } from './toolInventory';
 import { probeMcpServerTools, renderMcpPoisonRow, renderMcpResourcesRow, type McpProbeResult, type McpProbeResource } from './mcpProbe';
@@ -555,7 +554,7 @@ export class SettingsPanel {
       try {
         const mirrorCfg = loadConfig() ?? defaults();
         // auto（默认）证据先行：raw host 直连被实测打死才给镜像档，健康直连不绕镜像。
-        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
+        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
         const index = await fetchHubIndex(repo, '', mirrorPrefixes);
         const cfg = mirrorCfg;
         const installed = new Set((cfg.hubSkills ?? []).map(s => s.name));
@@ -605,7 +604,7 @@ export class SettingsPanel {
       try {
         const mirrorCfg = loadConfig() ?? defaults();
         // auto（默认）证据先行：raw host 直连被实测打死才给镜像档，健康直连不绕镜像。
-        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
+        const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', mirrorCfg.githubMirror, mirrorCfg.customGithubMirror, Date.now(), { proxyUrl: effectiveProxyUrl(mirrorCfg.proxy) });
         const raw = await fetchSkillBody(repo, skill, '', mirrorPrefixes);
         if (raw === null) {
           setHubStatus(t('hub.bodyFailed').replace('{s}', skill), true);

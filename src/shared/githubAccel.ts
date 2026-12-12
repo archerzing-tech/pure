@@ -330,21 +330,21 @@ export function githubMirrorDropdownEntries(customPrefix = ''): string {
 }
 
 /**
- * auto 模式的判定：这个 GitHub host 的直连路是否该让镜像先行。
+ * auto 模式的判定：这个 GitHub host 的直连路是否该让镜像先行。只看本机
+ * 实测网络现状（posture：netRoute 学习表 + ledger 账本 + 代理健康），不
+ * 看时区/区域——人在哪里不决定走哪条路，测出来的死活/慢才决定：
  *   · 直连死期内（netRoute 死路半边，5 分钟）→ true：镜像先行，不烧必死超时；
- *   · 大陆区域先验（调用方按本机时区注入 mainlandPrior）：无近期直连成功证据
- *     → true。只改顺序、不引入新信任类别：镜像链本身仍是老链，只是先打它；
- *     直连保持链尾，镜像全灭仍落直连并列账。非大陆区域不传这个先验，行为
- *     与从前逐字节一致；
- *   · 其余 → false，直连先行。
- * 静态分类面（github 的 proxy-first）不参与判定——它与「配代理时哪条出口
- * 先手」是另一层问题。
+ *   · 直连刚跑通 → false：实测可用，不绕第三方；
+ *   · 配置的代理近期实测可用 → false：代理路是直连的正确替代，镜像先行没有价值；
+ *   · 直连慢（响应头 EMA 超阈值，双证据源任一）→ true：连得上但不值得先行；
+ *   · 无任何证据 → false：直连先行试探，失败回写学习表后下一轮即有判据。
+ * 静态分类面（github 的 proxy-first）与地理先验都不参与判定——「直连行
+ * 不行」只有实测能回答。镜像全灭仍落链尾直连并列账，顺序不引入新信任类别。
  */
 export function githubAutoMirrorFirst(
   url: string,
   now = Date.now(),
   opts: {
-    mainlandPrior?: boolean;
     /** 配置好的代理地址：喂给 posture 判代理可用度。代理活着时镜像先行
      *  没有价值（代理路本身就是直连的正确替代），代理已死则与无代理同判。 */
     proxyUrl?: string;
@@ -367,45 +367,7 @@ export function githubAutoMirrorFirst(
   // 直连没死但不值得先行——与「直连死期」同判镜像先行；alive 证据上面已
   // 短路，刚跑通的直连不会被历史慢样本翻面（与写侧慢判据同语义）。
   if (posture.direct === 'slow') return true;
-  // 区域先验收口在这里而非 posture.mainlandPrior：posture 的先验要求
-  // host 级时区信号，本函数保持 (url, now, opts) 旧签名兼容（调用方按机
-  // 型注入 mainlandPrior 即可），两者取或不取互不污染。
-  if (opts.mainlandPrior) return true;
-  return posture.mainlandPrior;
-}
-
-/**
- * 中国大陆常用时区（IANA 名）。区域先验只认时区不认 IP 地理库：时区是系统
- * 原生信号、零依赖零隐私成本，代价是人在大陆但系统时区另设时会误判——那只
- * 是顺序问题（镜像先行或直连先行），成败由回退链兜底，不碰信任边界。
- */
-const MAINLAND_TIME_ZONES = new Set([
-  'Asia/Shanghai',
-  'Asia/Chongqing',
-  'Asia/Urumqi',
-  'Asia/Harbin',
-  'Asia/Chungking',
-  'Asia/Kashgar',
-]);
-
-export function isMainlandChinaTimeZone(timeZone: string | null | undefined): boolean {
-  return !!timeZone && MAINLAND_TIME_ZONES.has(timeZone);
-}
-
-/**
- * 本机是否处于大陆时区且已有可用的健康证据（任一公共节点近期成功过，含上一
- * 会话落盘的记录）。两个条件缺一不可：「在大陆」只是先验，不知道哪家节点
- * 能用时镜像先行只会把直连的成功路径换成盲打公共链。
- */
-export function mainlandMirrorPrior(now = Date.now()): boolean {
-  let tz: string | undefined;
-  try {
-    tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  } catch {
-    return false;
-  }
-  if (!isMainlandChinaTimeZone(tz)) return false;
-  return hasKnownAliveMirror(now);
+  return false;
 }
 
 /**
@@ -420,7 +382,6 @@ export function githubMirrorLadderPrefixes(
   customPrefix = '',
   now = Date.now(),
   opts: {
-    mainlandPrior?: boolean;
     proxyUrl?: string;
     pickedPosture?: import('./network/posture').NetworkPosture;
   } = {},
@@ -577,16 +538,6 @@ export function reloadMirrorHealthForTests(): void {
 export function mirrorIsDead(key: string, now = Date.now()): boolean {
   const entry = mirrorHealthFresh(key, now);
   return entry?.ok === false;
-}
-
-/** 是否已有任一公共节点近期（5 分钟窗）成功证据。供大陆区域先验的第二道闸。 */
-export function hasKnownAliveMirror(now = Date.now()): boolean {
-  ensureMirrorHealthLoaded();
-  for (const mirror of GITHUB_MIRRORS) {
-    if (!mirror.prefix) continue;
-    if (mirrorHealthFresh(mirror.key, now)?.ok === true) return true;
-  }
-  return false;
 }
 
 /**

@@ -24,11 +24,10 @@
 | 4 | 直连兜底 | — | 链尾；只有显式 `direct` 才恒空链、永不改写 |
 | 5 | 自动更新多端点（relay → GitHub 直连 → 镜像目录） | — | `tauri.conf.json` updater endpoints 第三条为镜像前缀目录端点；资产字节仍走 GitHub，签名校验不变；relay 资产重定向可经 `PURE_RELAY_ASSET_PREFIX` 环境变量切换前缀（默认关） |
 
-非大陆区域不需要这套能力：大陆先验只改顺序、不引入新信任类别（时区∈
-{Asia/Shanghai, Asia/Urumqi, Asia/Chongqing, Asia/Harbin, Asia/Chungking,
-Asia/Kashgar} 且无直连近期成功证据时镜像先行）；非大陆行为与从前逐字节
-一致。显式配置优先：用户显式选 `direct` 永不被区域先验或自动策略改写；
-显式节点/custom 恒排链头，不参与健康排序。
+判定只认实测网络现状，不认时区/区域：posture 聚合 netRoute 学习表、
+ledger 账本与代理健康三处证据，无证据时直连保持 unknown，不用地理
+先验猜测顺序。显式配置优先：用户显式选 `direct` 永不被自动策略
+改写；显式节点/custom 恒排链头，不参与健康排序。
 
 ## 运行时自适应（已编译应用不需重编译）
 
@@ -63,21 +62,20 @@ Asia/Kashgar} 且无直连近期成功证据时镜像先行）；非大陆行为
 
 ## 网络现状识别独立模块（2026-12-12 增补）
 
-`src/shared/network/posture.ts` 把散在四处的证据聚合成一份只读快照
+`src/shared/network/posture.ts` 把散在三处的证据聚合成一份只读快照
 `NetworkPosture`（direct/proxy 可用度档位 unknown/alive/dead/slow、
-mainlandPrior、reasons 判据短语），供一切「先试哪条路」的决策面共用——
-GitHub 加速（`githubAutoMirrorFirst`）是第一个消费者，后续 web_fetch、
-LLM 选路、包管理源选择都可接同一份判断，而不是每个出口各判一遍。
+reasons 判据短语），供一切「先试哪条路」的决策面共用——GitHub 加速
+（`githubAutoMirrorFirst`）是第一个消费者，后续 web_fetch、LLM 选路、
+包管理源选择都可接同一份判断，而不是每个出口各判一遍。
 
 分工：netRoute 仍是选路的唯一写侧与决策面（`resolveNetRoute`），ledger
 仍是样本账本，posture 只读、不写学习表、不发探测——只回答「现在这张网、
 这个目标长什么样」，不回答「走哪条」；选路与回退顺序仍归各自出口。
 
 证据优先级（冲突时只认更硬的证据）：直连死/活结局 > 代理健康 > 慢直连
-（响应头 EMA 超 4000ms，netRoute 双槽或账本 headersEwma 任一超阈值）>
-区域先验（只在直连面无证据 unknown 时生效，有活证据让位）。GitHub
-判定顺序为：直连死→镜像先行、直连活→短路返回、代理活→直连先行、慢直连
-→镜像先行、大陆先验→镜像先行。`netRoute.ts` 新增只读读口
+（响应头 EMA 超 4000ms，netRoute 双槽或账本 headersEwma 任一超阈值）。
+GitHub 判定顺序为：直连死→镜像先行、直连活→短路返回、代理活→直连
+先行、慢直连→镜像先行、无证据→直连先行。`netRoute.ts` 新增只读读口
 `directLatencyEmaOf` / `proxyLatencyEmaOf` 供 posture 消费双路 EMA。
 
 ## 未做 / 待办

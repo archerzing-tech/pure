@@ -1,8 +1,10 @@
 // src/shared/network/posture.ts
-// 网络现状识别：把散在四处的证据面（netRoute 学习表、网络账本 ledger、
-// 代理健康行、区域先验）聚合成一份只读快照，给一切「先试哪条路」的决策面
-// 共用——GitHub 加速只是第一个消费者，web_fetch / LLM 选路 / 包管理源
-// 选择后续都可以接同一份判断，而不是每个出口各判一遍、各判各的。
+// 网络现状识别：把散在三处的证据面（netRoute 学习表、网络账本 ledger、
+// 代理健康行）聚合成一份只读快照，给一切「先试哪条路」的决策面共用——
+// GitHub 加速只是第一个消费者，web_fetch / LLM 选路 / 包管理源选择后续
+// 都可以接同一份判断，而不是每个出口各判一遍、各判各的。判定只认实测
+// 证据，不认时区/区域：人在哪里不决定走哪条路，测出来的死活/慢/代理
+// 状态才决定，所以本模块不读 Intl 时区、不做任何地理先验。
 //
 // 分工边界（与 netRoute.ts 的既有分层对齐）：
 //   · netRoute 仍是选路的唯一写侧与决策面（routeForKey / resolveNetRoute）；
@@ -11,14 +13,12 @@
 //     「走哪条」——选路仍归 netRoute，镜像链 / 回退顺序仍归各自出口。
 //     这样多个消费者共享同一份现状判断，但各自保留自己的尝试顺序。
 //
-// 输出面刻意做薄：verdict（直连/代理/镜像各自的可用度档位 unknown/alive/
+// 输出面刻意做薄：verdict（直连/代理各自的可用度档位 unknown/alive/
 // dead/slow）+ reasons（命中的判据短语，供 UI 展示与日志溯源）。任何一面
-// 无证据就如实标 unknown，绝不用分类猜测冒充实测——「没测过」和「测过且
-// 死」是两种状态，决策面必须能区分（证据驱动是大前提，见 pending 清单）。
-//
-// 区域先验只改「没证据时先试谁」的顺序，不引入新信任类别：大陆常用时区
-// 且从未有直连成功证据时，直连可用度只能降档不判死——它表达的是「这个
-// 地区直连大概率慢/不稳，先验上该让别的路先行」，不是「直连已死」。
+// 无证据就如实标 unknown，绝不用分类或区域猜测冒充实测——「没测过」和
+// 「测过且死」是两种状态，决策面必须能区分（证据驱动是大前提，见 pending
+// 清单）。无证据时各决策面维持自己既有的默认顺序（如 GitHub 直连先行），
+// 这是「试一次再学」的成本，不靠先验猜测省掉。
 
 import {
   classifyHost,
@@ -56,31 +56,11 @@ export interface NetworkPosture {
   directLatencyEmaMs?: number;
   /** 账本里该 host 直连统计的 headersEwma（毫秒），无样本时缺省。 */
   ledgerDirectEmaMs?: number;
-  /** 是否命中大陆区域先验：时区 ∈ 大陆常用时区且无近期直连成功证据。 */
-  mainlandPrior: boolean;
   /** 命中的判据短语（诊断/展示用；调用方不要拿它当机器可读的分支条件）。 */
   reasons: string[];
 }
 
-const MAINLAND_TIME_ZONES = new Set([
-  'Asia/Shanghai',
-  'Asia/Chongqing',
-  'Asia/Urumqi',
-  'Asia/Harbin',
-  'Asia/Chungking',
-  'Asia/Kashgar',
-]);
-
-/** 纯函数：时区是否属于大陆常用时区。区域归属只认时区不认 IP 地理库——
- *  时区是系统原生信号、零依赖零隐私成本；误判（人在大陆但系统时区另设）
- *  只改尝试顺序，成败由回退链兜底，不碰信任边界。 */
-export function isMainlandTimeZone(timeZone: string | null | undefined): boolean {
-  return !!timeZone && MAINLAND_TIME_ZONES.has(timeZone);
-}
-
 export interface PostureOptions {
-  /** 本机时区；缺省读 Intl（解析失败按非大陆处理）。 */
-  timeZone?: string;
   /** 调用方配置的代理地址；喂进来才判代理可用度，缺省整面 unknown。 */
   proxyUrl?: string;
   /** 目标类参与账本 class 层统计（无 host 样本时冷启动迁移的证据源）。 */
@@ -94,9 +74,9 @@ export interface PostureOptions {
  *   2. 直连慢：netRoute 双路 EMA 读口（见 netRoute.directLatencyEmaOf）
  *      或账本 host 统计 headersEwma——任一超阈值即 slow，但 alive 证据
  *      压过 slow（「刚跑通」比「曾经慢」新）；
- *   3. 代理：proxyHealthInfo 死期判 dead，alive 判 alive；
- *   4. 区域先验：最后算，只在直连无任何证据（unknown）时降档建议
- *      ——有直连活证据就让位，有死证据也不重复计入。
+ *   3. 代理：proxyHealthInfo 死期判 dead，alive 判 alive。
+ * 无任何一面有证据时直连保持 unknown——不降档、不猜测，交决策面按自有
+ * 默认顺序试探，成败回写学习表后下一轮即有证据。
  */
 export function networkPosture(
   hostOrUrl: string,
@@ -169,21 +149,6 @@ export function networkPosture(
     }
   }
 
-  // ── 区域先验 ──
-  // 只在直连面没有任何实测证据（unknown）时生效：有 alive 让位、有 dead
-  // 不重复计入。这保证非大陆用户（时区不匹配）与「直连刚跑通」的大陆用户
-  // 行为和从前逐字节一致。
-  let tz = opts.timeZone;
-  if (tz === undefined) {
-    try {
-      tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    } catch {
-      tz = undefined;
-    }
-  }
-  const mainlandPrior = direct === 'unknown' && isMainlandTimeZone(tz);
-  if (mainlandPrior) reasons.push('mainland-no-evidence');
-
   return {
     host,
     hostClass,
@@ -191,7 +156,6 @@ export function networkPosture(
     proxy,
     ...(directLatencyEmaMs !== undefined ? { directLatencyEmaMs } : {}),
     ...(ledgerDirectEmaMs !== undefined ? { ledgerDirectEmaMs } : {}),
-    mainlandPrior,
     reasons,
   };
 }

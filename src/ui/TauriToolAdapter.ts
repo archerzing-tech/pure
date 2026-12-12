@@ -34,7 +34,7 @@ import { loadTauriCore } from '../shared/tauri';
 import { installDesktopControl } from '../shared/desktopToolkit';
 import { blockedHostMessage, contentStatusFromMessage, detectHijack, hijackReason, hostBlocked, isNetworkError, netFailureHint, recordNetFailure, recordNetSuccess } from '../shared/netGuard';
 import { primaryRewrite } from '../shared/sourceRewrite';
-import { githubAutoMirrorFirst, githubDownloadAttempts, githubFallbackPrefixes, githubAllPathsDeadNotice, githubMirrorLadderPrefixes, isAlreadyMirrored, isGithubDownloadUrl, mainlandMirrorPrior, mirrorIsDead, normalizeGithubMirrorKey, recordMirrorOutcome, unwrapGithubMirrorUrl } from '../shared/githubAccel';
+import { githubAutoMirrorFirst, githubDownloadAttempts, githubFallbackPrefixes, githubAllPathsDeadNotice, githubMirrorLadderPrefixes, isAlreadyMirrored, isGithubDownloadUrl, mirrorIsDead, normalizeGithubMirrorKey, recordMirrorOutcome, unwrapGithubMirrorUrl } from '../shared/githubAccel';
 import { netRouteProxyPair, netRouteSurfacePair, recordNetOutcome, recordNetSurfaceOutcome, unblockAttemptsBeforeMirror, type NetRoutePair } from '../shared/netRoute';
 import { destFromUrl } from '../shared/network/dest';
 import { recordAttempt, type Destination } from '../shared/network/ledger';
@@ -1429,7 +1429,7 @@ export class TauriToolAdapter implements ToolAdapter {
           const hubRoute = netRouteProxyPair('https://raw.githubusercontent.com/', this.proxyUrl);
           const raw = await this.runRouted(
             hubRoute,
-            (proxyUrl) => fetchSkillBody(repo, nameArg, proxyUrl, githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: this.proxyUrl })),
+            (proxyUrl) => fetchSkillBody(repo, nameArg, proxyUrl, githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', this.githubMirror, this.githubCustomMirror, Date.now(), { proxyUrl: this.proxyUrl })),
             (text) => detectHijack(text, { url: 'https://raw.githubusercontent.com/', expectContent: true }).signal,
             destFromUrl('https://raw.githubusercontent.com/', 'vcs', 'html'),
           );
@@ -1983,7 +1983,7 @@ export class TauriToolAdapter implements ToolAdapter {
           const accelOn = accelMode !== 'direct';
           const mirrorLedger = { mirrorTried: [] as Array<{ label: string; error?: string }>, mirrorSkipped: [] as string[], chainTried: false };
           if (isGithubDownloadUrl(url) && !isAlreadyMirrored(url, this.githubAccelPrefixes())
-            && (accelMode === 'auto' ? githubAutoMirrorFirst(url, Date.now(), { mainlandPrior: mainlandMirrorPrior(), proxyUrl: this.proxyUrl }) : accelOn)) {
+            && (accelMode === 'auto' ? githubAutoMirrorFirst(url, Date.now(), { proxyUrl: this.proxyUrl }) : accelOn)) {
             const chainResult = await this.runGithubAccelChain(toolCall, args, signal, mirrorLedger);
             if (chainResult) return chainResult;
           }
