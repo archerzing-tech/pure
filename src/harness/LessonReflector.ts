@@ -130,7 +130,7 @@ Hard rules:
 - If you cannot ground the root cause in catalog evidence, keep your best guess in rootCause but the system will downgrade confidence automatically.
 - Output "correction" (a) ONLY for explicit user corrections of output style, working practice, or project rules (e.g. "no comments in this repo", "always run tests before commit"). Never infer it from tone alone.
 - Output "correction" (b) term_alias ONLY when the recorded failures show a not-found for \`from\` AND a later successful call used \`to\`; BOTH \`from\` and \`to\` must appear in the tool-call catalog. Never invent an alias, and never emit one where from === to.
-- Keep every string under 300 characters. Write in English.`;
+- Keep every string under 300 characters; "symptom" and "prevention" must each fit in ONE short sentence (≤180 chars). Do not reason at length — output the JSON immediately; a verbose analysis is discarded wholesale. Write in English.`;
 
 export interface ReflectTurnInput {
   userPrompt: string;
@@ -207,6 +207,18 @@ export function correctionDedupeKey(correction: ReflectedCorrection): string {
   return `correction:${correction.kind}:${sha256Hex(correction.statement).slice(0, EVIDENCE_ID_LENGTH)}`;
 }
 
+/** lesson 主条目的 dedupeKey：内容哈希（symptom+prevention 规范化后）而非
+ *  sessionId+prompt 拼接（2026-12-13 hy4 判例复盘）。此前同一观点换 prompt
+ *  措辞即可重复落库（单条 1.5万–2.5万字推理、27–51 秒，反复纠结同一句「收尾
+ *  只说一个入口」）；内容哈希使同观点跨会话同键，FSMemoryStore.add 按
+ *  dedupeKey 挡重。sessionId 仍单列字段，provenance 不丢。归一化只做空白
+ *  折叠+小写+截断 220（与落库 symptom 预算同界），防止 parse 截断前后的
+ *  同观点算出两把键。 */
+export function lessonDedupeKey(lesson: Pick<ReflectedLesson, 'symptom' | 'prevention'>): string {
+  const norm = (s: string): string => s.replace(/\s+/gu, ' ').trim().toLowerCase().slice(0, 220);
+  return `${REFLECT_DEDUPE_PREFIX}${sha256Hex(`${norm(lesson.symptom)}::${norm(lesson.prevention)}`).slice(0, EVIDENCE_ID_LENGTH)}`;
+}
+
 /** term_alias 的 statement 由 from/to 规范化生成 —— 不采信模型的措辞，同一
  *  from/to 永远落到同一句子，从而保证 dedupeKey 跨轮次/跨会话一致（硬验收）。 */
 function termAliasStatement(from: string, to: string): string {
@@ -256,7 +268,7 @@ function isTermAliasGrounded(correction: ReflectedCorrection, turnEvidence: Turn
 export function parseReflectedLesson(reply: string, turnEvidence: TurnEvidence[]): ReflectedLesson | undefined {
   const parsed = extractJsonObject(reply);
   if (!parsed) return undefined;
-  const symptom = asString(parsed.symptom, 300);
+  const symptom = asString(parsed.symptom, 220);
   const rootCause = asString(parsed.rootCause, 300);
   if (!symptom || !rootCause) return undefined;
 
@@ -264,7 +276,7 @@ export function parseReflectedLesson(reply: string, turnEvidence: TurnEvidence[]
   const cited = Array.isArray(parsed.evidence) ? parsed.evidence : [];
   const evidence = [...new Set(cited.filter((id): id is string => typeof id === 'string' && validIds.has(id)))];
 
-  const prevention = asString(parsed.prevention, 300) || 'Keep the same inspection and verification sequence for similar tasks.';
+  const prevention = asString(parsed.prevention, 240) || 'Keep the same inspection and verification sequence for similar tasks.';
   const recovery = asString(parsed.recovery, 300) || 'not needed';
   const procedure = asString(parsed.procedure, 600);
   const parsedCorrection = parseCorrection(parsed.correction);
@@ -313,7 +325,8 @@ export function countReflectionsToday(store: Pick<IMemoryStore, 'list'>, project
 export interface LessonPersistContext {
   sessionId: string;
   projectPath: string;
-  /** 本轮的 reflect: 查重键（前缀 + sessionId + prompt 小写）。 */
+  /** 本轮的 reflect: 查重键（由宿主用 lessonDedupeKey 从内容算出，须与账
+   *  本里既有条目的键比对才能挡跨会话同观点重复）。 */
   dedupeKey: string;
   verificationSummary: string;
   verificationPassed: boolean;

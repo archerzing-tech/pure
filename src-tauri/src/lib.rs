@@ -4689,7 +4689,7 @@ fn extract_file_text(bytes: &[u8], path: &std::path::Path) -> (String, String) {
 #[cfg(windows)]
 fn powershell_command_wrapped(command: &str) -> String {
     format!(
-        "try {{ [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }} catch {{ }}\ntry {{ [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }} catch {{ }}\n$OutputEncoding = [Text.UTF8Encoding]::new($false)\n$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'\n$ProgressPreference='SilentlyContinue'\n$__pure_prev = $LASTEXITCODE\n{command}\nif (($null -ne $LASTEXITCODE) -and ($LASTEXITCODE -ne $__pure_prev)) {{ exit $LASTEXITCODE }}\nif ($?) {{ exit 0 }}\nexit 1"
+        "try {{ [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }} catch {{ }}\ntry {{ [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }} catch {{ }}\n$OutputEncoding = [Text.UTF8Encoding]::new($false)\n$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'\n$ProgressPreference='SilentlyContinue'\n$__pure_prev = $LASTEXITCODE\n{command}\nif (($null -ne $LASTEXITCODE) -and ($LASTEXITCODE -ne $__pure_prev)) {{ exit $LASTEXITCODE }}\nif ($?) {{ exit 0 }}\nexit 1"
     )
 }
 
@@ -4937,14 +4937,15 @@ mod clixml_tests {
         assert_eq!(lines[1], "try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }", "{}", wrapped);
         assert_eq!(lines[2], "$OutputEncoding = [Text.UTF8Encoding]::new($false)", "{}", wrapped);
         assert_eq!(lines[3], "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'", "{}", wrapped);
-        assert_eq!(lines[4], "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'", "{}", wrapped);
-        assert_eq!(lines[5], "$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'", "{}", wrapped);
-        assert_eq!(lines[6], "$ProgressPreference='SilentlyContinue'", "{}", wrapped);
-        assert_eq!(lines[7], "$__pure_prev = $LASTEXITCODE", "{}", wrapped);
-        assert_eq!(lines[8], "cmd /c exit 3 # trailing comment", "{}", wrapped);
-        assert!(lines[9].starts_with("if (($null -ne $LASTEXITCODE)"), "{}", wrapped);
-        assert_eq!(lines[10], "if ($?) { exit 0 }", "{}", wrapped);
-        assert_eq!(lines[11], "exit 1", "{}", wrapped);
+        assert_eq!(lines[4], "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'", "{}", wrapped);
+        assert_eq!(lines[5], "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'", "{}", wrapped);
+        assert_eq!(lines[6], "$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'", "{}", wrapped);
+        assert_eq!(lines[7], "$ProgressPreference='SilentlyContinue'", "{}", wrapped);
+        assert_eq!(lines[8], "$__pure_prev = $LASTEXITCODE", "{}", wrapped);
+        assert_eq!(lines[9], "cmd /c exit 3 # trailing comment", "{}", wrapped);
+        assert!(lines[10].starts_with("if (($null -ne $LASTEXITCODE)"), "{}", wrapped);
+        assert_eq!(lines[11], "if ($?) { exit 0 }", "{}", wrapped);
+        assert_eq!(lines[12], "exit 1", "{}", wrapped);
     }
 
     #[test]
@@ -5267,6 +5268,31 @@ async fn drain_child_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> V
     buf
 }
 
+/// Per-call cwd 解析（电脑端操作能力 P1）：absolute path used as-is (~
+/// expanded), relative joined against the workspace; missing/empty cwd
+/// defaults to the workspace. Shared by execute_command and the streaming
+/// path so both honor the model's cwd identically — the streaming path
+/// returning workspace unconditionally was the 2026-12-13 hy4 incident
+/// (model ran `bun test` in the workspace root three times).
+fn resolve_command_work_dir(workspace: &str, cwd: Option<&str>) -> Result<std::path::PathBuf, String> {
+    match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => {
+            let expanded = expand_home_dir(c);
+            let p = std::path::Path::new(&expanded);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::path::Path::new(workspace).join(p)
+            };
+            if !abs.is_dir() {
+                return Err(format!("cwd does not exist or is not a directory: {}", abs.display()));
+            }
+            Ok(abs)
+        }
+        None => Ok(std::path::PathBuf::from(workspace)),
+    }
+}
+
 #[tauri::command]
 async fn execute_command(
     workspace: String,
@@ -5276,25 +5302,9 @@ async fn execute_command(
     cwd: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    // Per-call cwd (电脑端操作能力 P1，2026-11-08)：absolute path used as-is
-    // (~ expanded), relative joined against the workspace. Validated here so
-    // the WebView side needs no path logic — the command is the single source.
-    let work_dir = match cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => {
-            let expanded = expand_home_dir(c);
-            let p = std::path::Path::new(&expanded);
-            let abs = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                std::path::Path::new(&workspace).join(p)
-            };
-            if !abs.is_dir() {
-                return Err(format!("cwd does not exist or is not a directory: {}", abs.display()));
-            }
-            abs
-        }
-        None => std::path::PathBuf::from(&workspace),
-    };
+    // Per-call cwd (电脑端操作能力 P1，2026-11-08)：解析统一收口到
+    // resolve_command_work_dir（与流式路径共用同一口径）。
+    let work_dir = resolve_command_work_dir(&workspace, cwd.as_deref())?;
     // Unix shells run `sh -c`, Windows runs PowerShell (whose directory/file
     // commands and quoting rules are the ones the model is instructed to use).
     // When `sandbox` is requested and Seatbelt is available the whole argv is
@@ -6107,7 +6117,12 @@ struct DownloadCancelRegistry(CancelMap);
 /// Spawn `sh -c <command>` in its own process group (Unix) so a cancellation
 /// can kill the whole command tree. process_group(0) makes the child its own
 /// group leader (pgid == pid), which is what kill_process_group targets.
-fn spawn_shell_command(workspace: &str, command: &str, proxy_url: Option<&str>, sandbox: Option<bool>) -> std::io::Result<Child> {
+fn spawn_shell_command(workspace: &str, command: &str, proxy_url: Option<&str>, sandbox: Option<bool>, cwd: Option<&str>) -> std::io::Result<Child> {
+    // 解析口径与 execute_command 同源（resolve_command_work_dir）；非法 cwd
+    // 直接以 io::Error 上抛，调用方翻译成命令失败 —— 流式路径没有 Result
+    // 可返回的余地，这是唯一不撒谎的报错面。
+    let work_dir = resolve_command_work_dir(workspace, cwd)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     // Unix shells run `sh -c`, Windows runs PowerShell (whose directory/file
     // commands and quoting rules are the ones the model is instructed to use).
     // With `sandbox` requested + Seatbelt available the whole argv becomes a
@@ -6156,7 +6171,7 @@ fn spawn_shell_command(workspace: &str, command: &str, proxy_url: Option<&str>, 
     // actually resolve (see probe_extra_path_dirs).
     #[cfg(unix)]
     cmd.env("PATH", probe_path());
-    cmd.current_dir(workspace)
+    cmd.current_dir(&work_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -6808,8 +6823,9 @@ async fn execute_command_stream_inner(
     proxy_url: Option<&str>,
     sandbox: Option<bool>,
     timeout_ms: Option<u64>,
+    cwd: Option<&str>,
 ) -> Result<i32, String> {
-    let mut child = spawn_shell_command(workspace, command, proxy_url, sandbox).map_err(|e| format!("spawn: {}", e))?;
+    let mut child = spawn_shell_command(workspace, command, proxy_url, sandbox, cwd).map_err(|e| format!("spawn: {}", e))?;
 
     // Take the pipes BEFORE registering so an early return on a missing pipe
     // (practically impossible with Stdio::piped, but the API allows it) can't
@@ -6945,9 +6961,10 @@ async fn execute_command_stream(
     on_output: Channel<String>,
     proxy_url: Option<String>,
     sandbox: Option<bool>,
+    cwd: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<i32, String> {
-    execute_command_stream_inner(&state, &id, &workspace, &command, &on_output, proxy_url.as_deref(), sandbox, timeout_ms).await
+    execute_command_stream_inner(&state, &id, &workspace, &command, &on_output, proxy_url.as_deref(), sandbox, timeout_ms, cwd.as_deref()).await
 }
 
 /// Expand the downloader's path spec into a concrete absolute file path.
@@ -8401,6 +8418,7 @@ mod command_cancel_tests {
             None,
             None,
             None,
+            None,
         )
         .await
             .unwrap();
@@ -8424,7 +8442,7 @@ mod command_cancel_tests {
         let started = std::time::Instant::now();
         let code = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            execute_command_stream_inner(&registry, "background-pipe", ".", &command, &ch, None, None, None),
+            execute_command_stream_inner(&registry, "background-pipe", ".", &command, &ch, None, None, None, None),
         )
         .await
         .expect("a shell that exits must not be held open by a background child")
@@ -8448,7 +8466,7 @@ mod command_cancel_tests {
         let ch_for_task = ch.clone();
         let id_for_task = id.clone();
         let task = tokio::spawn(async move {
-            execute_command_stream_inner(&reg_for_task, &id_for_task, ".", "sleep 30", &ch_for_task, None, None, None)
+            execute_command_stream_inner(&reg_for_task, &id_for_task, ".", "sleep 30", &ch_for_task, None, None, None, None)
                 .await
                 .unwrap_or(-1)
         });

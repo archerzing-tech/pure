@@ -2979,6 +2979,83 @@ describe('AgentLoopEngine', () => {
     expect(results[2]!.payload.notes?.[0]?.raw).toContain('reason=ran-this-turn');
   });
 
+  // 整文件读变体（2026-12-13 hy4 判例）：同回合 Get-Content -Raw 后接不同处理
+  // 脚本、参数全异 → 同参复用全绕过；整读 4 次付 4 份上下文。按路径+世界代
+  // 复用首读正文（whole-file-read-this-turn），分段读不进表。
+  it('reuses the first whole-file read for variant whole reads of the same path this turn', async () => {
+    const engine = new AgentLoopEngine();
+    const executions: string[] = [];
+    const adapter: ToolAdapter = {
+      execute: async (tc: ToolCall): Promise<ToolResult> => {
+        executions.push(`${tc.function.name} ${tc.function.arguments}`);
+        return {
+          id: tc.id,
+          toolName: tc.function.name,
+          result: `FILEBODY-${executions.length}`,
+          success: true,
+          duration: 5,
+        };
+      },
+      getMetadata: () => undefined,
+      getTools: () => [EXECUTE_COMMAND_TOOL],
+    };
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: "Get-Content 'D:\\tmp\\hy4-plane\\index.html' -Encoding utf8 -Raw" }) }],
+        [{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: "Get-Content 'D:\\tmp\\hy4-plane\\index.html' -Encoding utf8 -Raw; [regex]::Matches($t,'BOSS')" }) }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-wholefile-read', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    // 第二读没有真执行：复用第一读正文 + whole-file 通知
+    expect(executions).toHaveLength(1);
+    const results = events.filter(e => e.type === 'ToolResult');
+    expect(results).toHaveLength(2);
+    expect(String(results[1]!.payload.result.result)).toContain('FILEBODY-1');
+    expect(results[1]!.payload.notes?.[0]?.raw).toContain('reason=whole-file-read-this-turn');
+    expect(results[1]!.payload.notes?.[0]?.raw).toContain('reuse');
+  });
+
+  it('runs a segmented whole-path read for real (never enters the whole-file table)', async () => {
+    const engine = new AgentLoopEngine();
+    const executions: string[] = [];
+    const adapter: ToolAdapter = {
+      execute: async (tc: ToolCall): Promise<ToolResult> => {
+        executions.push(`${tc.function.name} ${tc.function.arguments}`);
+        return {
+          id: tc.id,
+          toolName: tc.function.name,
+          result: `OUT-${executions.length}`,
+          success: true,
+          duration: 5,
+        };
+      },
+      getMetadata: () => undefined,
+      getTools: () => [EXECUTE_COMMAND_TOOL],
+    };
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: "Get-Content 'x.txt' -TotalCount 20" }) }],
+        [{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: "Get-Content 'x.txt' -TotalCount 20; Write-Output hi" }) }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL],
+    });
+
+    await collect(engine.run(
+      { sessionId: 's-segmented-read', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+    // 分段读不进整表：两条真执行
+    expect(executions).toHaveLength(2);
+  });
+
   it('re-runs the same command after a successful write — a post-change rerun is verification, not repetition', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);

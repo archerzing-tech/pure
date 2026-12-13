@@ -4,6 +4,22 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.11
+
+**流式命令丢 cwd、PowerShell 读侧仍乱码、经验提炼重复落库、大文件反复整读：HY4 三案例四项效率账收口**
+
+用 HY4 在 GUI 跑了计算器、飞机大战、学生系统三个长案例（42 回合、命令 44 条 8 失败、读 14 写 12，总输入约 483 万词元）。业务推理本身恰当——该跑测试的跑了、该要接口的要了——过火全在系统手脚这一层，四项逐一定根并收口。
+
+流式命令路径不认 cwd：模型每次都带 `cwd=案例目录` 跑 `bun test`，缓冲路径认、流式路径丢，命令在工作区根连报三遍「No tests found!」。现 Rust 侧把 cwd 解析抽成 `resolve_command_work_dir`，缓冲与流式三条链共用同一口径（绝对路径直用、`~` 展开、相对拼工作区、目录不存在即报错）；TS 流式调用点补传 `cwd`，与缓冲分支同形。
+
+PowerShell 编码前导只兜了写侧：`Get-Content 文件` 不带 `-Encoding utf8` 时仍按 ANSI 读 UTF-8 文件乱码。前导新增一行 `Get-Content:Encoding` 缺省，两侧文本继续由全串与行索引测试双面锁；壳层提示补两句——自写 `.ps1`（UTF-8 无 BOM）再 `powershell -File` 时宿主前导管不到嵌套进程，中文写内容优先用 write_file 工具、脚本里中文走 ASCII 转义，嵌套读带 `-Encoding utf8`。
+
+经验提炼反复落同一观点：单次推理 1.5 万–2.5 万字、27–51 秒，反复纠结同一句「收尾只说一个入口」，查重键是 sessionId+prompt 拼接，换个措辞就重复落库。现提示词要求 symptom/prevention 各一句短句（≤180 字符，立即出 JSON 不许长篇推理）、解析层上限 symptom 220/prevention 240；落库键改内容哈希（symptom+prevention 规范化），同观点跨会话同键，由记忆层按 dedupeKey 挡重，sessionId 仍单列字段留出处。清洗口径同步 Harness 与 sleep-time 编排器两处调用点与编排器的已反思判定。
+
+大文件变体整读绕过同参复用：`Get-Content -Raw` 后接不同处理脚本整读同一文件 4 次，参数全异、老复用全不命中。引擎新增整文件读表：同回合同世界代内再整读同一路径（Get-Content/cat/type，含 `$p = '...'` 变量形态）直接复用首读正文并挂 `whole-file-read-this-turn` 通知，分段读（-TotalCount/-Tail/Select-Object 分片）不进表，正文超 8k 或带截断标记的整读也不进表——拿半截当全文去重等于骗模型。换代口径与命令表一致：任意成功写入整表作废。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 通过；定向回归 engine/harness/evolution/adapter/shared 790 + 1900 pass（其中一条超时用例在全量并行负载下抖动一次，单跑通过，与本次改动无关）；`bun test src/engine` 新增 whole-file 变体复用与分段读不进表两例，LessonReflector 新增内容哈希同键与解析限长两例，tauriToolAdapter 新增流式 cwd 透传源码锁一例，modelNoteVocabulary/modelNoteLabel 同步新 reason。
+
 ## v4.13.10
 
 **HY4 工具调用被空名字冲掉、空轮磨到通用中断：修流式合并，并给验证连败一个诚实停机口**

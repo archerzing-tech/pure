@@ -17,6 +17,7 @@ import {
   REFLECTION_DEFAULTS,
   buildTurnEvidence,
   countReflectionsToday,
+  lessonDedupeKey,
   lessonToMemoryAdds,
   reflectTurn,
   shouldReflect,
@@ -377,8 +378,10 @@ export async function runSleepTimeCycle(deps: SleepTimeDeps): Promise<CycleResul
       try {
         existing = deps.memory.list({ projectPath });
       } catch { existing = []; }
-      const reflectPrefix = `${REFLECT_DEDUPE_PREFIX}${candidate.id}:`;
-      if (existing.some((e) => typeof e.dedupeKey === 'string' && e.dedupeKey.startsWith(reflectPrefix))) {
+      // 已反思判定（内容哈希键后）：按出产该条的 sessionId + reflect: 前缀查，
+      // 不再拼旧键格式——旧条目（sessionId:prompt 形态）一并命中，防重放。
+      const reflectPrefix = REFLECT_DEDUPE_PREFIX;
+      if (existing.some((e) => e.sessionId === candidate.id && typeof e.dedupeKey === 'string' && e.dedupeKey.startsWith(reflectPrefix))) {
         markProcessed(cursor, candidate);
         emit({ kind: 'session-skipped', sessionId: candidate.id, reason: 'already-reflected' });
         continue;
@@ -428,7 +431,7 @@ export async function runSleepTimeCycle(deps: SleepTimeDeps): Promise<CycleResul
           const adds = lessonToMemoryAdds(lesson, {
             sessionId: candidate.id,
             projectPath,
-            dedupeKey: `${reflectPrefix}${turn.userPrompt.trim().toLowerCase()}`,
+                        dedupeKey: lessonDedupeKey(lesson),
             verificationSummary,
             verificationPassed,
           });

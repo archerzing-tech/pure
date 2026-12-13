@@ -55,6 +55,7 @@ const REUSE: Record<string, Label> = {
   'ran-this-turn': { key: 'toolNote.reuse.turn', fallback: '⟳ 同参复用：本回合已成功跑过、工作区没再变，直接沿用结果' },
   'ran-earlier-turn': { key: 'toolNote.reuse.session', fallback: '⟳ 同参复用：上一回合跑过、工作区没再变，直接沿用结果' },
   'read-this-turn': { key: 'toolNote.reuse.read', fallback: '⟳ 同参复用：这份内容本回合刚读过、工作区没再变，没有重读' },
+  'whole-file-read-this-turn': { key: 'toolNote.reuse.wholeread', fallback: '⟳ 整文件复用：同一文件本回合已整读过，没有再读第二遍' },
 };
 const REUSE_FALLBACK: Label = { key: 'toolNote.reuse.other', fallback: '⟳ 复用：这条结果沿用了之前的输出，没有真执行' };
 

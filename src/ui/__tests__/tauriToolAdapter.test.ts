@@ -1758,3 +1758,14 @@ describe('TauriToolAdapter 合并原子写端口（B-P3a-3）', () => {
     const plain = await adapter.execute(toolCall('write_file', { path: 'app.ts', content: 'const a = 1;' }));
     expect(String(plain.result)).not.toContain('页面底线自检');
   });
+
+describe('execute_command_stream cwd 透传（2026-12-13 hy4 判例）', () => {
+  it('流式调用点带 cwd，与缓冲路同口径', () => {
+    const src = readFileSync(new URL('../tauriToolAdapter.ts', import.meta.url), 'utf8');
+    const streamIdx = src.indexOf("this.call('execute_command_stream'");
+    expect(streamIdx).toBeGreaterThan(0);
+    const slice = src.slice(streamIdx, streamIdx + 1200);
+    expect(slice).toContain('cwd: typeof args.cwd');
+    expect(slice).toContain('args.cwd.trim()');
+  });
+});

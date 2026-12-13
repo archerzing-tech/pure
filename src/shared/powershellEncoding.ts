@@ -16,7 +16,11 @@ export const POWERSHELL_ENCODING_LINES: readonly string[] = [
   // 命令里显式写了 -Encoding 的不受影响（显式意图永远赢）。PS 5.1 的 'utf8'
   // 带 BOM（5.1 没有 utf8NoBOM，保住中文优先于去 BOM）；pwsh 7 下同一句
   // 即无 BOM——两代宿主同句两面都对。
-  `$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'`,
+    `$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'`,
+  // 读侧（2026-12-13 hy4 实测）：宿主前导原只兜写侧，`Get-Content f` 不带
+  // -Encoding 时按 ANSI 读 UTF-8 文件照样乱码——读侧缺省同样归宿主，不靠模型
+  // 每次记得带旗标。显式 -Encoding 仍赢（缺省参数语义）。
+  `$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'`,
   `$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'`,
   `$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'`,
 ];

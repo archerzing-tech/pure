@@ -57,10 +57,10 @@ export function guardMessagesShape(messages: Message[] | unknown, site: string):
   return [];
 }
 import {
-  REFLECT_DEDUPE_PREFIX,
   REFLECTION_DEFAULTS,
   buildTurnEvidence,
   countReflectionsToday,
+  lessonDedupeKey,
   lessonToMemoryAdds,
   reflectTurn,
   shouldReflect,
@@ -1360,7 +1360,9 @@ export class Harness {
       await this.writeSessionMemory(input.userPrompt, input.finalOutput, input.messages, input.retriedFailures).catch(() => {});
       return;
     }
-    const dedupeKey = `${REFLECT_DEDUPE_PREFIX}${this.config.sessionId}:${input.userPrompt.trim().toLowerCase()}`;
+    // 内容哈希查重键（见 LessonReflector.lessonDedupeKey）：同观点跨会话只落
+    // 一条。writtenLessonKeys 仍按本键去重，本会话同观点二次提炼同样挡。
+    const dedupeKey = lessonDedupeKey(lesson);
     if (this.writtenLessonKeys.has(dedupeKey)) return;
     this.writtenLessonKeys.add(dedupeKey);
     const adds = lessonToMemoryAdds(lesson, {

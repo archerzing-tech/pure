@@ -19,7 +19,7 @@ import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNu
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
-import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE } from '../shared/reuseNotes';
+import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE, WHOLE_FILE_READ_NOTE } from '../shared/reuseNotes';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
@@ -165,8 +165,61 @@ function isBackgroundCommand(argsJson: string): boolean {
     return false;
   }
 }
+
+/**
+ * 整文件读命令识别（2026-12-13 hy4 判例）：`Get-Content -Raw`/`cat`/`type`
+ * 指向同一路径，在同一世界代内再整读只会把正文再付一份上下文。只认「整
+ *  文件」形态——带分段参数（-TotalCount/-Tail/-First、Select-Object
+ *  -First/-Skip/-Last、head/tail 计数）的是模型明说只要一段，不进表；读的
+ *  正文若被宿主截半（引擎 8k 记账上限或命令本身的截断标记），拿半截当全
+ *  文去重会骗模型——记账时以输出长度为闸，超长整读不进表。变量形态
+ *  `$p = '...'; Get-Content $p` 由同命令内的赋值表解析。
+ *
+ * 返回归一化路径键（斜杠统一、小写），识别不出为 undefined。
+ */
+const WHOLE_READ_SEGMENT_MARKERS = [
+  '-TotalCount', '-Tail', 'Select-Object', '-First', '-Skip', '-Last',
+  'sed\s+-n', 'head\s+-', 'tail\s+-',
+];
+function wholeFileReadPath(command: string): string | undefined {
+  const cmd = command.replace(/\r\n/g, '\n');
+  if (WHOLE_READ_SEGMENT_MARKERS.some((m) => new RegExp(m, 'i').test(cmd))) return undefined;
+  // 同命令变量赋值表：$p = '...' / $p = "..."（只同行形态，一回合一次的
+  // 整读多是这种写法）
+  const vars = new Map<string, string>();
+  for (const m of cmd.matchAll(/\$(\w+)\s*=\s*(?:'([^']*)'|"([^"]*)")/g)) {
+    vars.set(m[1]!.toLowerCase(), m[2] ?? m[3] ?? '');
+  }
+  const getContentRe = /Get-Content\s+(?:-Raw\s+)?(?:-Encoding\s+\S+\s+)?(?:-raw\s+)?(?:-LiteralPath\s+|-Path\s+)?('[^']+'|"[^"]+"|\$\w+|[\w./:\\\\-]+)/i;
+  const patterns = [
+    getContentRe,
+    /\bcat\s+('[^']+'|"[^"]+"|\$\w+|[\w./:\\\\-]+)/i,
+    /\btype\s+('[^']+'|"[^"]+"|\$\w+|[\w./:\\\\-]+)/i,
+  ];
+  for (const re of patterns) {
+    const m = cmd.match(re);
+    if (!m) continue;
+    const raw = (m[1] ?? '').trim();
+    if (!raw || /^-/.test(raw)) continue;
+    const value = raw.startsWith('$') ? vars.get(raw.slice(1).toLowerCase()) : raw.replace(/^['"]|['"]$/g, '');
+    if (!value) continue;
+    return value.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+  }
+  return undefined;
+}
+
+/** execute_command 参数 JSON 里取 command 原串（解析失败归 undefined——
+ *  识别不出就不进任何复用路径，维持真执行）。 */
+function commandStringOf(argsJson: string): string | undefined {
+  try {
+    const parsed = JSON.parse(argsJson || '{}') as { command?: unknown } | null;
+    return typeof parsed === 'object' && parsed !== null && typeof parsed.command === 'string' ? parsed.command : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 参数字符串是不是结构完整的 JSON——截断检测专用（刀 3）：parse 失败 +
- * finish_reason=截断 ⇒ 参数被输出上限砍半；parse 失败但非截断 ⇒ 模型真写
  * 错 JSON，维持原 invalid-arguments 口径。空串算合法（无参调用）。 */
 function parsesAsJson(raw: string): boolean {
   const s = raw.trim();
@@ -544,8 +597,12 @@ export class AgentLoopEngine {
   // 真机判例里同一份规格被 read_file + wc + tail 读了三遍。换代口径与命令表
   // 完全一致：任何成功写入作废整表。
   const turnReadRuns = new Map<string, { text: string; worldGen: number }>();
+  // 整文件读变体表（2026-12-13）：同回合整读同一文件、参数各异（后接不同
+  // 正则/处理脚本）时，按路径+世界代复用首读正文。换代口径与命令表一致：
+  // 任意成功写入整表作废。
+  const turnWholeFileReads = new Map<string, { text: string; worldGen: number }>();
   // source 同命令侧：'turn' 是本回合短路，'session' 是宿主账本（跨回合）。
-  const turnReusedReads: Array<{ call: ToolCall; text: string; source?: 'turn' | 'session' }> = [];
+  const turnReusedReads: Array<{ call: ToolCall; text: string; source?: 'turn' | 'session' | 'wholefile' }> = [];
     // source 决定注入的说明文本与 ToolResult 上的 reusedFrom 标记（可追溯）：
     // 'turn' 是本回合短路，'session' 是宿主账本（跨回合，灰度开关打开的会话）。
     const turnReusedCalls: Array<{ call: ToolCall; text: string; source: 'turn' | 'session' }> = [];
@@ -1632,6 +1689,20 @@ export class AgentLoopEngine {
               }
             }
           }
+          // 整文件读变体（2026-12-13）：同回合同世界代内，同一文件再用
+          // Get-Content -Raw/cat/type 整读（后接不同处理脚本、参数全异）直接
+          // 复用首读正文。排在同参命令短路之前：同参命中同样落这里，文案更准。
+          if (call.function.name === 'execute_command' && !isBackgroundCommand(call.function.arguments)) {
+            const cmdStr = commandStringOf(call.function.arguments);
+            const wfPath = cmdStr ? wholeFileReadPath(cmdStr) : undefined;
+            const wfPrior = wfPath ? turnWholeFileReads.get(wfPath) : undefined;
+            if (wfPrior && wfPrior.worldGen === turnWorldGen) {
+              turnReusedReads.push({ call, text: wfPrior.text, source: 'wholefile' });
+              runKey = key;
+              runAnchorId = null;
+              continue;
+            }
+          }
           // 同回合重复命令（隔了几步的那种）：本回合已成功跑过、且之后没有成功
           // 写入——结果不会变，直接复用上次真实输出（注入注在后面）。
           if (call.function.name === 'execute_command' && !isBackgroundCommand(call.function.arguments)) {
@@ -1865,11 +1936,13 @@ export class AgentLoopEngine {
           turnWorldGen += 1;
           turnCommandRuns.clear();
           turnReadRuns.clear();
+          turnWholeFileReads.clear();
           sessionReuse?.bumpWorld();
         } else if (batchDispatchedDelegation) {
           turnWorldGen += 1;
           turnCommandRuns.clear();
           turnReadRuns.clear();
+          turnWholeFileReads.clear();
         } else {
           for (const tr of executedResults) {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;
@@ -1895,10 +1968,21 @@ export class AgentLoopEngine {
             if (turnCommandRuns.get(key)?.worldGen !== turnWorldGen) {
               turnWorldGen += 1;
               turnCommandRuns.clear();
+              turnWholeFileReads.clear();
               sessionReuse?.bumpWorld();
             }
             const text = textOfResult(tr).slice(0, 8_000);
             turnCommandRuns.set(key, { text, worldGen: turnWorldGen });
+            // 整文件读记账：输出没被截半（长度 < 8k 记账上限且不带截断标记）
+            // 才进表——拿半截正文当全文去重等于骗模型；输出面与上下文同一
+            // 截半口径，命中时复用的是模型已见过的那份。
+            const wfPath2 = wholeFileReadPath(commandStringOf(call.function.arguments) ?? '');
+            if (wfPath2) {
+              const fullText = textOfResult(tr);
+              if (fullText.length < 8_000 && !/truncated|截断/i.test(fullText)) {
+                turnWholeFileReads.set(wfPath2, { text: fullText, worldGen: turnWorldGen });
+              }
+            }
             // 会话账本同口径记（默认后台/失败/合成已在上方滤掉）：下一回合
             // 同参命令在下一代之前都能命中。
             sessionReuse?.record(key, text);
@@ -1922,8 +2006,9 @@ export class AgentLoopEngine {
         // 复用来源可追溯：跨回合命中的结果带 reusedFrom:'session'（UI/遥测据此
         // 把账本复用与真实执行分开计数）；同回合短路不标记，保持旧形状。
         const sessionReusedCallIds = new Set<string>();
-        for (const reuse of turnReusedReads) {
-          const note = reuse.source === 'session' ? SESSION_REPEAT_READ_NOTE : REPEAT_READ_NOTE;
+        const turnReusedReads2: Array<{ call: ToolCall; text: string; source?: 'turn' | 'session' | 'wholefile' }> = turnReusedReads as Array<{ call: ToolCall; text: string; source?: 'turn' | 'session' | 'wholefile' }>;
+        for (const reuse of turnReusedReads2) {
+          const note = reuse.source === 'session' ? SESSION_REPEAT_READ_NOTE : reuse.source === 'wholefile' ? WHOLE_FILE_READ_NOTE : REPEAT_READ_NOTE;
           if (reuse.source === 'session') sessionReusedCallIds.add(reuse.call.id);
           reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${note.raw}`);
           reusedNotesByCallId.set(reuse.call.id, [note]);

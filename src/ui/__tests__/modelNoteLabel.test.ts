@@ -9,11 +9,12 @@ import { describeModelNote, LABELED_NOTE_TAGS } from '../modelNoteLabel';
 const reuse = (reason: string) => modelNote('reuse', [['executed', 'false'], ['reason', reason]]);
 
 describe('describeModelNote', () => {
-  it('四种复用原因各有一句人话', () => {
+  it('复用原因各有一句人话', () => {
     expect(describeModelNote(reuse('identical-call'))).toContain('完全相同');
     expect(describeModelNote(reuse('ran-this-turn'))).toContain('本回合');
     expect(describeModelNote(reuse('ran-earlier-turn'))).toContain('上一回合');
     expect(describeModelNote(reuse('read-this-turn'))).toContain('刚读过');
+    expect(describeModelNote(reuse('whole-file-read-this-turn'))).toContain('整读');
   });
 
   it('没见过的原因退回一句泛化说明，仍然说清「没真执行」', () => {

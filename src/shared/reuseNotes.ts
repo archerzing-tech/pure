@@ -61,3 +61,16 @@ export const REPEAT_READ_NOTE = buildModelNote('reuse', [
   ['workspace_changed', 'false'],
   ['next', 'different-offset-or-state-why'],
 ]);
+
+/** 同回合整文件读变体去重（2026-12-13 hy4 判例）：模型用 Get-Content -Raw
+ *  后接不同处理脚本反复整读同一文件，每次参数都变、同参复用全部绕过。同一
+ *  回合、同一文件、同一世界代内再整读 = 拿同一份正文重算，第一份正文已在
+ *  上下文里，直接复用。分段读（-TotalCount/-Tail/Select-Object 分片）不进
+ *  这条——那是模型明说只要一段。 */
+export const WHOLE_FILE_READ_NOTE = buildModelNote('reuse', [
+  ['executed', 'false'],
+  ['reason', 'whole-file-read-this-turn'],
+  ['scope', 'turn'],
+  ['workspace_changed', 'false'],
+  ['next', 'read_file-offset-or-code_searcher'],
+]);

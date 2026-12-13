@@ -10,6 +10,7 @@ import {
   REFLECT_DEDUPE_PREFIX,
   buildTurnEvidence,
   countReflectionsToday,
+  lessonDedupeKey,
   lessonToMemoryAdds,
   parseReflectedLesson,
   reflectTurn,
@@ -526,5 +527,27 @@ describe('lesson scope (E1 机器级教训通道, 2026-10-13)', () => {
     }), evidence)!;
     const adds = lessonToMemoryAdds(lesson, ctx);
     expect(adds.every(a => a.projectPath === '/ws/project-a')).toBe(true);
+  });
+});
+
+describe('lessonDedupeKey / parse 限长收紧 (2026-12-13 hy4 判例)', () => {
+  it('同一观点（symptom+prevention）跨会话同键，措辞空白/大小写差异不分键', () => {
+    const a = lessonDedupeKey({ symptom: 'Fix the bug quickly', prevention: 'Run tests first' });
+    const b = lessonDedupeKey({ symptom: '  fix   the bug\nquickly ', prevention: 'run tests FIRST' });
+    expect(a).toBe(b);
+    expect(a).toMatch(/^reflect:[0-9a-f]{12}$/);
+  });
+
+  it('parse 层 symptom ≤220、prevention ≤240（原各 300）', () => {
+    const evidence = buildTurnEvidence([toolCallMessage('read_file', '{}', 'c1')]);
+    const lesson = parseReflectedLesson(JSON.stringify({
+      symptom: 's'.repeat(400),
+      rootCause: 'the cause',
+      prevention: 'p'.repeat(400),
+      recovery: 'r',
+      evidence: [evidence[0]!.id],
+    }), evidence)!;
+    expect(lesson.symptom.length).toBe(220);
+    expect(lesson.prevention.length).toBe(240);
   });
 });

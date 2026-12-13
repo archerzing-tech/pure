@@ -16,6 +16,7 @@ import {
   REPEAT_COMMAND_NOTE,
   REPEAT_READ_NOTE,
   SESSION_REPEAT_COMMAND_NOTE,
+  WHOLE_FILE_READ_NOTE,
 } from '../reuseNotes';
 import type { ModelNote } from '../modelVoice';
 
@@ -33,8 +34,8 @@ const writeFacts = (path: string, content: string) => ({
 });
 
 describe('方言词表：每个域产出的字段名与顺序', () => {
-  it('reuse：四种复用原因共用一张字段表，只有值不同', () => {
-    for (const note of [DEDUPE_NOTE, REPEAT_COMMAND_NOTE, SESSION_REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE]) {
+  it('reuse：五种复用原因共用一张字段表，只有值不同', () => {
+    for (const note of [DEDUPE_NOTE, REPEAT_COMMAND_NOTE, SESSION_REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, WHOLE_FILE_READ_NOTE]) {
       expect(note.tag).toBe('reuse');
       expect(keysOf(note)).toEqual(REUSE_KEYS);
     }

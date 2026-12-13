@@ -12,6 +12,7 @@ import type { OverlayFlowResult } from '../../ui/personaOverlayFlow';
 import { sha256Hex } from '../../shared/sha256';
 import {
   REFLECT_DEDUPE_PREFIX,
+  lessonDedupeKey,
   lessonToMemoryAdds,
   type ReflectedLesson,
 } from '../../harness/LessonReflector';
@@ -179,7 +180,8 @@ describe('lessonToMemoryAdds', () => {
   const ctx = {
     sessionId: 's9',
     projectPath: PROJECT,
-    dedupeKey: `${REFLECT_DEDUPE_PREFIX}s9:fix the bug`,
+    // 键形态契约：内容哈希（2026-12-13 起），旧 sessionId:prompt 拼接退役。
+    dedupeKey: lessonDedupeKey(lesson),
     verificationSummary: 'ok',
     verificationPassed: true,
   };
@@ -188,11 +190,11 @@ describe('lessonToMemoryAdds', () => {
     const adds = lessonToMemoryAdds(lesson, ctx);
     expect(adds).toHaveLength(3);
     expect(adds[0]!.type).toBe('successful_pattern');
-    expect(adds[0]!.dedupeKey).toBe('reflect:s9:fix the bug');
+    expect(adds[0]!.dedupeKey).toMatch(/^reflect:[0-9a-f]{12}$/);
     expect(adds[0]!.confidence).toBe('high');
     expect(adds[0]!.lesson?.evidence).toEqual(['abc123']);
     expect(adds[1]!.type).toBe('procedure');
-    expect(adds[1]!.dedupeKey).toBe('procedure:reflect:s9:fix the bug');
+    expect(adds[1]!.dedupeKey).toBe(`procedure:${adds[0]!.dedupeKey}`);
     expect(adds[2]!.type).toBe('user_preference');
     expect(adds[2]!.confidence).toBe('low');
     expect(adds[2]!.dedupeKey!.startsWith('correction:user_preference:')).toBe(true);
@@ -225,12 +227,13 @@ describe('runSleepTimeCycle', () => {
     expect(result.lessonsWritten).toBe(1);
 
     const entries = f.memory.entries;
-    const main = entries.find((e) => e.dedupeKey === 'reflect:s1:fix the bug');
+    const expectedKey = lessonDedupeKey({ symptom: 'Tests fail after edits', prevention: 'Run the suite after each edit batch' });
+    const main = entries.find((e) => e.dedupeKey === expectedKey);
     expect(main?.type).toBe('successful_pattern');
     expect(main?.confidence).toBe('high');
     expect(main?.sessionId).toBe('s1');
     expect(main?.projectPath).toBe(PROJECT);
-    expect(entries.some((e) => e.dedupeKey === 'procedure:reflect:s1:fix the bug')).toBe(true);
+    expect(entries.some((e) => e.dedupeKey === `procedure:${expectedKey}`)).toBe(true);
     const draft = entries.find((e) => e.dedupeKey?.startsWith('correction:project_convention:'));
     expect(draft?.confidence).toBe('low');
 
@@ -374,7 +377,8 @@ describe('runSleepTimeCycle', () => {
     const result = await runSleepTimeCycle(f.deps);
     expect(result.sessionsProcessed).toEqual(['cli-oneshot']);
     expect(result.lessonsWritten).toBe(1);
-    expect(f.memory.entries.some((e) => e.dedupeKey === `reflect:cli-oneshot:fix the bug`)).toBe(true);
+    const expectedKey = lessonDedupeKey({ symptom: 'Tests fail after edits', prevention: 'Run the suite after each edit batch' });
+    expect(f.memory.entries.some((e) => e.dedupeKey === expectedKey)).toBe(true);
   });
 
   // 审计批 5⑥：水位语义是「档案里在此之前的会话都已处理」。directSession

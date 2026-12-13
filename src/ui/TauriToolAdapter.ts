@@ -1894,10 +1894,14 @@ export class TauriToolAdapter implements ToolAdapter {
             if (signal?.aborted) onAbort();
             else signal?.addEventListener('abort', onAbort, { once: true });
             try {
-              const code = await this.call('execute_command_stream', {
+                            const code = await this.call('execute_command_stream', {
                 id: toolCall.id,
                 workspace: ws,
                 command: String(args.command ?? ''),
+                // 流式与缓冲同口径吃 cwd（2026-12-13 hy4 判例）：此前流式路
+                // 不传 cwd，Rust 侧一律在 workspace 根跑，模型 "cwd=案例目录
+                // 跑 bun test" 三连失败。缺省 undefined = workspace。
+                cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined,
                 proxyUrl: this.shellProxy(),
                 sandbox: this.sandbox,
                 timeoutMs: typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0 ? Math.round(args.timeoutMs) : undefined,
