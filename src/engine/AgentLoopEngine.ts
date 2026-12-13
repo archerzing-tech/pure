@@ -39,6 +39,35 @@ import { ToolExecutionCoordinator, type ExecutedToolResult, type ToolExecutionBu
 // 思考硬顶截断后注入的内部提示：与 STREAM_RESUME_HINT 同缝（resume 续答），
 // 但语义不同——不是续答被切断的内容，是告诉模型「思考已到硬顶，动手」。
 const REASONING_CAP_HINT = '[system] Your reasoning this round hit the hard cap and the stream was stopped. Do NOT restart the reasoning from scratch. If you already accumulated enough to act, make the tool call now; if a fact is genuinely missing, fetch it with one tool call first. Then continue.';
+// 空轮（sawDone 且无 content 无 tool_call，只剩短 reasoning）专用续跑提示：
+// 与硬顶同缝但不同因——硬顶是截断收口，空轮是模型正常收口却没交货。
+// 事实句要说清已消费轮数与硬顶不沾边，免得模型以为自己被限流。
+// 思考里漏出来的工具调用（2026-12-13 HY4 真机）：模型把调用写成 GLM 风格的
+// <tool_call>read_file<arg_key>path</arg_key><arg_value>…</arg_value></tool_call>
+// 塞进 reasoning_content，正文和 tool_calls 都是空的——一轮看起来完全没动作，
+// 实际意图已经说清楚了。带会话后缀的 <tool_call:6124c78e> 形态也要认。
+const LEAKED_CALL_BLOCK = /<tool_call(?::[0-9A-Za-z_-]+)?>\s*([A-Za-z_][\w.-]*)([\s\S]*?)<\/tool_call(?::[0-9A-Za-z_-]+)?>/g;
+const LEAKED_ARG = /<arg_key(?::[0-9A-Za-z_-]+)?>([\s\S]*?)<\/arg_key(?::[0-9A-Za-z_-]+)?>\s*<arg_value(?::[0-9A-Za-z_-]+)?>([\s\S]*?)<\/arg_value(?::[0-9A-Za-z_-]+)?>/g;
+
+/** 把漏在思考里的 <tool_call> XML 还原成真调用；认不出就返回空（保持旧语义）。 */
+function parseLeakedToolCalls(text: string): ToolCall[] {
+  const calls: ToolCall[] = [];
+  for (const block of text.matchAll(LEAKED_CALL_BLOCK)) {
+    const name = block[1];
+    const args: Record<string, unknown> = {};
+    for (const arg of block[2].matchAll(LEAKED_ARG)) {
+      args[arg[1].trim()] = arg[2].replace(/^\s*\n|\n\s*$/g, '');
+    }
+    calls.push({
+      id: `leaked_${calls.length + 1}`,
+      index: calls.length,
+      function: { name, arguments: JSON.stringify(args) },
+    });
+  }
+  return calls;
+}
+
+const EMPTY_TURN_HINT = '[system] Your previous reply contained reasoning only — no visible output and no tool call. The host did not cut you off; the round completed empty. Do not restart from the beginning: either make the tool call you were about to make now, or give the final answer directly. If a missing fact is blocking you, fetch it with one tool call instead of reasoning about it in circles.';
 const WEB_RESEARCH_TOOLS = new Set([
   'web_search',
   'web_fetch',
@@ -779,14 +808,23 @@ export class AgentLoopEngine {
           let text = '';
           // E0.3 — the handover round is a summarization chore, not the user's
           // answer stream; a per-phase adapter (cheap model) may serve it.
+          // 2026-12-13 单一写路径补丁：本轮正文不再发 TokenDelta——GUI
+          // 渲染段会把 visiblePartial 兜底成第二份 assistant，并入账后
+          // 存档里同一句出现两条（已用 session_1797150307412_7 实证）。
+          // 用户仍能看到交接正文：Interrupted/Completed 合并拿 messages
+          // 里的这份渲染（renderedAssistantTexts 仅在 content 为空时生效）。
           for await (const chunk of streamLlmTurn({ llm: llmForPhase(ctx, 'HANDOVER'), messages: [...messages, ask], tools: [], signal: ctx.signal, timeoutMs: 60_000 })) {
             if (chunk.type === 'content' && chunk.content) {
               text += chunk.content;
               budget.addTokens(chunk.content);
-              yield { type: 'TokenDelta', payload: { content: chunk.content, stateId: sid(), isToolCall: false }, timestamp: Date.now() };
             }
           }
           text = text.trim();
+          // 单一写路径（2026-12-13 HY4 实测）：此前流式 TokenDelta 已让 GUI
+          // 渲染段留底一份，引擎再 push 一份进账，Interrupted 合并时
+          // visiblePartial 兜底又把渲染段补成第二份——同一段交接在存档里出现
+          // 两条 assistant（模型上下文因此多付一遍）。改为只入账不流式：
+          // GUI 侧 Interrupted 合并仍能从 messages 拿到这份正文渲染。
           if (text) messages.push({ role: 'assistant' as const, content: text });
         } catch {
           // LLM unavailable — fall through to the plain stop reason.
@@ -1079,6 +1117,22 @@ export class AgentLoopEngine {
               ctx.contextEngine?.observeRequestUsage?.(requestUsage, messages);
             } catch {
               // 观测是排期输入，不是回合的必经环节。
+            }
+          }
+
+          // 漏在思考里的调用：正文空、真 tool_calls 也空，但 reasoning 里已经把
+          // 调用写全了。不识它就只能当空轮、靠阶梯反复重问（HY4 真机 5 轮空转）。
+          // 这里只在这两个前提同时成立时接管，且只认确实存在在工具面里的名字
+          // ——猜错名字只会把回合推进未知工具的错误里。
+          if (toolCalls.length === 0 && content.trim().length === 0 && reasoningText.length > 0) {
+            const leaked = parseLeakedToolCalls(reasoningText)
+              .filter((call) => toolsDefs.length === 0 || toolsDefs.some((def) => def.name === call.function.name));
+            if (leaked.length > 0) {
+              toolCalls = leaked;
+              sawToolCall = true;
+              for (const tc of leaked) {
+                yield { type: 'TokenDelta', payload: { content: '', stateId: sid(), isToolCall: true, toolCallBuffer: tc.function.arguments, toolCallName: tc.function.name, toolCallId: tc.id }, timestamp: Date.now() };
+              }
             }
           }
 
@@ -2412,6 +2466,15 @@ export class AgentLoopEngine {
               // 但 internal 纪律不随之退役。
               const throttledHint = instructionNote(hint);
               if (throttledHint) messages.push({ role: 'user' as const, content: throttledHint, internal: true });
+              // 空轮（sawDone、无正文、无工具调用）在 messages 里不留任何痕迹：
+              // 重发的请求与失败那轮逐字节相同，模型只会给出同样的空回复
+              // （HY4 真机 7 轮空转同源；阶梯提示又会被 instructionNote 去重，
+              // 后续轮次连变化都没有）。此时不论阶梯提示是否被去重，都补一条
+              // 「你刚才只出了思考」的机制指令，保证下一轮请求与失败轮不同。
+              if (!throttledHint && content.trim().length === 0 && !sawToolCall) {
+                messages.push({ role: 'user' as const, content: EMPTY_TURN_HINT, internal: true });
+                budget.addTokens(EMPTY_TURN_HINT);
+              }
             } else {
               yield {
                 type: 'Error',
@@ -2423,6 +2486,10 @@ export class AgentLoopEngine {
               const verifyNote = instructionNote(`Verification failed: ${result.feedback ?? ''}. Please review the output above and fix any issues.`);
               if (verifyNote) {
                 messages.push({ role: 'user' as const, content: verifyNote, internal: true });
+              } else if (content.trim().length === 0 && !sawToolCall) {
+                // 同上：去重后的空轮必须换一个请求发出去，否则是确定性重现。
+                messages.push({ role: 'user' as const, content: EMPTY_TURN_HINT, internal: true });
+                budget.addTokens(EMPTY_TURN_HINT);
               }
             }
             turnCount++;

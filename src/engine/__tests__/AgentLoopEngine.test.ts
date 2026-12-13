@@ -1420,6 +1420,85 @@ describe('AgentLoopEngine', () => {
     expect(completed!.payload.verification?.evidence[0].checkName).toBe('null-check');
   });
 
+  it('空轮不重发同一请求：验证失败后补「只出了思考」的机制指令（HY4 判例）', async () => {
+    // 2026-12-13 HY4 真机：模型每轮只回思考、无正文无工具调用，messages
+    // 里不留痕迹；验证反馈又被 instructionNote 去重，重发的请求与失败轮
+    // 逐字节相同，于是确定性地再空一遍（7 轮空转）。空轮必须换一条请求发。
+    const engine = new AgentLoopEngine();
+    const requests: string[] = [];
+    const ctx = baseCtx({
+      llm: {
+        stream: async function* (messages: unknown[]): AsyncGenerator<LLMChunk, void, void> {
+          requests.push(JSON.stringify(messages));
+          yield { type: 'done', content: '', toolCalls: [] };
+        },
+        complete: async () => ({ content: '', toolCalls: [] }),
+      },
+      verifier: {
+        evaluate: async () => ({
+          passed: false,
+          feedback: '[non-empty-output] Assistant produced empty output',
+          evidence: [{ id: 'e1', checkName: 'non-empty-output', status: 'failed' as const, summary: 'empty', source: 'engine' as const, timestamp: Date.now() }],
+        }),
+      },
+    });
+
+    await collect(engine.run(
+      { sessionId: 's8-empty', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    expect(requests.length).toBeGreaterThan(2);
+    // 任何一轮都不与上一轮逐字节相同（确定性重现的入口被堵住）。
+    const duplicates = requests.filter((r, i) => i > 0 && r === requests[i - 1]);
+    expect(duplicates).toHaveLength(0);
+    // 去重挡掉的验证提示由空轮指令接管，且只对空轮补，不污染正常轮。
+    expect(requests.slice(2).some((r) => r.includes('reasoning only'))).toBe(true);
+  });
+
+  it('把漏在思考里的 <tool_call> XML 还原成真调用（HY4 空轮判例）', async () => {
+    // 2026-12-13 HY4 真机：模型把调用写成 GLM 风格 XML 塞进 reasoning_content，
+    // 正文与 tool_calls 全空——引擎当空轮，阶梯反复重问，任务零推进。
+    // 恢复规则：正文空 + 无真调用 + reasoning 里有完整调用时，认出并执行。
+    const executed: string[] = [];
+    let calls = 0;
+    const engine = new AgentLoopEngine();
+    const ctx = baseCtx({
+      llm: {
+        stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+          calls++;
+          if (calls === 1) {
+            yield { type: 'reasoning', content: '<tool_calls:9a1b>' };
+            yield { type: 'reasoning', content: '<tool_call:9a1b>execute_command<arg_key:9a1b>command</arg_key:9a1b><arg_value:9a1b>echo hi</arg_value:9a1b></tool_call:9a1b>' };
+            yield { type: 'reasoning', content: '</tool_calls:9a1b>' };
+            yield { type: 'done', content: '', toolCalls: [] };
+            return;
+          }
+          yield { type: 'done', content: 'done', toolCalls: [] };
+        },
+        complete: async () => ({ content: 'done', toolCalls: [] }),
+      },
+      tools: {
+        execute: async (tc: ToolCall): Promise<ToolResult> => {
+          executed.push(`${tc.function.name}:${tc.function.arguments}`);
+          return { id: tc.id, toolName: tc.function.name, result: 'hi', success: true, duration: 1 };
+        },
+        getMetadata: () => undefined,
+        getTools: () => [EXEC_TOOL],
+      },
+      toolsDefs: [EXEC_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's8-leaked', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    expect(executed).toEqual(['execute_command:{"command":"echo hi"}']);
+    expect(events.some((e) => e.type === 'ToolResult')).toBe(true);
+    expect(calls).toBe(2);
+  });
+
   it('handles verifier throwing', async () => {
     const engine = new AgentLoopEngine();
     const ctx = baseCtx({

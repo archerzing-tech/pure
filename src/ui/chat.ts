@@ -264,6 +264,11 @@ function extractFailureCause(raw: string): string {
   // since the embedded provider body may itself contain quotes and periods.
   const rejected = raw.match(/^\s*Repeated request failures \(\d+ consecutive failures\): .*Last: (".*)\. The transcript may exceed/);
   if (rejected) return rejected[1];
+  // Verify stop (HY4 实测：空轮连败到 verify 止损)：`5 consecutive failures of the same verification: "msg". The output keeps failing the same check even after...`
+  // 与 identical 同形，只是 predicate 与尾句不同；缺这个锚时卡片只剩通用句，
+  // 真因（空输出/验证失败原文）被吞——新形态一出现就得同步加锚。
+  const verify = raw.match(/^\s*(\d+\s+consecutive failures of the same verification: ".*)"\. The output keeps failing the same check/);
+  if (verify) return verify[1];
   // Schema rejection stop (2026-11-01 rea 判例): `Repeated request failures (1
   // consecutive failures): the provider rejected a TOOL PARAMETER SCHEMA …
   // Last: "msg". An MCP tool ships…` — same shape, fixed tail differs.

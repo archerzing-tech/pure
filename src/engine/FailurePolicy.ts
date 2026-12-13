@@ -180,6 +180,21 @@ export class DefaultFailurePolicy implements FailurePolicy {
     // keeps the turn and must route around the dead call. ≥8 with the same
     // message but *escaping* args (refusals don't count here) is the stop
     // backstop for a pathological loop.
+    // verify_failure 没有可隔离的调用：账本记录不带 toolName/callArgs
+    // （验证器评的是产出，不是某次调用），引擎的隔离登记只认工具错误。
+    // 但同错验证 5 连败已证明换法指令无效（HY4 真机：每轮思考几十到
+    // 两百字符就空转结束，验证器只回同一句空输出，梯子磨到 8 才停，
+    // 白烧预算还落到通用中断文案丢归因）。在这里确定性止损并给出
+    // 归因尾句，和 LLM 请求同一口径——没有可跳过的调用时，降级只是
+    // 把止损推迟给运气。必须在 identicalStopAt 之前判：否则 8 连败会先
+    // 命中「identical call」措辞（验证失败不是同一次调用），归因就错了。
+    if (last.type === 'verify_failure' && repeats >= FAILURE_LADDER.verifyStopAt) {
+      return {
+        kind: 'stop',
+        reason: `${repeats} consecutive failures of the same verification: "${last.message}". The output keeps failing the same check even after change-of-approach directives — stopping here rather than re-verifying the same dead output. Please review and provide guidance.`,
+      };
+    }
+
     if (repeats >= FAILURE_LADDER.identicalStopAt) {
       return {
         kind: 'stop',
@@ -195,16 +210,6 @@ export class DefaultFailurePolicy implements FailurePolicy {
         return {
           kind: 'stop',
           reason: `${repeats} consecutive failures of the identical call${toolLabel}: "${last.message}". This exact call kept failing even after a skip-it directive was issued — stopping here rather than retrying again. Please review and provide guidance.`,
-        };
-      }
-      // verify_failure 没有可隔离的调用：账本记录不带 toolName/callArgs
-      // （验证器评的是产出，不是某次调用），引擎的隔离登记只认工具错误。
-      // 给它不带 QUARANTINE 措辞的诚实 degrade——照抄隔离文案就是向模型
-      // 撒谎（引擎从不执行那次「拒绝」）。
-      if (last.type === 'verify_failure') {
-        return {
-          kind: 'degrade',
-          reason: `${repeats} consecutive failures of the same verification: "${last.message}". The output keeps failing the same check — do not simply re-run the same fix. Change the approach that produces the output (different method, source, or a narrower goal) and CONTINUE the task.`,
         };
       }
       return {

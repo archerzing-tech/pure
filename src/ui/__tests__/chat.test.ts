@@ -282,6 +282,18 @@ describe('interruption reason classification', () => {
     expect(message).toContain('NetentSec'); // 网关页线索透出
     expect(message).not.toContain('连续多次尝试均失败'); // 通用模板不得覆盖归因
   });
+
+  it('验证连败止损透出失败原因原文，不吞真因（HY4 空轮判例）', () => {
+    // HY4 真机：每轮只有几十到两百字符思考就空转结束，验证器只回同一句
+    // [non-empty-output]。旧阶梯磨到 8 才停，卡片首行是通用句、真因被吞。
+    // 新行为：5 连即停，散文尾句供归因锚定（extractFailureCause verify 形态），
+    // 失败原因段透出验证原文。
+    const raw = `5 consecutive failures of the same verification: "[non-empty-output] Assistant produced empty output (the output token budget was likely consumed by reasoning)". The output keeps failing the same check even after change-of-approach directives — stopping here rather than re-verifying the same dead output. Please review and provide guidance.`;
+    const message = sanitizeInterruptedReason(raw, 'failure_policy_stop');
+    expect(message).toContain('失败原因');
+    expect(message).toContain('[non-empty-output]');
+    expect(message.indexOf('失败原因')).toBeLessThan(message.indexOf('[non-empty-output]'));
+  });
 });
 
 describe('parseToolCallBuffer', () => {

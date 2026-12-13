@@ -466,10 +466,12 @@ describe('DefaultFailurePolicy context-window overflow (structural stop)', () =>
     expect(policy.decide([toolCtx, toolError('subagent', 'context length exceeded')]).kind).not.toBe('stop');
   });
 
-  it('5 连败 verify_failure 拿到诚实 degrade：不带 QUARANTINE 措辞、不带隔离标记（对抗评审 F5d）', () => {
+  it('5 连败 verify_failure 确定性止损：带归因尾句、不带 QUARANTINE 措辞（HY4 空轮判例）', () => {
     // verify 账本记录没有 toolName/callArgs（验证器评的是产出），引擎的隔离
-    // 登记只认工具错误——策略若照发「已隔离、引擎将拒绝」文案就是向模型
-    // 撒谎（那次「拒绝」永远不会发生）。
+    // 登记只认工具错误——策略照发「已隔离、引擎将拒绝」就是向模型撒谎。
+    // 但同错验证 5 连败已证明降级换法无效（每轮空转、同一句验证反馈），
+    // 继续 degrade 只会白烧到 8 连败再落通用文案。改为 stop，理由带
+    // sanitizeInterruptedReason 可锚定的归因尾句（与 identical 止损同形）。
     const policy = new DefaultFailurePolicy();
     const verifyError = (message: string, turnNumber = 1): FailureRecord => ({ type: 'verify_failure', message, turnNumber });
     const action = policy.decide([
@@ -479,10 +481,11 @@ describe('DefaultFailurePolicy context-window overflow (structural stop)', () =>
       verifyError('expected 3 rows, got 0', 4),
       verifyError('expected 3 rows, got 0', 5),
     ]);
-    expect(action.kind).toBe('degrade');
-    if (action.kind === 'degrade') {
+    expect(action.kind).toBe('stop');
+    if (action.kind === 'stop') {
       expect(action.reason).not.toContain('QUARANTINED');
-      expect(action.reason).toContain('Change the approach');
+      expect(action.reason).toContain('consecutive failures of the same verification');
+      expect(action.reason).toContain('expected 3 rows, got 0');
     }
     expect('quarantineLastCall' in action).toBe(false);
   });

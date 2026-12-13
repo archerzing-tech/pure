@@ -16691,11 +16691,19 @@ async fn chat_stream(
                     // carries the id must not re-send an identical buffer.
                     let mut updated = false;
                     stream_emitted = true;
+                    // HY4（workbuddy）每个 delta 都明确发 name 字段、后续为
+                    // 空串：空串若也算更新会把首块的名字冲掉（2026-12-13 真机
+                    // 取证：toolCalls 的 name=""、args 完整，调用因此全丢）。
+                    // 只认非空覆盖，已有的 id/name 不许被空串冲掉。
                     if let Some(id) = tc["id"].as_str() {
-                        cur["id"] = serde_json::Value::String(id.to_string());
+                        if !id.is_empty() {
+                            cur["id"] = serde_json::Value::String(id.to_string());
+                        }
                     }
                     if let Some(name) = tc["function"]["name"].as_str() {
-                        cur["name"] = serde_json::Value::String(name.to_string());
+                        if !name.is_empty() {
+                            cur["name"] = serde_json::Value::String(name.to_string());
+                        }
                         updated = true;
                     }
                     if let Some(args) = tc["function"]["arguments"].as_str() {

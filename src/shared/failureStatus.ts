@@ -26,6 +26,7 @@ export const FAILURE_LADDER = {
   identicalDegradeAt: 3,
   identicalQuarantineAt: 5,
   identicalStopAt: 8,
+  verifyStopAt: 5,
   classReflectAt: 3,
   classDegradeAt: 4,
   sameTypeRetryMax: 2,
@@ -172,7 +173,7 @@ export function takeFailureStatusFacts(sessionKey: string): string {
     s.failureClass === 'generic' ? '' : `${s.classRepeats} of the same class (${s.failureClass})`,
   ].filter(Boolean).join(', ');
   const last = `${s.toolName ?? s.type} — "${excerpt(s.message)}"`;
-  const ceilings = `identical call → quarantine at ${L.identicalQuarantineAt} repeats / stop at ${L.identicalStopAt} (LLM requests stop at ${L.identicalQuarantineAt}); same class → degrade at ${L.classDegradeAt}; same type → salvage at ${L.sameTypeSalvageAt} / stop at ${L.sameTypeStopAt}; context or gateway rejections → stop at ${L.contextStopAt}`;
+  const ceilings = `identical call → quarantine at ${L.identicalQuarantineAt} repeats / stop at ${L.identicalStopAt} (LLM requests stop at ${L.identicalQuarantineAt}); same verification → stop at ${L.verifyStopAt}; same class → degrade at ${L.classDegradeAt}; same type → salvage at ${L.sameTypeSalvageAt} / stop at ${L.sameTypeStopAt}; context or gateway rejections → stop at ${L.contextStopAt}`;
   const dead = snap.deadEnds.length
     ? ` Dead ends this streak: ${snap.deadEnds.map(d => `${d.label} ×${d.count} ("${excerpt(d.message, 80)}")`).join('; ')}.`
     : '';
