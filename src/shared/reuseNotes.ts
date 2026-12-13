@@ -41,6 +41,17 @@ export const SESSION_REPEAT_COMMAND_NOTE = buildModelNote('reuse', [
   ['next', 'change-args-or-state-why'],
 ]);
 
+/** 跨回合重复读（2026-12-13）：上一回合读过、之后本会话没有任何成功写入，
+ *  同一路径再读一遍只是多付一份上下文。真要新内容就先动一下文件（写入换代）
+ *  或换 offset/limit——后者不会命中，等价于明说「我要重新看」。 */
+export const SESSION_REPEAT_READ_NOTE = buildModelNote('reuse', [
+  ['executed', 'false'],
+  ['reason', 'read-earlier-turn'],
+  ['scope', 'session'],
+  ['workspace_changed', 'false'],
+  ['next', 'different-offset-or-state-why'],
+]);
+
 /** 同回合重复读的说明：内容已经在上一跳的工具结果里，重读一遍只是多付一次 I/O
  *  与一份上下文；要另一段就换 offset/limit，要新内容就先说清为什么要重读。 */
 export const REPEAT_READ_NOTE = buildModelNote('reuse', [

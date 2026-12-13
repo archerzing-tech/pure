@@ -11775,6 +11775,14 @@ button svg,
 .transcript-ruler[hidden] {
   display: none;
 }
+/* 鼠标不在应用上时（2026-12-13 用户定稿）：尺子是给看着这一页的人用的导航，
+   指针离开窗口后它只剩干扰，连那丝 0.75 也不留。用 visibility 而不是
+   display:none——display 会让轨道量不到高度，下一次进窗口得全量重测。 */
+.transcript-ruler.is-pointer-away {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
 .transcript-ruler-cap {
   flex: 0 0 auto;
   width: 18px;

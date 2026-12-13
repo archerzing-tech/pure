@@ -452,6 +452,10 @@ export interface CommandReusePort {
   /** 命中计数（按调用方来源分开）：宿主据此把委派路径的命中单独记一笔。
    *  缺席 = 旧端口实现，宿主退回自己的计数。 */
   hits?(): { main: number; subagent: number };
+  /** 这个账本替哪一类调用作证（2026-12-13）：读复用默认开、命令复用灰度，
+   *  两者共用一份账与同一个世界代，但开关不同。缺席按旧端口处理：只为
+   *  命令作证、不给读作证。 */
+  enabledFor?(surface: 'command' | 'read'): boolean;
 }
 
 export interface EngineContext {

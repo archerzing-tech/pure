@@ -152,6 +152,25 @@ describe('wireTranscriptOutline', () => {
     expect(chat.scrollTop).toBe(1200 - 24);
   });
 
+  it('shows only while the pointer is over the app window, on top of the three-screen rule', async () => {
+    // 2026-12-13 用户定稿：三屏规则不变，再叠一条在场条件——鼠标离开应用窗口后
+    // 尺子连那丝 0.75 的痕迹也不留；判断依据是鼠标，不是窗口焦点。
+    const { chat, view } = buildTranscript([200, 1200, 2100]);
+    wireTranscriptOutline(chat);
+    const rail = view.querySelector<HTMLElement>('.transcript-ruler')!;
+    expect(rail.classList.contains('is-pointer-away')).toBe(true);
+
+    document.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(rail.classList.contains('is-pointer-away')).toBe(false);
+
+    // 指针从 A 移到 B 也是一次 mouseout，但 relatedTarget 非空：仍在窗口里。
+    document.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+    expect(rail.classList.contains('is-pointer-away')).toBe(false);
+
+    document.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+    expect(rail.classList.contains('is-pointer-away')).toBe(true);
+  });
+
   it('stays hidden for a short transcript and for a squeezed chat box', async () => {
     const { chat, view } = buildTranscript([200, 400]);
     stubSize(chat, { top: 0, left: 100, height: 800, width: 900 }, { scrollHeight: 900, clientHeight: 800 });

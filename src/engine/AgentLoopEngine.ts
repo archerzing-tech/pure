@@ -19,7 +19,7 @@ import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNu
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
-import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE } from '../shared/reuseNotes';
+import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE } from '../shared/reuseNotes';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
@@ -544,7 +544,8 @@ export class AgentLoopEngine {
   // 真机判例里同一份规格被 read_file + wc + tail 读了三遍。换代口径与命令表
   // 完全一致：任何成功写入作废整表。
   const turnReadRuns = new Map<string, { text: string; worldGen: number }>();
-  const turnReusedReads: Array<{ call: ToolCall; text: string }> = [];
+  // source 同命令侧：'turn' 是本回合短路，'session' 是宿主账本（跨回合）。
+  const turnReusedReads: Array<{ call: ToolCall; text: string; source?: 'turn' | 'session' }> = [];
     // source 决定注入的说明文本与 ToolResult 上的 reusedFrom 标记（可追溯）：
     // 'turn' 是本回合短路，'session' 是宿主账本（跨回合，灰度开关打开的会话）。
     const turnReusedCalls: Array<{ call: ToolCall; text: string; source: 'turn' | 'session' }> = [];
@@ -1618,6 +1619,18 @@ export class AgentLoopEngine {
               runAnchorId = null;
               continue;
             }
+            // 跨回合重复读（2026-12-13，默认开）：只认 read_file。搜索类结果的
+            // 正文大、命中价值低，而同参重搜往往就是模型想再确认一次视野——
+            // 那正是它该花的钱，不在这里省。
+            if (call.function.name === 'read_file' && sessionReuse && sessionReuse.enabledFor?.('read')) {
+              const sessionRead = sessionReuse.lookup(key, (ctx.depth ?? 0) > 0 ? 'subagent' : 'main');
+              if (sessionRead !== undefined) {
+                turnReusedReads.push({ call, text: sessionRead, source: 'session' });
+                runKey = key;
+                runAnchorId = null;
+                continue;
+              }
+            }
           }
           // 同回合重复命令（隔了几步的那种）：本回合已成功跑过、且之后没有成功
           // 写入——结果不会变，直接复用上次真实输出（注入注在后面）。
@@ -1631,7 +1644,11 @@ export class AgentLoopEngine {
             }
             // 跨回合（上一回合真跑过、之后没改世界）：用宿主账本查一次。
             // 放在同回合表之后：本回合的真执行更新鲜、且已按更严的规则判定。
-            const sessionHit = sessionReuse?.lookup(key, (ctx.depth ?? 0) > 0 ? 'subagent' : 'main');
+            // 端口现在默认存在（读复用默认开），所以命令复用的灰度开关在这里
+            // 显式再判一次，不能靠端口缺席当开关。
+            const sessionHit = sessionReuse && sessionReuse.enabledFor?.('command') !== false
+              ? sessionReuse.lookup(key, (ctx.depth ?? 0) > 0 ? 'subagent' : 'main')
+              : undefined;
             if (sessionHit !== undefined) {
               turnReusedCalls.push({ call, text: sessionHit, source: 'session' });
               runKey = key;
@@ -1864,7 +1881,11 @@ export class AgentLoopEngine {
             // 真执行（续跑入口），回放快照会让「继续」永远停在暂停点。
             if (isReadRepeatTool(tr.toolName)) {
               if (branchOutcomeOf(tr) !== undefined) continue;
-              turnReadRuns.set(key, { text: textOfResult(tr).slice(0, 8_000), worldGen: turnWorldGen });
+              const readText = textOfResult(tr).slice(0, 8_000);
+              turnReadRuns.set(key, { text: readText, worldGen: turnWorldGen });
+              // 只把 read_file 记进会话账（与命中范围一致）：记账范围宽于命中范围
+              // 只会白占条目，不影响正确性，但会让账本难以解释。
+              if (tr.toolName === 'read_file' && sessionReuse?.enabledFor?.('read')) sessionReuse.record(key, readText);
               continue;
             }
             if (tr.toolName !== 'execute_command') continue;
@@ -1902,8 +1923,10 @@ export class AgentLoopEngine {
         // 把账本复用与真实执行分开计数）；同回合短路不标记，保持旧形状。
         const sessionReusedCallIds = new Set<string>();
         for (const reuse of turnReusedReads) {
-          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${REPEAT_READ_NOTE.raw}`);
-          reusedNotesByCallId.set(reuse.call.id, [REPEAT_READ_NOTE]);
+          const note = reuse.source === 'session' ? SESSION_REPEAT_READ_NOTE : REPEAT_READ_NOTE;
+          if (reuse.source === 'session') sessionReusedCallIds.add(reuse.call.id);
+          reusedTextByCallId.set(reuse.call.id, `${reuse.text}\n\n${note.raw}`);
+          reusedNotesByCallId.set(reuse.call.id, [note]);
         }
         for (const reuse of turnReusedCalls) {
           const note = reuse.source === 'session' ? SESSION_REPEAT_COMMAND_NOTE : REPEAT_COMMAND_NOTE;

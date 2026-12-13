@@ -5,7 +5,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { collapseRepeatedReasoning, createThinkingCard, startThinkingTimer, stopThinkingTimer, finalizeThinkingCard, reopenThinkingCard, dismissThinkingHint, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput } from '../thinkingCard';
+import { collapseRepeatedReasoning, createThinkingCard, startThinkingTimer, stopThinkingTimer, finalizeThinkingCard, reopenThinkingCard, dismissThinkingHint, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, setThinkingBackgroundPending, resetThinkingLabelForOutput } from '../thinkingCard';
 
 beforeAll(() => {
   if (typeof document === 'undefined') GlobalRegistrator.register();
@@ -140,6 +140,52 @@ describe('live thinking card timer (long-silence feedback)', () => {
     expect(hint).toContain('现在写生成脚本');
     expect(hint).toContain('要等这轮开口才真正动手');
     expect(hint).not.toContain('深度思考或服务端排队');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
+  it('names the background branches instead of echoing the announce when branches are still running', async () => {
+    const handle = attachedCard();
+    // 2026-12-13 真机判例：模型把测试派到后台后说「等两次结果回来再报」，前台工具
+    // 行已结算，真正在等的是分支结算——回指预告会把等待对象说错。
+    setThinkingLabel(handle, '正在思考下一步…');
+    setThinkingPendingIntent(handle, '改完并已重新派测，等两次测试的真实结果回来后再报');
+    setThinkingBackgroundPending(handle, 2);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
+    expect(hint).toContain('后台还有 2 个任务在跑');
+    expect(hint).not.toContain('要等这轮开口才真正动手');
+    expect(hint).not.toContain('重新派测');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
+  it('falls back to the announce echo once the last background branch settles', async () => {
+    const handle = attachedCard();
+    setThinkingLabel(handle, '正在思考下一步…');
+    setThinkingPendingIntent(handle, '现在写生成脚本');
+    setThinkingBackgroundPending(handle, 1);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60 });
+    await sleep(150);
+    expect(handle.card.querySelector('.thinking-hint')?.textContent ?? '').toContain('后台还有 1 个任务在跑');
+    // 分支结算：提示回到「在等它刚说的这一步」，再次对得上真实对象。
+    setThinkingBackgroundPending(handle, 0);
+    await sleep(120);
+    expect(handle.card.querySelector('.thinking-hint')?.textContent ?? '').toContain('现在写生成脚本');
+    stopThinkingTimer(handle);
+    handle.el.remove();
+  });
+
+  it('does not escalate to the time expectation while background branches are still running', async () => {
+    const handle = attachedCard();
+    setThinkingLabel(handle, '正在思考下一步…');
+    setThinkingBackgroundPending(handle, 3);
+    startThinkingTimer(handle, { intervalMs: 25, hintAfterMs: 60, escalateAfterMs: 140 });
+    await sleep(300);
+    const hint = handle.card.querySelector('.thinking-hint')?.textContent ?? '';
+    expect(hint).toContain('后台还有 3 个任务在跑');
+    expect(hint).not.toContain('已经等了');
     stopThinkingTimer(handle);
     handle.el.remove();
   });

@@ -157,6 +157,23 @@ export function wireTranscriptOutline(chatEl: HTMLElement): void {
   rail.append(topCap, track, bottomCap);
   host.appendChild(rail);
 
+  // 指针不在应用上就不显示（2026-12-13 用户定稿）：原有「内容超过 3 屏才出现」
+  // 不变，这里再叠一条在场条件。用 visibility 隐藏而不动 hidden：轨道高度仍
+  // 可量（display:none 时量到 0，重测要全量重扫），而指针回来时只需翻开一个类。
+  // 起点是「不在」，鼠标第一次进窗口（mouseover 冒泡）才亮。判断依据是鼠标本身，
+  // 不是窗口焦点：窗口失焦但指针还在上面时，用户仍在看这一页。
+  let pointerInside = false;
+  const setPointerInside = (inside: boolean): void => {
+    if (pointerInside === inside) return;
+    pointerInside = inside;
+    rail.classList.toggle('is-pointer-away', !inside);
+  };
+  rail.classList.add('is-pointer-away');
+  document.addEventListener('mouseover', () => setPointerInside(true), { passive: true });
+  document.addEventListener('mouseout', (event) => {
+    if (!event.relatedTarget) setPointerInside(false);
+  }, { passive: true });
+
   // 刻度元素复用池：一次长会话几百个点，每次重测都重建 DOM 会在流式期间
   // 制造无谓的节点风暴。
   const markEls: HTMLElement[] = [];

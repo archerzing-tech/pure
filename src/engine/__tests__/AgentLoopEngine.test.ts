@@ -3147,6 +3147,82 @@ describe('AgentLoopEngine', () => {
   });
 
   // ═══ 同回合重复读短路（2026-12-07） ═══
+  // 跨回合重复读（2026-12-13）：上一回合读过、之后本会话没有成功写入，
+  // 同一路径再读不重跑 I/O；任何成功写入都换代作废（改完重读是真读）。
+
+  const readSessionCtx = (adapter: ToolAdapter, rounds: Array<Array<{ toolName: string; toolArgs: string }>>, commandReuse: EngineContext['commandReuse']) =>
+    baseCtx({
+      llm: parallelRoundsLLM(rounds, 'done'),
+      tools: adapter,
+      toolsDefs: [READ_FILE_TOOL, WRITE_FILE_TOOL],
+      commandReuse,
+    });
+
+  it('reuses an earlier turn\'s read_file and marks it reusedFrom:session', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession({ command: false, read: true });
+    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    const rounds = [[{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }]];
+
+    await collect(engine.run(
+      { sessionId: 's-read-cross', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      readSessionCtx(adapter, rounds, session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-read-cross', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      readSessionCtx(adapter, rounds, session),
+    ));
+
+    // 只真读一次：第二回合命中会话账本，带 read-earlier-turn 说明与 reusedFrom。
+    expect(adapter.executions).toHaveLength(1);
+    const res = second.filter(e => e.type === 'ToolResult')[0]!;
+    expect(res.payload.result.reusedFrom).toBe('session');
+    expect(res.payload.notes?.[0]?.raw).toContain('reason=read-earlier-turn');
+    expect(res.payload.result.success).toBe(true);
+  });
+
+  it('re-reads for real across turns after a successful write in between', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession({ command: false, read: true });
+    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+
+    await collect(engine.run(
+      { sessionId: 's-read-cross-write', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      readSessionCtx(adapter, [[{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }]], session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-read-cross-write', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      readSessionCtx(adapter, [
+        [{ toolName: 'write_file', toolArgs: '{"path":"src/a.ts","content":"x"}' }],
+        [{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }],
+      ], session),
+    ));
+
+    // 写入换代：第二回合的读真执行且无复用标记。
+    expect(adapter.executions).toHaveLength(3);
+    const last = second.filter(e => e.type === 'ToolResult').at(-1)!;
+    expect(last.payload.result.reusedFrom).toBeUndefined();
+  });
+
+  it('a read-only ledger does not vouch for commands (读开关不等于命令开关)', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession({ command: false, read: true });
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const rounds = [[{ toolName: 'execute_command', toolArgs: '{"command":"bun test"}' }]];
+
+    await collect(engine.run(
+      { sessionId: 's-read-only-ledger', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+    await collect(engine.run(
+      { sessionId: 's-read-only-ledger', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, rounds, session),
+    ));
+
+    // 命令复用仍是灰度：账本不为命令作证时，第二回合真跑。
+    expect(adapter.executions).toHaveLength(2);
+  });
+
   // 同一路径本回合读过、中间只隔了别的读/查（不是紧邻），之后再读同一路径不
   // 重跑 I/O：拿上次的结果并带上 [repeat-read] 说明。写入后作废——改完重读是
   // 合法验证。

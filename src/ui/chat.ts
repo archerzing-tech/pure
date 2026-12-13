@@ -144,7 +144,7 @@ import { stripTrailingModelNotes } from '../shared/modelVoice';
 import { createNoteFollowThrough, emptyNoteFollowThrough, type NoteFollowThroughPort } from '../shared/noteFollowThrough';
 import { isToolEnabled } from './toolInventory';
 import type { AppSkillEntry } from '../shared/skillFiles';
-import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
+import { createThinkingCard, appendThinkingText, finalizeThinkingCard, reopenThinkingCard, setThinkingLabel, setThinkingNetDiagnosis, setThinkingLinkRecovered, setThinkingPendingIntent, setThinkingBackgroundPending, resetThinkingLabelForOutput, startThinkingTimer, stopThinkingTimer, dismissThinkingHint, HINT_LINGER_MS, type ThinkingCardHandle } from './thinkingCard';
 import { deliveryVerificationSummary, discoverWorkspace, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, isBareWorkspace, buildTaskContract, isVerificationCommand, parseDeliveryMarkers, planVerificationResume, resolveGateSpecs, runDeliveryVerification, workspaceProfileSummary, type DeliveryStepResult, type DeliveryVerificationResult, type TaskContract, type WorkspaceProfile } from '../shared/delivery';
 import { parseResearchResult } from '../shared/research';
 import { copyTextToClipboard } from '../shared/clipboard';
@@ -177,7 +177,7 @@ import type {
   SubagentActivityEvent,
   CommandReusePort,
 } from '../shared/types';
-import { createCommandReuseSession, crossTurnDedupeEnabled } from '../shared/commandReuseLedger';
+import { createCommandReuseSession, crossTurnDedupeEnabled, crossTurnReadReuseEnabled } from '../shared/commandReuseLedger';
 import { EventFanout } from '../shared/asyncQueue';
 import { judgeModelFor, phaseModelOverrides } from '../shared/phaseModels';
 import type { PermissionMode, PermissionRequestHandler, PermissionRequestInfo, PermissionDecision, Plan, PlanVerificationSpec, TaskMode, IntentAssessment } from '../coding-agent/types';
@@ -3743,8 +3743,11 @@ export class ChatController {
    *  与 sandboxCommands 同一条约定）；CLI 走环境变量。两者都关时返回
    *  undefined，引擎退回同回合短路，行为与从前逐字节一致。 */
   private makeCommandReuse(): CommandReusePort | undefined {
-    if (crossTurnDedupeEnabled()) return createCommandReuseSession();
-    return loadConfig()?.crossTurnDedupe === true ? createCommandReuseSession() : undefined;
+    // 读复用默认开（2026-12-13）：端口只要有一类复用开着就要建，否则跨回合重复读
+    // 就没有账本可用。命令复用仍由配置/环境开关控制，两者共用同一份账与世界代。
+    const commands = crossTurnDedupeEnabled() || loadConfig()?.crossTurnDedupe === true;
+    const reads = crossTurnReadReuseEnabled();
+    return commands || reads ? createCommandReuseSession({ command: commands, read: reads }) : undefined;
   }
 
   /** 模型侧通知的跟做计数（审计 §8.5）：窗口状态跟着 sessionStats 对象走。 */
@@ -5819,6 +5822,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 用户能对上账（tailAnnounceLine 注释里有完整动机）。
         const announce = tailAnnounceLine(currentSegment?.text ?? '');
         if (announce) setThinkingPendingIntent(thinkingCard, announce);
+        // 后台分支还没结算时，等的对象是分支而不是模型的下一句（2026-12-13 判例：
+        // 模型说「已重新派测」，前台工具行已结算，hint 却回指那句话）。开卡时
+        // 写一次，结算时再写一次，数量始终跟界面上那张卡对得上。
+        if (detachedRows.size > 0) setThinkingBackgroundPending(thinkingCard, detachedRows.size);
         // Mark the card as a silence-waiter so the first real reasoning delta
         // resets this label back to the default thinking state.
         thinkingCard.card.classList.add('waiting');
@@ -8903,6 +8910,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               else if (backgroundSettle) detachedRows.delete(event.payload.toolCallId);
               pendingRows.delete(event.payload.toolCallId);
               pendingByName.delete(toolName);
+              if (thinkingCard) setThinkingBackgroundPending(thinkingCard, detachedRows.size);
               // 同参重派的收执卡：产出归在原支名下，但那张卡也必须跟着结算，
               // 否则它会永久挂在「⏳ 后台运行中」（重启还会被报成丢了的那批）。
               if (backgroundSettle) {

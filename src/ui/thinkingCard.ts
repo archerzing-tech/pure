@@ -122,6 +122,14 @@ function defaultHintFor(handle: ThinkingCardHandle): string {
   if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) {
     return '上一阶段未成功，正在自动调整处理方式；这不表示你的网络已断开。若持续失败，请查看具体错误信息或停止本轮。';
   }
+  // 后台分支待结算优先于预告回指（2026-12-13 真机判例）：模型把测试派到后台后
+  // 正文说「改完并已重新派测，等两次结果回来再报」，随后工具行结算、前台静默。
+  // 此时真正在等的是分支结算，不是「模型这轮开口」——回指预告会把等待对象
+  // 说错。分支数由宿主在开卡时写入。
+  const branches = backgroundPendingFor(handle);
+  if (branches > 0) {
+    return `后台还有 ${branches} 个任务在跑——等它们结算完，这一轮才会继续。暂未发现请求失败，可随时停止本轮。`;
+  }
   const intent = pendingIntentFor(handle);
   if (intent) {
     return `还在等模型这轮返回——它刚说的「${intent}」要等这轮开口才真正动手。暂未发现请求失败，可随时停止本轮。`;
@@ -146,6 +154,9 @@ function escalateHintFor(handle: ThinkingCardHandle, elapsedSec: number): string
   const diagnosis = netDiagnosisFor(handle);
   if (diagnosis) return diagnosis;
   if (linkRecoveredFor(handle)) return null;
+  // 等后台分支时不升级成「模型动笔前的思考常要一两分钟」：那句解释的是模型
+  // 生成时间，而这里在等分支结算，时间预期会指错对象。
+  if (backgroundPendingFor(handle) > 0) return defaultHintFor(handle);
   const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
   if (label.includes('重试') || label.includes('未成功') || label.includes('失败') || label.includes('未通过')) return null;
   // 否定性弱断言（与两条旧 hint 同纪律）：UI 验证不了「请求仍然活跃」，
@@ -183,6 +194,32 @@ export function setThinkingPendingIntent(handle: ThinkingCardHandle, text: strin
 
 function pendingIntentFor(handle: ThinkingCardHandle): string {
   return pendingIntents.get(handle) ?? '';
+}
+
+// ── Background branch pending ──
+// 前台工具行已经结算、真正在被等的是后台分支（GUI 默认 detached）：等待卡
+// 必须说清楚等的是它们，而不是把模型上一句预告说成「等这轮开口」。数量随
+// 结算变化，宿主每次变动都重新写一次；0 用于回落到预告/泛化文案。
+const backgroundPending = new WeakMap<ThinkingCardHandle, number>();
+
+export function setThinkingBackgroundPending(handle: ThinkingCardHandle, count: number): void {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  if (n > 0) backgroundPending.set(handle, n);
+  else backgroundPending.delete(handle);
+  // 已经显示中的 hint 原地改写：分支可能在开卡之后才结算。重试/诊断态不动，
+  // 那两条文案说的是请求本身，比分支数更紧急。
+  const hint = handle.card.querySelector<HTMLElement>('.thinking-hint');
+  if (hint && hint.dataset.dismissing !== '1' && !handle.textEl.textContent) {
+    const label = handle.card.querySelector<HTMLElement>('.thinking-label')?.textContent ?? '';
+    if (!netDiagnosisFor(handle) && !linkRecoveredFor(handle) && !/重试|未成功|失败|未通过/.test(label)) {
+      // 升级后的计时文案同样要说对等待对象，所以这里也从 defaultHintFor 取。
+      hint.textContent = defaultHintFor(handle);
+    }
+  }
+}
+
+function backgroundPendingFor(handle: ThinkingCardHandle): number {
+  return backgroundPending.get(handle) ?? 0;
 }
 
 // ── Network diagnosis injection (2026-10-30) ──
