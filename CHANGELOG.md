@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.13
+
+**README 使用说明前置：下载、LLM 配置、搜索 Key 申请成为开篇四步；右侧边栏展开时收起钮保持高亮**
+
+新人最先遇到的三个问题——去哪儿下、装好先填什么、搜索怎么开——此前散在快速开始与配置两章末尾，且下载名与徽章都已过期。这次把它们提成开篇第 1–4 步：下载表按真实发布文件名列齐（`pure_<版本>_x64.dmg`、`pure_<版本>_x64-setup.exe`、`pure_x86_64`、`pure.exe`），LLM 配置点明必须先做，并给出桌面端设置、CLI `pure config` 与环境变量三种写法；搜索一节明确落点是设置→工具→Web 工具里点「免费 Key ↗」去 serper.dev / tavily.com 申请后粘贴，没有 Key 也走内置免费后端；配置章保留深度表并回链到快速开始。供应商表按代码注册表更正为 8 家，并删去文档中代码并不支持的两行（DeepSeek Anthropic 兼容端点与 `ANTHROPIC_API_KEY`），避免用户照着配错。
+
+右侧边栏（项目上下文面板）展开时，其收起按钮此前只翻转箭头、两种状态外观相同，看着像未激活的惰性页签。现给打开态加一条强调样式（强调色字、浅强调色底、强调色边框，与 hover 一致并提高特异性以免悬停闪烁），收起态与箭头翻转逻辑不动。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`vite build` 通过；README 两份标题锚点校验无坏链。界面高亮未在本机打开查看。
+
 ## v4.13.12
 
 **进化仪表盘补四项可证伪的读数：经验贡献、形态对照、评测逐版趋势、旧能力退化报警**
