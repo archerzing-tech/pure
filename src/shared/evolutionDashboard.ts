@@ -15,6 +15,8 @@
 
 import type { AgentRunObservation, PromptObservation } from './promptObservability';
 import { summarizeStrategyEffects, type StrategyEffectSummary } from './strategyEffect';
+import { summarizeInjectionContributions, type EntryContributionSlice } from './contributionStats';
+import { summarizeShapeEffects, type ShapeEffect } from './runShape';
 
 export type DashboardRange = 'week' | 'month';
 
@@ -23,6 +25,9 @@ export const DASHBOARD_WINDOW_DAYS: Record<DashboardRange, number> = { week: 7, 
 
 /** 错误簇展示上限（按出现次数降序取前 N）。 */
 export const DASHBOARD_MAX_CLUSTERS = 8;
+
+/** 贡献表展示上限：在场 run 少的条目排后面，读者先看用得多的。 */
+export const DASHBOARD_MAX_CONTRIBUTIONS = 8;
 
 export interface ObservationStats {
   total: number;
@@ -90,6 +95,14 @@ export interface EvolutionDashboard {
   errorClusters: ErrorCluster[];
   /** E4.1 聚合结果，只喂窗口内的记录 —— "哪档策略真的跑得更稳"。 */
   strategy: StrategyEffectSummary;
+  /**
+   * P0 棘轮 — 每条记忆/技能「在场时 run 跑得怎么样」。此前只喂棘轮淘汰与漂移
+   * 报警，页面上看不到；补这一列，才能回答「这条经验到底有没有用」。只统计
+   * 带 memoryInjection 的 run：不注入的运行不计入任何条目。
+   */
+  contributions: EntryContributionSlice[];
+  /** 按工具画像分的形态 × 前后半段 —— 用来排除「后半段任务更简单」这种假进步。 */
+  shapeEffects: ShapeEffect[];
 }
 
 function round1(value: number): number {
@@ -240,6 +253,10 @@ export function buildEvolutionDashboard(
   }
   for (const bucket of buckets.values()) finalizeBucket(bucket);
 
+  // 前后半段的边界与 evolutionNarrative 的切法同源：按窗口天数对半分，奇数天时
+  // 后半段多一天（最近的窗口最后一天必在后半段）。
+  const laterHalfStart = windowStart + Math.floor(windowDays / 2) * 86_400_000;
+
   let completed = 0;
   let interrupted = 0;
   let verificationFailed = 0;
@@ -291,5 +308,9 @@ export function buildEvolutionDashboard(
     buckets: [...buckets.values()],
     errorClusters: buildErrorClusters(windowRuns),
     strategy: summarizeStrategyEffects(windowRuns, options.roles ? new Set(options.roles) : undefined),
+    contributions: [...summarizeInjectionContributions(windowRuns).values()]
+      .sort((a, b) => b.runs - a.runs || b.failureRate - a.failureRate || a.entryId.localeCompare(b.entryId))
+      .slice(0, DASHBOARD_MAX_CONTRIBUTIONS),
+    shapeEffects: summarizeShapeEffects(windowRuns, { windowStart, laterHalfStart }),
   };
 }

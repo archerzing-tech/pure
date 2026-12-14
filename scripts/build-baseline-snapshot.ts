@@ -10,13 +10,19 @@
 //
 // 用法：bun run eval:snapshot
 
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASELINE_SUITE_VERSION, isBaselineCostPriced, orderBaselineRows, type BaselineProviderRow, type BaselineSnapshot } from '../src/shared/baseline';
+import type { BaselineHistoryPoint } from '../src/shared/baselineHistory';
 import { codingTaskFixtureHash } from '../src/evaluation/codingTaskBaseline';
 
 const EVALS_DIR = 'evals';
 const OUT_PATH = 'src/shared/baselineSnapshotData.ts';
+// 逐版成绩的落点：JSON 是源（人可读、可 diff），TS 模块由它生成（页面要能静态进口）。
+const HISTORY_PATH = 'evals/baseline-history.json';
+const HISTORY_OUT_PATH = 'src/shared/baselineHistoryData.ts';
+/** 历史点的总上限：每次评测追加一条，太老的点按时间淘汰。 */
+const HISTORY_MAX_ENTRIES = 200;
 
 interface RawReport {
   suiteVersion?: unknown;
@@ -96,7 +102,40 @@ import type { BaselineSnapshot } from './baseline';
 
 writeFileSync(OUT_PATH, `${header}export const BASELINE_SNAPSHOT: BaselineSnapshot = ${JSON.stringify(snapshot, null, 2)};\n`, 'utf8');
 
+// 逐版记录：把这次快照的（provider, model, pass@1, 题数）追加成一条历史点。
+// 套件版本与 fixture 指纹一起存，读数侧据此把不可比的两段断开（见
+// src/shared/baselineHistory.ts）。已有的点原样保留——历史是累积的，不是覆盖。
+const point: BaselineHistoryPoint = {
+  generatedAt: snapshot.generatedAt,
+  suiteVersion: snapshot.suiteVersion,
+  fixtureHash: snapshot.fixtureHash,
+  rows: ordered.map((row) => ({
+    provider: row.provider,
+    model: row.model,
+    passAt1: row.passAt1,
+    taskCount: row.taskCount,
+  })),
+};
+let history: BaselineHistoryPoint[] = [];
+if (existsSync(HISTORY_PATH)) {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(HISTORY_PATH, 'utf8'));
+    if (Array.isArray(parsed)) history = parsed as BaselineHistoryPoint[];
+  } catch {
+    // 文件坏了不阻塞发布：从这一条重新开始，旧点已在 git 历史里。
+  }
+}
+const appended = [...history, point].slice(-HISTORY_MAX_ENTRIES);
+writeFileSync(HISTORY_PATH, `${JSON.stringify(appended, null, 2)}\n`, 'utf8');
+writeFileSync(
+  HISTORY_OUT_PATH,
+  `// src/shared/baselineHistoryData.ts\n// 由 \`bun run eval:snapshot\` 从 evals/baseline-history.json 生成，不要手改。\n// 每次生成追加一条「这一版考了多少分」的历史点，供仪表盘画逐版趋势。\n\nimport type { BaselineHistoryPoint } from './baselineHistory';\n\nexport const BASELINE_HISTORY: BaselineHistoryPoint[] = ${JSON.stringify(appended, null, 2)};\n`,
+  'utf8',
+);
+
 console.log(`Wrote ${OUT_PATH}`);
+console.log(`Wrote ${HISTORY_PATH} (${appended.length} point(s))`);
+console.log(`Wrote ${HISTORY_OUT_PATH}`);
 console.log(`  ${rows.length} row(s) for ${BASELINE_SUITE_VERSION} (fixtureHash ${snapshot.fixtureHash})`);
 for (const row of ordered) {
   const cost = isBaselineCostPriced(row) ? `$${row.estimatedCostUsd.toFixed(4)}` : 'unpriced';

@@ -9,7 +9,7 @@ import type { BaselineSnapshot } from './baseline';
 export const BASELINE_SNAPSHOT: BaselineSnapshot = {
   "suiteVersion": "pure-coding-baseline-v5",
   "fixtureHash": "6087e3be",
-  "generatedAt": "2026-09-22T03:33:18.758Z",
+  "generatedAt": "2026-12-14T07:24:16.828Z",
   "rows": [
     {
       "provider": "deepseek-openai",

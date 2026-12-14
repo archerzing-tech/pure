@@ -42,7 +42,10 @@ import {
   MAX_EXPERIENCE_ROWS,
   renderAppliedAdviceSection,
   renderBaselineSection,
+  renderBaselineTrendSection,
+  renderContributionSection,
   renderDriftAlerts,
+  renderShapeTrendSection,
   renderErrorClusters,
   renderExperienceList,
   renderObservationStats,
@@ -66,6 +69,8 @@ import { loadQuarantinedTools, reinstateTool } from './toolQuarantineHost';
 import { loadRevertedOverlays, reinstateOverlay } from './overlayRevertHost';
 import { detectContributionDrift } from '../adapter/memory/ratchet';
 import { BASELINE_SNAPSHOT } from '../shared/baselineSnapshot';
+import { BASELINE_HISTORY } from '../shared/baselineHistoryData';
+import { buildBaselineTrends } from '../shared/baselineHistory';
 import { clearInputDecisionLog, decisorOf, describeInsertionScene, describeTiming, formatInputDecisionLog, getInputDecisionLog, type InputDecision } from '../coding-agent/inputDecision';
 import { DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from './autoContinue';
 import { buildExportSavedToast } from './statsExportToast';
@@ -3877,6 +3882,10 @@ export class SettingsPanel {
     const strategyEl = document.getElementById('evolution-strategy');
     if (strategyEl) strategyEl.innerHTML = renderStrategySection(dashboard.strategy, this.evolutionStrategyDimension, overlayRoles);
 
+    // 前后半段的形态对照：同一窗口、同一份切片，说明两半段的任务结构是否可比。
+    const shapesEl = document.getElementById('evolution-shapes');
+    if (shapesEl) shapesEl.innerHTML = renderShapeTrendSection(dashboard.shapeEffects);
+
     // E1.4 角色建议：与趋势同一个观测切片（同一窗口、同一次读取），只建议不改配置。
     // 13.1：已应用过一键关闸的角色，卡上换成"已应用"说明，不再重复给按钮。
     const applied = collectAppliedAdvice(read.records);
@@ -3951,6 +3960,17 @@ export class SettingsPanel {
       if (!driftOff) {
         driftEl.innerHTML = renderDriftAlerts(detectContributionDrift(read.records, { now }));
       }
+    }
+
+    // 记忆/技能贡献表：与棘轮淘汰、漂移报警同一份归因数据，页面只消费不重算。
+    const contribEl = document.getElementById('evolution-contrib');
+    if (contribEl) {
+      const contribSection = contribEl.closest('.settings-section');
+      const contribTitle = contribSection?.previousElementSibling;
+      const contribOff = loadConfig()?.skills?.evolution === false;
+      if (contribSection) (contribSection as HTMLElement).hidden = contribOff;
+      if (contribTitle) (contribTitle as HTMLElement).hidden = contribOff;
+      if (!contribOff) contribEl.innerHTML = renderContributionSection(dashboard.contributions, now);
     }
 
     // T3 团队阵容：同一观测切片 + 每角色已入库 case 数（读 ~/.pure/roles/<role>/
@@ -4067,6 +4087,10 @@ export class SettingsPanel {
     // Tauri），所以浏览器模式与桌面版看到的是同一份记录。
     const baselineEl = document.getElementById('evolution-baseline');
     if (baselineEl) baselineEl.innerHTML = renderBaselineSection(BASELINE_SNAPSHOT);
+
+    // 逐版趋势：历史点随每次 eval:snapshot 追加，单点只陈述而不画趋势线。
+    const baselineTrendEl = document.getElementById('evolution-baseline-trend');
+    if (baselineTrendEl) baselineTrendEl.innerHTML = renderBaselineTrendSection(buildBaselineTrends(BASELINE_HISTORY));
 
     const experienceEl = document.getElementById('evolution-experience');
     const cappedEl = document.getElementById('evolution-experience-capped');

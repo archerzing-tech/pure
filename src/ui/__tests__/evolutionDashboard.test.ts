@@ -12,9 +12,12 @@ import {
   renderAppliedAdviceSection,
   renderArchivedRolesSection,
   renderBaselineSection,
+  renderBaselineTrendSection,
+  renderContributionSection,
   renderErrorClusters,
   renderExperienceList,
   renderObservationStats,
+  renderShapeTrendSection,
   renderStrategySection,
   renderStrategyTabs,
   renderSubagentAdvice,
@@ -829,5 +832,76 @@ describe('renderArchivedRolesSection（13.2 归档）', () => {
     }], A_NOW);
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('&lt;img');
+  });
+});
+
+describe('渲染层：贡献表 / 形态对照 / 逐版趋势', () => {
+  const A_NOW = 1_700_000_000_000;
+
+  it('贡献表：空表只有说明，不出表格', () => {
+    const html = renderContributionSection([], A_NOW);
+    expect(html).toContain('evo-empty');
+    expect(html).not.toContain('<table');
+  });
+
+  it('贡献表：记忆条目与技能分开标、条目 id 被转义', () => {
+    const html = renderContributionSection([
+      { entryId: '<b>m1</b>', runs: 4, completions: 3, failures: 1, failureRate: 0.25, lastRunAt: A_NOW },
+      { entryId: 'skill:web', runs: 2, completions: 2, failures: 0, failureRate: 0, lastRunAt: A_NOW },
+    ], A_NOW);
+    expect(html).not.toContain('<b>m1</b>');
+    expect(html).toContain('&lt;b&gt;');
+    expect(html).toContain('技能 web');
+    expect(html).toContain('25%');
+  });
+
+  it('形态对照：样本不足的一侧不给变化值（不是 0）', () => {
+    const html = renderShapeTrendSection([
+      {
+        shape: 'edit',
+        earlier: { runs: 1, completed: 1, completionRate: 100, toolFailures: 0, failuresPerRun: 0 },
+        later: { runs: 2, completed: 1, completionRate: 50, toolFailures: 0, failuresPerRun: 0 },
+      },
+    ]);
+    expect(html).toContain('改文件');
+    // 一行里只有数据单元格内的破折号，变化列也是破折号。
+    expect(html).toContain('—');
+    expect(html).not.toContain('-50');
+  });
+
+  it('形态对照：两段都够样本才给出差值', () => {
+    const html = renderShapeTrendSection([
+      {
+        shape: 'shell',
+        earlier: { runs: 3, completed: 1, completionRate: 33.3, toolFailures: 2, failuresPerRun: 0.7 },
+        later: { runs: 3, completed: 3, completionRate: 100, toolFailures: 0, failuresPerRun: 0 },
+      },
+    ]);
+    expect(html).toContain('66.7%');
+  });
+
+  it('逐版趋势：只有一个点时说明看不出趋势，变化列是破折号', () => {
+    const html = renderBaselineTrendSection([{
+      provider: 'p', model: 'm', suiteVersion: 'v5', fixtureHash: 'h',
+      points: [{ generatedAt: '2026-09-01T00:00:00.000Z', passAt1: 13, taskCount: 15 }],
+    }]);
+    expect(html).toContain('还看不出趋势');
+    expect(html).toContain('13/15');
+  });
+
+  it('逐版趋势：两个点给出差值', () => {
+    const html = renderBaselineTrendSection([{
+      provider: 'p', model: 'm', suiteVersion: 'v5', fixtureHash: 'h',
+      points: [
+        { generatedAt: '2026-09-01T00:00:00.000Z', passAt1: 12, taskCount: 15 },
+        { generatedAt: '2026-09-05T00:00:00.000Z', passAt1: 15, taskCount: 15 },
+      ],
+    }]);
+    expect(html).toContain('+3');
+    expect(html).toContain('15/15');
+  });
+
+  it('逐版趋势：空历史给出说明而不是空表', () => {
+    expect(renderBaselineTrendSection([])).toContain('evo-empty');
   });
 });

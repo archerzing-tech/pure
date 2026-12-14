@@ -14,11 +14,13 @@ import { TRIAL_MIN_DELEGATIONS, TRIAL_PROMOTE_LABEL as PROMOTE_LABEL } from '../
 import { formatBytes, relativeTime } from '../shared/format';
 import { healthScore, lifecycleOf, type EvolutionConfig, type MemoryLifecycle } from '../adapter/memory/evolution';
 import type { DriftAlert } from '../adapter/memory/ratchet';
-import { SKILL_CONTRIBUTION_PREFIX } from '../shared/contributionStats';
+import { SKILL_CONTRIBUTION_PREFIX, type EntryContributionSlice } from '../shared/contributionStats';
+import type { ShapeEffect } from '../shared/runShape';
+import type { BaselineTrend, BaselineTrendPoint } from '../shared/baselineHistory';
 import { isDraftEntry } from '../adapter/memory/correctionDrafts';
 import type { MemoryEntry } from '../adapter/memory/IMemoryStore';
 import type { DashboardTotals, ErrorCluster, EvolutionDashboard, TrendBucket } from '../shared/evolutionDashboard';
-import type { EvolutionNarrative } from '../shared/evolutionNarrative';
+import { MIN_RUNS_FOR_VERDICT, type EvolutionNarrative } from '../shared/evolutionNarrative';
 import { SUBAGENT_ADVICE_WINDOW_DAYS, type SubagentAdvice } from '../shared/subagentAdvisory';
 import { postApplyStats } from '../shared/adviceApplication';
 import type { AdviceAppliedObservation, PromptObservation } from '../shared/promptObservability';
@@ -1031,4 +1033,159 @@ export function renderDriftAlerts(alerts: readonly DriftAlert[]): string {
     </div>`;
   }).join('');
   return `<div class="evo-advice-list">${rows}</div>`;
+}
+
+// ── 记忆/技能贡献表 ──
+
+/**
+ * 「这条经验在场时跑得怎么样」。数据来自 agent_run 的 memoryInjection 归因，
+ * 聚合口径与棘轮淘汰、漂移报警同源（summarizeInjectionContributions），页面
+ * 只消费不重算——重算一份就会和淘汰公式漂。未注入的运行不进表：没到场不该
+ * 被记功也不该被记过。
+ */
+export function renderContributionSection(contributions: readonly EntryContributionSlice[], now: number): string {
+  if (contributions.length === 0) {
+    return `<div class="evo-empty">${escapeHtml(t(
+      'evolution.contrib.empty',
+      '窗口内还没有带归因的运行——进化开关关着，或者还没跑过带记忆注入的任务。',
+    ))}</div>`;
+  }
+  const label = (entryId: string): string => (entryId.startsWith(SKILL_CONTRIBUTION_PREFIX)
+    ? t('evolution.contrib.skill', '技能 {name}').replace('{name}', entryId.slice(SKILL_CONTRIBUTION_PREFIX.length))
+    : t('evolution.contrib.memory', '记忆条目 {id}').replace('{id}', entryId));
+  const rows = contributions.map((item) => `<tr>
+    <td class="evo-table-key">${escapeHtml(label(item.entryId))}</td>
+    <td>${escapeHtml(formatCount(item.runs))}</td>
+    <td>${escapeHtml(formatCount(item.completions))}</td>
+    <td>${escapeHtml(formatPercent(item.failureRate * 100))}</td>
+    <td>${escapeHtml(item.lastRunAt === undefined ? '—' : relativeTime(item.lastRunAt, now))}</td>
+  </tr>`).join('');
+  return `<div class="evo-table-wrap">
+    <table class="evo-table">
+      <thead><tr>
+        <th>${escapeHtml(t('evolution.contrib.table.entry', '条目'))}</th>
+        <th>${escapeHtml(t('evolution.contrib.table.runs', '在场 run'))}</th>
+        <th>${escapeHtml(t('evolution.contrib.table.completed', '完成'))}</th>
+        <th>${escapeHtml(t('evolution.contrib.table.failureRate', '失败率'))}</th>
+        <th>${escapeHtml(t('evolution.contrib.table.lastRun', '最近在场'))}</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="evo-stat-note">${escapeHtml(t(
+      'evolution.contrib.note',
+      '失败率只统计「在场过」的运行：完成且未被中断算成功，其余（含中断）都算失败——与仪表盘其他处的干预口径一致。',
+    ))}</div>
+  </div>`;
+}
+
+// ── 形态 × 前后半段 ──
+
+const SHAPE_LABELS: Record<string, [string, string]> = {
+  edit: ['evolution.shape.edit', '改文件'],
+  shell: ['evolution.shape.shell', '跑命令'],
+  research: ['evolution.shape.research', '读与查'],
+  delegate: ['evolution.shape.delegate', '派子代理'],
+  mixed: ['evolution.shape.mixed', '混合'],
+  other: ['evolution.shape.other', '未分类'],
+};
+
+/**
+ * 前后半段对比的任务结构对照。存在的理由：仪表盘其余部分拿前后半段比完成率，
+ * 但样本自选——如果后半段的任务明显换成了更轻的形态，完成率上升不代表能力
+ * 上升。这里把同一窗口按「本轮工具画像」分层，读者能看出两半段的结构是否可比。
+ * 两段任一侧样本不足 MIN_RUNS_FOR_VERDICT 时不给出差值：1 次 run 的 100% 不是结论。
+ */
+export function renderShapeTrendSection(effects: readonly ShapeEffect[]): string {
+  if (effects.length === 0) {
+    return `<div class="evo-empty">${escapeHtml(t('evolution.shape.empty', '窗口内还没有运行记录。'))}</div>`;
+  }
+  const rows = effects.map((effect) => {
+    const [key, fallback] = SHAPE_LABELS[effect.shape] ?? SHAPE_LABELS.other;
+    const enough = effect.earlier.runs >= MIN_RUNS_FOR_VERDICT && effect.later.runs >= MIN_RUNS_FOR_VERDICT;
+    const earlierRate = effect.earlier.completionRate;
+    const laterRate = effect.later.completionRate;
+    const delta = !enough || earlierRate === null || laterRate === null
+      ? '—'
+      : formatPercent(Math.round((laterRate - earlierRate) * 10) / 10);
+    const half = (side: { runs: number; completionRate: number | null }): string =>
+      `${escapeHtml(formatCount(side.runs))} / ${escapeHtml(formatPercent(side.completionRate))}`;
+    return `<tr>
+      <td class="evo-table-key">${escapeHtml(t(key, fallback))}</td>
+      <td>${half(effect.earlier)}</td>
+      <td>${half(effect.later)}</td>
+      <td>${escapeHtml(delta)}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="evo-table-wrap">
+    <table class="evo-table">
+      <thead><tr>
+        <th>${escapeHtml(t('evolution.shape.table.shape', '形态'))}</th>
+        <th>${escapeHtml(t('evolution.shape.table.earlier', '前半段（run / 完成率）'))}</th>
+        <th>${escapeHtml(t('evolution.shape.table.later', '后半段（run / 完成率）'))}</th>
+        <th>${escapeHtml(t('evolution.shape.table.delta', '变化'))}</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="evo-stat-note">${escapeHtml(t(
+      'evolution.shape.note',
+      '形态由每轮的工具调用推断（主导工具族占一半以上），不是任务标签。前后半段任一侧少于 {n} 次运行时不给出变化值。',
+    ).replace('{n}', String(MIN_RUNS_FOR_VERDICT)))}</div>
+  </div>`;
+}
+
+// ── 评测基线的逐版趋势 ──
+
+/**
+ * 同题对照的能力趋势：同一个（套件, fixture 指纹, provider, 模型）在不同时间
+ * 考出的 pass@1。这是目前唯一能回答「能力有没有真的往上走」的数据——观测面板
+ * 里的完成率来自自选任务，换一批题就会动。只有一个点时直说「还看不出趋势」，
+ * 不把单点画成一条水平线冒充稳定。
+ */
+export function renderBaselineTrendSection(trends: readonly BaselineTrend[]): string {
+  if (trends.length === 0) {
+    return `<div class="evo-empty">${escapeHtml(t(
+      'evolution.baselineTrend.empty',
+      '还没有历史记录 —— 每跑一次 eval:snapshot 就追加一条，版本攒起来后这里出趋势。',
+    ))}</div>`;
+  }
+  const totalPoints = trends.reduce((acc, trend) => acc + trend.points.length, 0);
+  const multiPoint = trends.some((trend) => trend.points.length > 1);
+  const rows = trends.map((trend) => {
+    const first = trend.points[0];
+    const last = trend.points[trend.points.length - 1];
+    const score = (point: BaselineTrendPoint): string => `${point.passAt1}/${point.taskCount}`;
+    // 题数不同的两点不可比（套件对得上但 fixture 变了会另起一条线，这里只防同线内漂移）。
+    const comparable = first.taskCount === last.taskCount;
+    const delta = trend.points.length < 2 || !comparable
+      ? '—'
+      : `${last.passAt1 - first.passAt1 > 0 ? '+' : ''}${last.passAt1 - first.passAt1}`;
+    return `<tr>
+      <td class="evo-table-key">${escapeHtml(trend.provider)}</td>
+      <td>${escapeHtml(trend.model)}</td>
+      <td>${escapeHtml(formatCount(trend.points.length))}</td>
+      <td>${escapeHtml(score(first))}</td>
+      <td>${escapeHtml(score(last))}</td>
+      <td>${escapeHtml(delta)}</td>
+      <td>${escapeHtml(new Date(last.generatedAt).toLocaleDateString())}</td>
+    </tr>`;
+  }).join('');
+  const note = multiPoint
+    ? t('evolution.baselineTrend.note', '同一行是同一套题的成绩：套件或 fixture 指纹变了会另起一行，不与旧行相连。')
+    : t('evolution.baselineTrend.single', '目前每个模型只有 {n} 次记录，还看不出趋势 —— 下一次生成快照后会多一个点。')
+      .replace('{n}', String(totalPoints === 0 ? 0 : 1));
+  return `<div class="evo-table-wrap">
+    <table class="evo-table">
+      <thead><tr>
+        <th>${escapeHtml(t('evolution.baseline.table.provider', 'provider'))}</th>
+        <th>${escapeHtml(t('evolution.baseline.table.model', '模型'))}</th>
+        <th>${escapeHtml(t('evolution.baselineTrend.table.points', '记录点'))}</th>
+        <th>${escapeHtml(t('evolution.baselineTrend.table.first', '最早'))}</th>
+        <th>${escapeHtml(t('evolution.baselineTrend.table.last', '最新'))}</th>
+        <th>${escapeHtml(t('evolution.baselineTrend.table.delta', '变化'))}</th>
+        <th>${escapeHtml(t('evolution.baselineTrend.table.when', '最近一次'))}</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="evo-stat-note">${escapeHtml(note)}</div>
+  </div>`;
 }

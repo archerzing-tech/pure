@@ -237,3 +237,32 @@ describe('buildEvolutionDashboard', () => {
     expect(dashboard.errorClusters.map((c) => c.count)).toEqual([9, 8, 7, 6, 5, 4, 3, 2]);
   });
 });
+
+describe('进化仪表盘的贡献表与形态切片', () => {
+  it('贡献表只算带归因的运行，按在场次数降序，技能折进同一 key 空间', () => {
+    const dashboard = buildEvolutionDashboard([
+      run({ memoryInjection: { entryIds: ['m1'], skills: ['web'], injected: true }, outcome: { isComplete: true, interrupted: false } }),
+      run({ memoryInjection: { entryIds: ['m1'], injected: true }, outcome: { isComplete: false, interrupted: true } }),
+      run({ memoryInjection: { entryIds: ['m2'], injected: false }, outcome: { isComplete: false, interrupted: true } }),
+      run({ outcome: { isComplete: false, interrupted: true } }),
+    ], { range: 'week', now: NOW });
+    expect(dashboard.contributions.map((item) => item.entryId)).toEqual(['m1', 'skill:web']);
+    expect(dashboard.contributions[0]).toMatchObject({ runs: 2, completions: 1, failureRate: 0.5 });
+  });
+
+  it('形态切片：按前后半段归、没出现的形态不进表', () => {
+    const dashboard = buildEvolutionDashboard([
+      run({ startedAt: daysAgo(5), toolCalls: [{ toolName: 'write_file', success: true, durationMs: 1 }], outcome: { isComplete: true, interrupted: false } }),
+      run({ startedAt: daysAgo(0), toolCalls: [{ toolName: 'grep', success: true, durationMs: 1 }], outcome: { isComplete: false, interrupted: false } }),
+    ], { range: 'week', now: NOW });
+    expect(dashboard.shapeEffects.map((effect) => effect.shape)).toEqual(['edit', 'research']);
+    expect(dashboard.shapeEffects[0].earlier).toMatchObject({ runs: 1, completionRate: 100 });
+    expect(dashboard.shapeEffects[0].later).toMatchObject({ runs: 0, completionRate: null });
+  });
+
+  it('空窗口：贡献表与形态表都是空数组', () => {
+    const empty = buildEvolutionDashboard([], { range: 'week', now: NOW });
+    expect(empty.contributions).toEqual([]);
+    expect(empty.shapeEffects).toEqual([]);
+  });
+});
