@@ -8931,6 +8931,16 @@ select:focus-visible,
   right: 0;
 }
 
+/* Panel open → the handle is the collapse affordance, so it stays lit (accent
+   ink on soft accent, mirroring the hover treatment) instead of looking like
+   an inert tab. Before this it flipped its arrow but kept the idle look, so
+   an open panel read as if its toggle were inactive. Collapsed is idle. */
+#main:not(.context-collapsed) #context-panel-reopen {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
 #context-panel-reopen[hidden] {
   display: none;
 }
