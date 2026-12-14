@@ -7,7 +7,7 @@
 定位是**三层，不是两条腿**。**能力层**持续变厚：接入成本更低、原语更强、反馈更真。**模型层**持续跟进：任何一代 SOTA 接入即用，并用评测回答它适合什么。**机制层**——前两层的地基——保持稳定：权限、可逆、审计、上下文预算、缓存序、验证回路、失败事实注入。由此，Pure 是一个**并行优先**的 agent（子代理与工具调用默认并发，跑在一个可见的 THINK → ACT → OBSERVE → VERIFY 闭环里，绝不在第一个看似合理的答案处停笔）、**可自进化**（经验被写下 → 下次被检索到 → 任务指标改善 → 可归因可回滚；缺了闭环的自进化是负债不是资产）、**能力面开放**（能力的种类无上限，但同一件事只有一个权威入口、一份实现）、**不盲从**（必须明确提出自己的意见，而不是照单执行）、**默认可视化**（图表、图示、地图、卡片直接在对话窗口渲染）、**拟人对话**（任何时刻都可以插话打断——你的原话完整抵达模型，它在原地接着跑）。它的 Agent Loop 借鉴了 JavaScript Event Loop 事件驱动、分阶段推进的思想；对话窗口是会话状态的映射，不是长期记忆的直接倾倒——检索到的记忆只留在模型上下文中，除非界面明确把它展示出来。
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.11.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-4.13.12-blue" alt="version">
   <img src="https://img.shields.io/badge/platform-macOS%20|%20Windows-lightgrey" alt="platform">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
@@ -205,41 +205,94 @@ Pure 的记忆不是第二份聊天记录。Harness 会把已完成会话压缩�
 
 ## 快速开始
 
-### CLI
+### 1. 下载
+
+在 [Releases](https://github.com/archerzing-tech/pure/releases) 页面按你的系统选文件：
+
+| 系统 | 下载什么 | 安装方法 |
+|---|---|---|
+| macOS（桌面版） | `pure_<版本号>_x64.dmg` | 双击挂载，把里面的 `pure.app` 拖进 `/Applications` |
+| Windows（桌面版） | `pure_<版本号>_x64-setup.exe` | 双击，按安装向导完成 |
+| macOS（终端版 CLI） | `pure_x86_64` | 下载后改名为 `pure`，放到 PATH 里（如 `/usr/local/bin/pure`），`chmod +x pure` |
+| Windows（终端版 CLI） | `pure.exe` | 下载后放到 PATH 里（如 `C:\Tools\pure.exe` 所在目录加入 PATH） |
+
+> 桌面版文件名中的 `<版本号>` 换成你下载那一版的号，例如 `pure_4.13.12_x64.dmg`。`pure_x64.app.tar.gz`、`.sig`、`latest.json` 是自动更新用的，不用手动下载。
+
+也可以从源码自己构建（桌面版和 CLI 都需要先装好 [Bun](https://bun.sh)）：
 
 ```bash
-# 1. 安装 Bun (https://bun.sh)
-curl -fsSL https://bun.sh/install | bash
-
-# 2. 克隆项目并安装依赖
+curl -fsSL https://bun.sh/install | bash   # 安装 Bun
 git clone https://github.com/archerzing-tech/pure.git
 cd pure
 bun install
-
-# 3. 配置 API Key（保存到 ~/.pure/config.json）
-bun run cli -- config
-
-# 4. 开始使用
-bun run cli -- "解释一下这个项目的架构"
+bun run gui:build                            # 桌面版 → src-tauri/target/release/bundle/
+bun run cli:build                            # CLI → ./pure
 ```
 
-也可以从 [Releases](https://github.com/archerzing-tech/pure/releases) 下载预编译的 CLI 二进制文件：
+### 2. 配置 LLM（必须先做，没配不能用）
+
+Pure 本身没有大模型。打开之前要先填一个大模型的 API Key，Pure 才能回答问题。你在服务商那里申请 Key，再粘贴到 Pure 里。
+
+**桌面版：** 打开应用，点左下角齿轮进「设置 → LLM 提供商」：
+
+1. 点「选择供应商」，选一个你有 Key 的供应商（DeepSeek、通义千问 Qwen、智谱 GLM、Moonshot、MiniMax、OpenAI、OpenRouter、NVIDIA）；
+2. 在「API Key」里粘贴你的 Key（知名供应商不用填网址，地址已内置）；
+3. 在「管理模型库」里确认默认模型（一般保持默认即可）；
+4. 点「测试连接」，看到「已连接」就说明通了。
+
+**终端版（CLI）：** 在终端里运行
 
 ```bash
-./pure "用 TypeScript 实现一个限流器"
-./pure --workspace /path/to/project    # REPL 模式，可使用文件/命令工具
-./pure --resume abc123                 # 恢复之前的会话
+pure config        # 按提示选供应商，粘贴 API Key，保存到 ~/.pure/config.json
 ```
 
-### GUI（macOS / Windows）
+也可以直接用环境变量（不写配置文件，适合脚本里）：
 
-从 [Releases](https://github.com/archerzing-tech/pure/releases) 下载 `pure_*.dmg`（macOS）或 `pure_*_setup.exe`（Windows NSIS 安装包），分别拖入 `/Applications` 或按向导安装。或者从源码构建：
+| 供应商 | 环境变量 |
+|---|---|
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| 通义千问 Qwen / DashScope | `DASHSCOPE_API_KEY` |
+| 智谱 GLM | `ZHIPU_API_KEY` |
+| Moonshot | `MOONSHOT_API_KEY` |
+| MiniMax | `MINIMAX_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| NVIDIA | `NVIDIA_API_KEY` |
 
 ```bash
-bun install
-bun run gui          # 开发模式，带热重载
-bun run gui:build    # 生产构建 → src-tauri/target/release/bundle/
+export DEEPSEEK_API_KEY=你的Key
+pure "解释一下这个项目的架构"
 ```
+
+### 3. 开始使用
+
+桌面版：打开应用，在对话框里直接打字提问或给任务（例如「给这个项目加一个限流器并跑测试」）。
+
+终端版：
+
+```bash
+pure "用 TypeScript 实现一个限流器"      # 一次性提问
+pure --workspace /path/to/project        # 进入项目目录交互（REPL，可用文件/命令工具）
+pure --resume abc123                     # 恢复之前的会话
+```
+
+### 4. 搜索 Key（可选，但强烈推荐）
+
+不配搜索 Key 也能用：Pure 内置了免费搜索后端（DuckDuckGo、Wikipedia、Google News RSS、搜狗、必应国内版等）和免费公共接口（天气、汇率、股票、维基等）——**不用额外申请**。
+
+但免费后端的质量和稳定性有限。想让搜索结果更准、更快、更稳，建议申请一个免费的搜索 Key 填进去（任选一家的免费额度即可，通常不用花钱）：
+
+**桌面版：** 打开「设置 → 工具 → Web 工具」，在「Serper」或「Tavily」那一行点右边的「免费 Key ↗」链接去申请，拿到 Key 粘贴回来保存。
+
+**终端版：** 申请到 Key 后设置环境变量（和上面的 LLM Key 写在同一个地方即可）：
+
+```bash
+export SERPER_API_KEY=你的Key    # serper.dev 申请，2500 次免费查询（一次性额度）
+# 或
+export TAVILY_API_KEY=你的Key    # tavily.com 申请，1000 次/月免费
+```
+
+申请地址和额度在 [配置](#web-搜索与抓取-key全部可选但推荐申请) 一节有完整表格；不申请也能正常使用，只是搜索走免费通道。
 
 ### 真实浏览器计划/会话回归
 
@@ -346,28 +399,34 @@ pure/
 
 ### 供应商 & API Key
 
-通过 `pure config`（CLI）或设置面板（GUI）一次性配置。配置持久化在 `~/.pure/config.json`。
+最简步骤看上面的 [快速开始第 2 步](#2-配置-llm必须先做没配不能用)；这里是完整对照表。CLI 用 `pure config`（交互向导）或设置面板（GUI）一次性配好，配置持久化在 `~/.pure/config.json`。优先级：命令行参数 > 环境变量 > `~/.pure/config.json` > 默认值。
 
-支持的供应商：
+内置供应商一共 8 家（DeepSeek 用 OpenAI 兼容接口）：
 
-| 供应商 | CLI 参数 | 环境变量 |
-|---|---|---|
-| DeepSeek（OpenAI API） | `--provider deepseek-openai` | `DEEPSEEK_API_KEY` |
-| DeepSeek（Anthropic API） | `--provider deepseek-anthropic` | `DEEPSEEK_API_KEY` |
-| Qwen / DashScope | `--provider qwen` | `DASHSCOPE_API_KEY` |
-| GLM / 智谱 | `--provider glm` | `ZHIPU_API_KEY` |
+| 供应商 | CLI 参数 | 环境变量 | 内置默认模型 |
+|---|---|---|---|
+| DeepSeek | `--provider deepseek-openai` | `DEEPSEEK_API_KEY` | deepseek-flash |
+| Qwen / DashScope | `--provider qwen` | `DASHSCOPE_API_KEY` | qwen3-coder-next |
+| GLM / 智谱 | `--provider glm` | `ZHIPU_API_KEY` | glm-5.3-flash |
+| Moonshot | `--provider moonshot` | `MOONSHOT_API_KEY` | kimi-k3 |
+| MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | MiniMax-M2.7 |
+| OpenAI | `--provider openai` | `OPENAI_API_KEY` | gpt-5.2 |
+| OpenRouter | `--provider openrouter` | `OPENROUTER_API_KEY` | openai/gpt-4o-mini |
+| NVIDIA | `--provider nvidia` | `NVIDIA_API_KEY` | meta/llama-3.1-8b-instruct |
 
-GUI 设置 → LLM 页面支持一个供应商配置多个大模型。默认界面只突出当前供应商和默认模型；点击「选择供应商」可展开或收起供应商 Drawer，点击「管理模型库」可添加、删除或设置默认模型，点击「测试连接」可检测当前端点。知名供应商使用内置端点和默认模型，只需填写 API Key；Base URL 和供应商名称只对自定义端点显示。
+Ollama 或其他任何 OpenAI 兼容端点走「自定义供应商」，填 Base URL、模型 ID 和 Key 即可。GUI 设置 → LLM 页面支持一个供应商配置多个大模型。默认界面只突出当前供应商和默认模型；点击「选择供应商」可展开或收起供应商列表，点击「管理模型库」可添加、删除或设置默认模型，点击「测试连接」可检测当前端点。知名供应商使用内置端点和默认模型，只需填写 API Key；Base URL 和供应商名称只对自定义端点显示。
 
-### Web 搜索与抓取 Key（CLI，全部可选）
+### Web 搜索与抓取 Key（全部可选，但推荐申请）
 
-不配置任何 key，CLI 也能通过免费后端搜索——DuckDuckGo Instant Answer / Wikipedia / Google News RSS 结构化查询、中文走 Sogou / cn.bing.com / 360 / Baidu、英文走 Bing / Brave / Mojeek，末级还有 Bing→Google→DuckDuckGo 经 Jina Reader 的兜底链——并通过免 key 公共 API 回答结构化查询（天气、地理编码、新闻、维基、IP、汇率、股票、GitHub）。可选 key 提升质量与稳定性——配置的多个后端按「第一个出结果者胜」降级，失败/被限流的后端会进入短暂冷却而不是反复重试：
+不配置任何 Key 也能搜索：Pure 内置免费后端（DuckDuckGo Instant Answer / Wikipedia / Google News RSS 结构化查询、中文走 Sogou / cn.bing.com / 360 / Baidu、英文走 Bing / Brave / Mojeek，末级还有 Bing→Google→DuckDuckGo 经 Jina Reader 的兜底链）和免 Key 公共 API（天气、地理编码、新闻、维基、IP、汇率、股票、GitHub）。
+
+免费通道能用，但质量和稳定性有限。**推荐**去申请一个搜索 Key 填进去——任一家免费额度通常够日常使用，桌面版在「设置 → 工具 → Web 工具」里点「免费 Key ↗」直达申请页，填好就能用；CLI 把 Key 放进环境变量即可。可选 Key 提升质量与稳定性，多个后端按「第一个出结果者胜」降级，失败/被限流的后端进入短暂冷却而不是反复重试：
 
 | 环境变量 | 用途 | 免费额度 | 申请链接 |
 |---|---|---|---|
 | `SERPER_API_KEY` | Google SERP 后端（中英文索引最好） | 2500 次（一次性） | [serper.dev](https://serper.dev) |
 | `TAVILY_API_KEY` | Tavily 搜索后端 | 1000 次/月 | [tavily.com](https://tavily.com) |
-| `EXA_API_KEY` | Exa 神经搜索后端 | 开户 $20 + 每月 $10 循环 | [exa.ai](https://exa.ai) |
+| `EXA_API_KEY` | Exa 神经搜索后端（CLI 专属，GUI 设置页不填） | 开户 $20 + 每月 $10 循环 | [exa.ai](https://exa.ai) |
 | `PURE_JINA_API_KEY` | `web_scrape`/`web_fetch` 兜底（r.jina.ai） | 免 key 可用，带 key 提高限额 | [jina.ai](https://jina.ai) |
 | `FIRECRAWL_API_KEY` | `web_scrape`/`web_fetch` 兜底（最难反爬/JS 重页面） | 有限免费额度 | [firecrawl.dev](https://firecrawl.dev) |
 | `SEARXNG_URL` | 内网/自建 SearXNG 实例（需开启 JSON 格式），公共引擎不可达时的标准解法 | — | [docs.searxng.org](https://docs.searxng.org) |

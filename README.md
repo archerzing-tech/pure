@@ -7,7 +7,7 @@ Its shape is a set of **open capability surfaces** — tools, plugins, skills, c
 Positioning rests on **three layers, not two**. The **capability layer** keeps getting thicker: lower integration cost, stronger primitives, truer feedback. The **model layer** keeps up with the frontier: any SOTA generation plugs in at near-zero cost, and evaluations answer what it is good at. The **mechanism layer** — the foundation under both — stays stable: permissions, reversibility, audit, context budgets, cache ordering, verification loops, failure-fact injection. The result is an agent that is **parallel-first** (subagents and tool calls run concurrently inside a visible THINK → ACT → OBSERVE → VERIFY loop that refuses to stop at the first plausible answer), **self-evolving** (experience is written down → retrieved next time → measurably improves the task → attributable and rollback-able; evolution without that closed loop is a liability, not an asset), **open-surfaced** (capability variety is unbounded, but one capability has exactly one authoritative entry and one implementation), **not a yes-man** (it states its own position instead of executing blindly), **visual by default** (charts, diagrams, maps, and cards render directly in the conversation window), and **a human conversation** (interrupt it mid-turn at any moment — your original words reach the model intact and it resumes in place). Its Agent Loop borrows the event-driven, phase-advancing idea of the JavaScript Event Loop; its conversation window is a projection of session state, not a dump of long-term memory — retrieved memory stays in the model context unless the UI explicitly represents it.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.11.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-4.13.12-blue" alt="version">
   <img src="https://img.shields.io/badge/platform-macOS%20|%20Windows-lightgrey" alt="platform">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
@@ -219,41 +219,94 @@ Retrieval uses local WASM embeddings when available, with a keyword-search fallb
 
 ## Quick Start
 
-### CLI
+### 1. Download
+
+On the [Releases](https://github.com/archerzing-tech/pure/releases) page, pick the file for your system:
+
+| System | Download | Install |
+|---|---|---|
+| macOS (desktop app) | `pure_<version>_x64.dmg` | Double-click to mount it, then drag `pure.app` into `/Applications` |
+| Windows (desktop app) | `pure_<version>_x64-setup.exe` | Double-click and follow the installer |
+| macOS (terminal CLI) | `pure_x86_64` | Rename the file to `pure`, put it in your PATH (for example `/usr/local/bin/pure`), then `chmod +x pure` |
+| Windows (terminal CLI) | `pure.exe` | Put the file in a folder that is in your PATH (for example add `C:\Tools\pure.exe`'s folder to PATH) |
+
+> Replace `<version>` with the version you download, for example `pure_4.13.12_x64.dmg`. The files `pure_x64.app.tar.gz`, `.sig`, and `latest.json` are for auto-update. You do not need to download them by hand.
+
+You can also build from source (both the desktop app and the CLI need [Bun](https://bun.sh) installed first):
 
 ```bash
-# 1. Install Bun (https://bun.sh)
-curl -fsSL https://bun.sh/install | bash
-
-# 2. Clone & install
+curl -fsSL https://bun.sh/install | bash   # install Bun
 git clone https://github.com/archerzing-tech/pure.git
 cd pure
 bun install
-
-# 3. Configure your API key (saved to ~/.pure/config.json)
-bun run cli -- config
-
-# 4. Start coding
-bun run cli -- "Explain the architecture of this project"
+bun run gui:build                            # desktop app → src-tauri/target/release/bundle/
+bun run cli:build                            # CLI → ./pure
 ```
 
-Or download the pre-built binary from [Releases](https://github.com/archerzing-tech/pure/releases):
+### 2. Configure the LLM (required first)
+
+Pure has no built-in model. Before you can ask anything, paste in an API key for a model provider. Get a key from the provider, then paste it into Pure.
+
+**Desktop app:** open the app, click the gear at the bottom left to open **Settings → LLM**:
+
+1. Click **Choose provider** and pick a provider you have a key for (DeepSeek, Qwen, GLM, Moonshot, MiniMax, OpenAI, OpenRouter, NVIDIA);
+2. Paste your key into **API Key** (known providers already have their endpoint set — you do not need to enter an address);
+3. Open **Manage model library** and confirm the default model (the default is fine for most people);
+4. Click **Test connection**. When it says "Connected", you are done.
+
+**Terminal CLI:** run
 
 ```bash
-./pure "Implement a rate limiter in TypeScript"
-./pure --workspace /path/to/project    # REPL mode with file/command tools
-./pure --resume abc123                 # Resume a previous session
+pure config        # pick a provider, paste the API key, saved to ~/.pure/config.json
 ```
 
-### GUI (macOS / Windows)
+Or use an environment variable instead (no config file; good for scripts):
 
-Download from [Releases](https://github.com/archerzing-tech/pure/releases): on macOS grab `pure_*.dmg`, mount, and drag to `/Applications`; on Windows run the `pure_*-setup.exe` installer. Or build from source:
+| Provider | Environment variable |
+|---|---|
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| Qwen / DashScope | `DASHSCOPE_API_KEY` |
+| GLM / Zhipu | `ZHIPU_API_KEY` |
+| Moonshot | `MOONSHOT_API_KEY` |
+| MiniMax | `MINIMAX_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| NVIDIA | `NVIDIA_API_KEY` |
 
 ```bash
-bun install
-bun run gui          # dev mode with hot reload
-bun run gui:build    # production build → src-tauri/target/release/bundle/
+export DEEPSEEK_API_KEY=your-key
+pure "Explain the architecture of this project"
 ```
+
+### 3. Start using it
+
+Desktop app: open the app and type your question or task in the box (for example "add a rate limiter to this project and run the tests").
+
+Terminal CLI:
+
+```bash
+pure "Implement a rate limiter in TypeScript"   # one-shot question
+pure --workspace /path/to/project               # interactive session in a project (REPL with file and command tools)
+pure --resume abc123                            # resume a previous session
+```
+
+### 4. Search key (optional, but strongly recommended)
+
+You can search with no key at all: Pure ships free backends (DuckDuckGo, Wikipedia, Google News RSS, Sogou, cn.bing.com, and similar) and free public APIs (weather, exchange rates, stocks, wiki) — **no application needed**.
+
+But free backends are weaker and less stable. For better, faster, and more reliable search results, apply for a free search key and paste it in (one provider's free tier is enough for daily use, usually at no cost):
+
+**Desktop app:** open **Settings → Tools → Web Tools**, click the "Free key" link on the Serper or Tavily row to get a key from the provider site, then paste it back and save.
+
+**Terminal CLI:** after you get the key, set it as an environment variable (in the same place as the LLM key above):
+
+```bash
+export SERPER_API_KEY=your-key    # from serper.dev — 2,500 free queries (one-time)
+# or
+export TAVILY_API_KEY=your-key    # from tavily.com — 1,000 free searches per month
+```
+
+The full table of providers, free tiers, and sign-up links is in [Configuration](#web-search-and-scraping-keys-optional-but-recommended). Without a key everything still works — search just uses the free backends.
 
 ### Real-browser plan/session regression
 
@@ -368,28 +421,34 @@ Design docs and blueprints live in [`docs/`](docs/README.md). The index marks ev
 
 ### Provider & API Key
 
-Set up once with `pure config` (CLI) or the Settings panel (GUI). The config is persisted to `~/.pure/config.json`.
+For the shortest path see [Quick Start step 2](#2-configure-the-llm-required-first) above; this section is the full reference. Set up once with `pure config` (CLI) or the Settings panel (GUI). The config is persisted to `~/.pure/config.json`. Priority: command-line flags > environment variables > `~/.pure/config.json` > defaults.
 
-Supported providers:
+Eight providers are built in (DeepSeek uses the OpenAI-compatible API):
 
-| Provider | CLI flag | Env var |
-|---|---|---|
-| DeepSeek (OpenAI API) | `--provider deepseek-openai` | `DEEPSEEK_API_KEY` |
-| DeepSeek (Anthropic API) | `--provider deepseek-anthropic` | `DEEPSEEK_API_KEY` |
-| Qwen / DashScope | `--provider qwen` | `DASHSCOPE_API_KEY` |
-| GLM / Zhipu | `--provider glm` | `ZHIPU_API_KEY` |
+| Provider | CLI flag | Env var | Built-in default model |
+|---|---|---|---|
+| DeepSeek | `--provider deepseek-openai` | `DEEPSEEK_API_KEY` | deepseek-flash |
+| Qwen / DashScope | `--provider qwen` | `DASHSCOPE_API_KEY` | qwen3-coder-next |
+| GLM / Zhipu | `--provider glm` | `ZHIPU_API_KEY` | glm-5.3-flash |
+| Moonshot | `--provider moonshot` | `MOONSHOT_API_KEY` | kimi-k3 |
+| MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | MiniMax-M2.7 |
+| OpenAI | `--provider openai` | `OPENAI_API_KEY` | gpt-5.2 |
+| OpenRouter | `--provider openrouter` | `OPENROUTER_API_KEY` | openai/gpt-4o-mini |
+| NVIDIA | `--provider nvidia` | `NVIDIA_API_KEY` | meta/llama-3.1-8b-instruct |
 
-The GUI Settings → LLM page supports multiple models per provider. The compact default view shows the active provider and model; use **Choose provider** to expand or collapse the provider Drawer, **Manage model library** to add/remove models or set the default, and **Test connection** to probe the selected endpoint. Known providers use their built-in endpoint/model defaults and only ask for an API key; Base URL and provider-name fields appear only for custom endpoints.
+Ollama or any other OpenAI-compatible endpoint goes in as a custom provider with a base URL, model ID, and key. The GUI Settings → LLM page supports multiple models per provider. The compact default view shows the active provider and model; use **Choose provider** to expand or collapse the provider list, **Manage model library** to add/remove models or set the default, and **Test connection** to probe the selected endpoint. Known providers use their built-in endpoint/model defaults and only ask for an API key; Base URL and provider-name fields appear only for custom endpoints.
 
-### Web search & scraping keys (CLI, all optional)
+### Web search and scraping keys (optional, but recommended)
 
-Without any key, the CLI already searches via free backends — DuckDuckGo Instant Answer / Wikipedia / Google News RSS structured lookups, Sogou / cn.bing.com / 360 / Baidu for Chinese queries, Bing / Brave / Mojeek for English, plus a last-resort Bing→Google→DuckDuckGo-via-Jina chain (r.jina.ai, no key needed) — and answers structured lookups (weather, air quality, geocode, news, wiki, IP, FX, stock, GitHub, World Bank economic indicators, flight status) via no-key public APIs. Requests share a cookie session (fewer captchas), complex queries are normalized and retried automatically, and an intranet SearXNG instance can be plugged in for networks where public engines are unreachable. Optional keys raise quality and reliability — the first configured backend that answers wins, and failed/rate-limited backends enter a short cooldown instead of being retried:
+Without any key you can still search: Pure ships free backends (DuckDuckGo Instant Answer / Wikipedia / Google News RSS structured lookups, Sogou / cn.bing.com / 360 / Baidu for Chinese queries, Bing / Brave / Mojeek for English, plus a last-resort Bing→Google→DuckDuckGo-via-Jina chain, r.jina.ai, no key needed) and no-key public APIs (weather, air quality, geocode, news, wiki, IP, FX, stock, GitHub, World Bank economic indicators, flight status). Requests share a cookie session (fewer captchas), complex queries are normalized and retried automatically, and an intranet SearXNG instance can be plugged in for networks where public engines are unreachable.
+
+Free backends work, but they are weaker and less stable. **Apply for a search key** to raise quality and reliability — one provider's free tier is usually enough. In the desktop app, Settings → Tools → Web Tools has a "Free key" link that takes you straight to the sign-up page; on the CLI, set the key as an environment variable. The first configured backend that answers wins, and failed/rate-limited backends enter a short cooldown instead of being retried:
 
 | Env var | Purpose | Free tier | Get key |
 |---|---|---|---|
 | `SERPER_API_KEY` | Google SERP backend (best CN+EN index) | 2,500 queries (one-time) | [serper.dev](https://serper.dev) |
 | `TAVILY_API_KEY` | Tavily search backend | 1,000 searches/month | [tavily.com](https://tavily.com) |
-| `EXA_API_KEY` | Exa neural search backend | $20 on signup + $10/month recurring | [exa.ai](https://exa.ai) |
+| `EXA_API_KEY` | Exa neural search backend (CLI only — not on the GUI settings page) | $20 on signup + $10/month recurring | [exa.ai](https://exa.ai) |
 | `PURE_JINA_API_KEY` | `web_scrape`/`web_fetch` fallback (r.jina.ai) | works without a key; key raises limits | [jina.ai](https://jina.ai) |
 | `FIRECRAWL_API_KEY` | `web_scrape`/`web_fetch` fallback for the hardest anti-bot / JS-heavy pages | limited free tier | [firecrawl.dev](https://firecrawl.dev) |
 | `SEARXNG_URL` | Intranet/self-hosted SearXNG instance (JSON format), tried before the public backends | — | [docs.searxng.org](https://docs.searxng.org) |
