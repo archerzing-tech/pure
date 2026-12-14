@@ -57,7 +57,8 @@
     "build:cli": "bun run cli:build",
     "sign:mac": "bash scripts/sign-app.sh",
     "build:gui:mac": "bash scripts/build-gui-mac.sh",
-    "preview": "npx vite preview"
+    "preview": "npx vite preview",
+    "check:imports": "bun run scripts/check-import-case.ts"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^20.11.2",

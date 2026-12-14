@@ -1019,10 +1019,11 @@ describe('user bubble double-click select-all', () => {
   });
 
   it('binds user bubbles in live chat and session replay', () => {
-    const chatSrc = readSource(new URL('../chat.ts', import.meta.url));
+    const chatSrc = readSource(new URL('../chatBubbles.ts', import.meta.url));
+    const liveChatSrc = readSource(new URL('../chat.ts', import.meta.url));
     const mainSrc = readSource(new URL('../main.ts', import.meta.url));
     expect(chatSrc).toContain('export function bindUserBubbleSelectAll(bubble: HTMLElement): void {');
-    expect(chatSrc).toContain('bindUserBubbleSelectAll(bubble);');
+    expect(liveChatSrc).toContain('bindUserBubbleSelectAll(bubble);');
     expect(mainSrc).toContain('bindUserBubbleSelectAll(bubble);');
   });
 });

@@ -15,6 +15,7 @@ import { parseMapSource, type MapMarker, type MapSpec } from '../shared/mapSpec'
 import { gcj02ToWgs84, wgs84ToGcj02 } from './mapCoord';
 import { isTauriRuntime, tauriInvoke } from '../shared/tauri';
 import { t } from '../shared/i18n';
+import { escapeHtml } from '../shared/html';
 import { netRouteProxyPair, recordProxyProbe } from '../shared/netRoute';
 
 export { parseMapSource };
@@ -32,10 +33,6 @@ const PIN_HTML = (label: string): string =>
   `<svg width="28" height="36" viewBox="0 0 28 36" fill="none" aria-hidden="true">` +
   `<path d="M14 1C7.4 1 2 6.4 2 13c0 9 12 22 12 22s12-13 12-22C26 6.4 20.6 1 14 1z" fill="#ef4444" stroke="#fff" stroke-width="1.5"/>` +
   `<circle cx="14" cy="13" r="4.5" fill="#fff"/></svg></div>`;
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');
-}
 
 /** Popup body for a marker — title/label when present, coordinates always. */
 function markerPopupContent(m: MapMarker): string {

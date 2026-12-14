@@ -2078,6 +2078,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
   // deleted conversation never leaves orphaned usage data behind.
   clearSessionStats(sessionId);
   sessionMessageCache.forget(sessionId);
+  sessionSnapshotBytes.delete(sessionId);
 }
 
 /** 测试用：清空消息增量基线，避免同 id 的用例互相影响。 */
@@ -2094,6 +2095,7 @@ export async function deleteAllSessions(): Promise<void> {
   // Wipe every per-session stats key (no list survives in Tauri mode, so
   // sweep the prefix defensively) and drop the in-memory mirror.
   statsCache.clear();
+  sessionSnapshotBytes.clear();
   sessionMessageCache.clear();
   try {
     const keys = Object.keys(localStorage).filter(k => k.startsWith(STATS_PREFIX));

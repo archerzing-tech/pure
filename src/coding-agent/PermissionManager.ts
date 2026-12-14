@@ -5,6 +5,8 @@
 import type { PermissionMode, PermissionContext, PermissionDecision, PermissionRequestHandler, PermissionRequestInfo } from './types';
 
 export class PermissionManager {
+  /** 「始终允许」表上限：键是工具名，实际远达不到；超限删最旧。 */
+  static readonly MAX_REMEMBERED = 256;
   private mode: PermissionMode;
   private cache = new Map<string, PermissionDecision>();
   // In-flight user decisions keyed by cache key: when the engine fires the
@@ -123,6 +125,13 @@ export class PermissionManager {
       // session and must not seed the new session's cache.
       if (decision.allowed && decision.remember && epoch === this.pendingEpoch) {
         this.cache.set(cacheKey, decision);
+        // 键只是工具名，实际条目数有限；上限是长会话保险：超限删最旧，
+        // 不让「始终允许」表随工具数无界涨（下次同工具会重新弹卡，不丢安全）。
+        while (this.cache.size > PermissionManager.MAX_REMEMBERED) {
+          const oldest = this.cache.keys().next().value;
+          if (oldest === undefined) break;
+          this.cache.delete(oldest);
+        }
       }
       return decision;
     }
