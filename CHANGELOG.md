@@ -4,6 +4,20 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.11
+
+**收内存泄漏与拆巨型文件：会话事件表按会话回收、导入大小写进 CI 硬门、chat 与 Rust 外壳分片**
+
+上一版（4.13.10）发布后按 clean code 标准做了一次整体审视，根因逐项量化后修掉四处实锤与三处债务。
+
+会话事件表无界增长：`chat.ts` 的 `sessionEventSinks` 只在建立时写入、摘除会话时没人删，长时间开多会话后表只涨不跌。现新增 `dropSessionEventSink`，在会话销毁的同一处回收；`store.ts` 的 `deleteSession`/`deleteAllSessions` 同步补删 `sessionSnapshotBytes`，删会话不再留半截快照计数。`PermissionManager` 的「记住本次选择」表同样无界，现加 `MAX_REMEMBERED = 256`，超限淘汰最旧。
+
+导入大小写没有门：`tauriToolAdapter.ts` 与 `TauriToolAdapter.ts` 的路径差只在 Linux 上炸（macOS 大小写不敏感，本地永远复现不了），上一版就是栽在这里。现新增 `scripts/check-import-case.ts` 走 `src/` 全量相对导入核对真实文件名，`bun run check:imports` 可在本地跑，CI 的 Conventions 之后加同样一步。
+
+两个巨型文件分片：`chat.ts` 中断文案与气泡逻辑机械搬到 `chatText.ts`（224 行）、`chatBubbles.ts`（185 行），原导入路径继续转出口；`lib.rs` 的静默子进程与 PowerShell 编码/落盘搬到 `win_shell.rs`，Windows 专属导入补 `#[cfg(any(windows, test))]`，Rust 侧测试照旧在 `lib.rs` 锁命令行文本。顶层三个杂目录（`UI_design`、`guitest`、`personal-site`）移入 `docs/archive/`。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:imports`（903 files OK）通过；定向 `bun test`（chat、sessionChatManager、coding-agent、tauriToolAdapter）859 pass；`cargo check --locked` 与 `cargo test --locked powershell` 通过。全量测试与三平台 CI 由本次标签触发的流水线跑。
+
 ## v4.13.10
 
 **流式命令丢 cwd、PowerShell 读侧仍乱码、经验提炼重复落库、大文件反复整读：HY4 三案例四项效率账收口**
