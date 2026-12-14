@@ -1761,7 +1761,7 @@ describe('TauriToolAdapter 合并原子写端口（B-P3a-3）', () => {
 
 describe('execute_command_stream cwd 透传（2026-12-13 hy4 判例）', () => {
   it('流式调用点带 cwd，与缓冲路同口径', () => {
-    const src = readFileSync(new URL('../tauriToolAdapter.ts', import.meta.url), 'utf8');
+    const src = readFileSync(new URL('../TauriToolAdapter.ts', import.meta.url), 'utf8');
     const streamIdx = src.indexOf("this.call('execute_command_stream'");
     expect(streamIdx).toBeGreaterThan(0);
     const slice = src.slice(streamIdx, streamIdx + 1200);

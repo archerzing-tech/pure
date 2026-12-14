@@ -4,7 +4,7 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
-## v4.13.11
+## v4.13.10
 
 **流式命令丢 cwd、PowerShell 读侧仍乱码、经验提炼重复落库、大文件反复整读：HY4 三案例四项效率账收口**
 
@@ -18,9 +18,7 @@ PowerShell 编码前导只兜了写侧：`Get-Content 文件` 不带 `-Encoding 
 
 大文件变体整读绕过同参复用：`Get-Content -Raw` 后接不同处理脚本整读同一文件 4 次，参数全异、老复用全不命中。引擎新增整文件读表：同回合同世界代内再整读同一路径（Get-Content/cat/type，含 `$p = '...'` 变量形态）直接复用首读正文并挂 `whole-file-read-this-turn` 通知，分段读（-TotalCount/-Tail/Select-Object 分片）不进表，正文超 8k 或带截断标记的整读也不进表——拿半截当全文去重等于骗模型。换代口径与命令表一致：任意成功写入整表作废。
 
-验证：`bun run typecheck`、`bun run lint:conventions` 通过；定向回归 engine/harness/evolution/adapter/shared 790 + 1900 pass（其中一条超时用例在全量并行负载下抖动一次，单跑通过，与本次改动无关）；`bun test src/engine` 新增 whole-file 变体复用与分段读不进表两例，LessonReflector 新增内容哈希同键与解析限长两例，tauriToolAdapter 新增流式 cwd 透传源码锁一例，modelNoteVocabulary/modelNoteLabel 同步新 reason。
-
-## v4.13.10
+验证：`bun run typecheck`、`bun run lint:conventions` 通过；定向回归 engine/harness/evolution/adapter/shared 790 + 1900 pass（其中一条超时用例在全量并行负载下抖动一次，单跑通过，与本次改动无关）；`bun test src/engine` 新增 whole-file 变体复用与分段读不进表两例，LessonReflector 新增内容哈希同键与解析限长两例，tauriToolAdapter 新增流式 cwd 透传源码锁一例，modelNoteVocabulary/modelNoteLabel 同步新 reason。上一版按 4.13.11 推送后，GitHub CI 的 Linux 测试只红一例：新增的流式 cwd 源码锁测试用小写路径读 `tauriToolAdapter.ts`，实际文件名是 `TauriToolAdapter.ts`，macOS 大小写不敏感认得、Linux 找不到文件直接 ENOENT。已把测试路径改成实际大小写，并全仓核对同类读源码路径无其他残留。这次按 4.13.10 一次发布，内容包含下面附的原 4.13.10 节。
 
 **HY4 工具调用被空名字冲掉、空轮磨到通用中断：修流式合并，并给验证连败一个诚实停机口**
 
