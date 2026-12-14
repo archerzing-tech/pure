@@ -33,7 +33,7 @@ interface RawReport {
   meanDurationMs?: unknown;
   estimatedCostUsd?: unknown;
   totalUsage?: { promptTokens?: unknown; cacheHitTokens?: unknown };
-  tasks?: unknown;
+  tasks?: Array<{ taskId?: unknown; passAt1?: unknown; success?: unknown }>;
 }
 
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
@@ -41,6 +41,8 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 const rows: BaselineProviderRow[] = [];
 const excluded: BaselineSnapshot['excluded'] = [];
+/** 每行「哪些题过了」：回归检测只需题 id 集合，不带正文/输出。 */
+const passedByRow = new Map<string, string[]>();
 
 for (const name of readdirSync(EVALS_DIR).filter((entry) => entry.endsWith('.json')).sort()) {
   const reportPath = `evals/${name}`;
@@ -64,9 +66,17 @@ for (const name of readdirSync(EVALS_DIR).filter((entry) => entry.endsWith('.jso
     excluded.push({ report: reportPath, suiteVersion: report.suiteVersion });
     continue;
   }
+  const provider = str(report.metadata?.provider) || 'unknown';
+  const model = str(report.metadata?.model);
+  passedByRow.set(
+    `${provider}\u0000${model}`,
+    (Array.isArray(report.tasks) ? report.tasks : [])
+      .filter((task) => task && task.passAt1 === true && typeof task.taskId === 'string')
+      .map((task) => task.taskId as string),
+  );
   rows.push({
-    provider: str(report.metadata?.provider) || 'unknown',
-    model: str(report.metadata?.model),
+    provider,
+    model,
     gitRevision: str(report.metadata?.gitRevision) || '(uncommitted)',
     passAt1: num(report.passAt1),
     taskCount: num(report.taskCount),
@@ -114,6 +124,7 @@ const point: BaselineHistoryPoint = {
     model: row.model,
     passAt1: row.passAt1,
     taskCount: row.taskCount,
+    passed: passedByRow.get(`${row.provider}\u0000${row.model}`) ?? [],
   })),
 };
 let history: BaselineHistoryPoint[] = [];

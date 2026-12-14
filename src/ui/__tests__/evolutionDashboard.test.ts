@@ -13,6 +13,7 @@ import {
   renderArchivedRolesSection,
   renderBaselineSection,
   renderBaselineTrendSection,
+  renderCapabilityRegressionSection,
   renderContributionSection,
   renderErrorClusters,
   renderExperienceList,
@@ -903,5 +904,49 @@ describe('渲染层：贡献表 / 形态对照 / 逐版趋势', () => {
 
   it('逐版趋势：空历史给出说明而不是空表', () => {
     expect(renderBaselineTrendSection([])).toContain('evo-empty');
+  });
+});
+
+describe('渲染层：能力回归检测', () => {
+  it('没有可对照的点时只有说明', () => {
+    const html = renderCapabilityRegressionSection([]);
+    expect(html).toContain('evo-empty');
+    expect(html).not.toContain('<table');
+  });
+
+  it('低于阈值出报警卡，并列出退化的题名', () => {
+    const html = renderCapabilityRegressionSection([{
+      provider: 'p', model: 'm', suiteVersion: 'v5', fixtureHash: 'h',
+      fromAt: '2026-09-01T00:00:00.000Z', toAt: '2026-09-02T00:00:00.000Z',
+      previousPassed: 10, retained: 7, coverage: 70,
+      regressed: ['t1', 't2', 't3'], fixed: [], verdict: 'regressed',
+    }]);
+    expect(html).toContain('能力退化报警');
+    expect(html).toContain('t1、t2、t3');
+    expect(html).toContain('70%');
+  });
+
+  it('watch 档不出报警卡，只列在表里', () => {
+    const html = renderCapabilityRegressionSection([{
+      provider: 'p', model: 'm', suiteVersion: 'v5', fixtureHash: 'h',
+      fromAt: '2026-09-01T00:00:00.000Z', toAt: '2026-09-02T00:00:00.000Z',
+      previousPassed: 10, retained: 9, coverage: 90,
+      regressed: ['t1'], fixed: [], verdict: 'watch',
+    }]);
+    expect(html).not.toContain('能力退化报警');
+    expect(html).toContain('90%');
+  });
+
+  it('题名超量时截断并给出总数，题名被转义', () => {
+    const html = renderCapabilityRegressionSection([{
+      provider: 'p', model: 'm', suiteVersion: 'v5', fixtureHash: 'h',
+      fromAt: '2026-09-01T00:00:00.000Z', toAt: '2026-09-02T00:00:00.000Z',
+      previousPassed: 10, retained: 0, coverage: 0,
+      regressed: ['<img src=x>', 'b', 'c', 'd', 'e', 'f'], fixed: ['g'], verdict: 'regressed',
+    }]);
+    expect(html).not.toContain('<img src=x>');
+    expect(html).toContain('&lt;img');
+    expect(html).toContain('等 6 题');
+    expect(html).toContain('新修好 1 题');
   });
 });

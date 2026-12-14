@@ -43,6 +43,7 @@ import {
   renderAppliedAdviceSection,
   renderBaselineSection,
   renderBaselineTrendSection,
+  renderCapabilityRegressionSection,
   renderContributionSection,
   renderDriftAlerts,
   renderShapeTrendSection,
@@ -71,6 +72,7 @@ import { detectContributionDrift } from '../adapter/memory/ratchet';
 import { BASELINE_SNAPSHOT } from '../shared/baselineSnapshot';
 import { BASELINE_HISTORY } from '../shared/baselineHistoryData';
 import { buildBaselineTrends } from '../shared/baselineHistory';
+import { detectCapabilityRegressions } from '../shared/capabilityRegression';
 import { clearInputDecisionLog, decisorOf, describeInsertionScene, describeTiming, formatInputDecisionLog, getInputDecisionLog, type InputDecision } from '../coding-agent/inputDecision';
 import { DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from './autoContinue';
 import { buildExportSavedToast } from './statsExportToast';
@@ -4090,7 +4092,12 @@ export class SettingsPanel {
 
     // 逐版趋势：历史点随每次 eval:snapshot 追加，单点只陈述而不画趋势线。
     const baselineTrendEl = document.getElementById('evolution-baseline-trend');
-    if (baselineTrendEl) baselineTrendEl.innerHTML = renderBaselineTrendSection(buildBaselineTrends(BASELINE_HISTORY));
+    const trends = buildBaselineTrends(BASELINE_HISTORY);
+    if (baselineTrendEl) baselineTrendEl.innerHTML = renderBaselineTrendSection(trends);
+
+    // 能力回归：同一套题的前后两次对照，旧能力坏掉就报警（不靠当前窗口猜）。
+    const regressionEl = document.getElementById('evolution-regression');
+    if (regressionEl) regressionEl.innerHTML = renderCapabilityRegressionSection(detectCapabilityRegressions(trends));
 
     const experienceEl = document.getElementById('evolution-experience');
     const cappedEl = document.getElementById('evolution-experience-capped');

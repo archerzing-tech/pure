@@ -17,6 +17,7 @@ import type { DriftAlert } from '../adapter/memory/ratchet';
 import { SKILL_CONTRIBUTION_PREFIX, type EntryContributionSlice } from '../shared/contributionStats';
 import type { ShapeEffect } from '../shared/runShape';
 import type { BaselineTrend, BaselineTrendPoint } from '../shared/baselineHistory';
+import { REGRESSION_ALERT_COVERAGE, type CapabilityRegression } from '../shared/capabilityRegression';
 import { isDraftEntry } from '../adapter/memory/correctionDrafts';
 import type { MemoryEntry } from '../adapter/memory/IMemoryStore';
 import type { DashboardTotals, ErrorCluster, EvolutionDashboard, TrendBucket } from '../shared/evolutionDashboard';
@@ -1188,4 +1189,82 @@ export function renderBaselineTrendSection(trends: readonly BaselineTrend[]): st
     </table>
     <div class="evo-stat-note">${escapeHtml(note)}</div>
   </div>`;
+}
+
+// ── 能力回归检测 ──
+
+/** 退化题名在卡片里最多列几条：满屏题名反而看不到结论。 */
+const REGRESSED_LIST_LIMIT = 5;
+
+/**
+ * 旧能力覆盖率：上一版通过、这一版仍通过的题占上一版通过题的多少。它回答的
+ * 是「有没有旧能力悄悄坏掉」——整窗完成率看不到这件事，因为题换了或被日常
+ * 任务挡在外面。覆盖率低于阈值的那一档在这里报警（红卡），仅有个别题的记
+ * watch；两档都列出退化的具体题名，读者能直接去跑那条题。
+ */
+export function renderCapabilityRegressionSection(items: readonly CapabilityRegression[]): string {
+  if (items.length === 0) {
+    return `<div class="evo-empty">${escapeHtml(t(
+      'evolution.regression.empty',
+      '还没有两个带逐题结果的评测点 —— 再跑一次 eval:snapshot 后这里开始对照旧能力。',
+    ))}</div>`;
+  }
+  const alerts = items.filter((item) => item.verdict === 'regressed');
+  const alertCard = alerts.length > 0
+    ? `<div class="evo-advice-row evo-advice-high">
+        <div class="evo-advice-head">
+          <span class="evo-advice-role">${escapeHtml(t('evolution.regression.alert.title', '能力退化报警'))}</span>
+          <span class="memory-badge memory-type-error_pattern">${escapeHtml(t('evolution.regression.alert.badge', '退化'))}</span>
+        </div>
+        <div class="evo-advice-evidence">${escapeHtml(t(
+          'evolution.regression.alert.evidence',
+          '{n} 个模型的旧能力覆盖率低于 {threshold}%：上一版通过的题在这一版失败。',
+        ).replace('{n}', String(alerts.length)).replace('{threshold}', String(REGRESSION_ALERT_COVERAGE)))}</div>
+        <div class="evo-advice-action">${escapeHtml(t(
+          'evolution.regression.alert.action',
+          '先跑下面列出的题确认是否稳定复现；能复现就是真退化，修完再发版。',
+        ))}</div>
+      </div>`
+    : '';
+
+  const rows = items.map((item) => {
+    const escaped = item.regressed.length === 0
+      ? t('evolution.regression.none', '无')
+      : item.regressed.slice(0, REGRESSED_LIST_LIMIT).join('、')
+        + (item.regressed.length > REGRESSED_LIST_LIMIT
+          ? t('evolution.regression.more', ' 等 {n} 题').replace('{n}', String(item.regressed.length))
+          : '');
+    const fixed = item.fixed.length > 0
+      ? t('evolution.regression.fixed', '新修好 {n} 题').replace('{n}', String(item.fixed.length))
+      : '';
+    return `<tr>
+      <td class="evo-table-key">${escapeHtml(item.provider)}</td>
+      <td>${escapeHtml(item.model)}</td>
+      <td>${escapeHtml(`${item.previousPassed} → ${item.retained}`)}</td>
+      <td>${escapeHtml(formatPercent(item.coverage))}</td>
+      <td>${escapeHtml(escaped)}</td>
+      <td>${escapeHtml(fixed || '—')}</td>
+      <td>${escapeHtml(new Date(item.toAt).toLocaleDateString())}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="evo-advice-list">${alertCard}</div>
+    <div class="evo-table-wrap">
+      <table class="evo-table">
+        <thead><tr>
+          <th>${escapeHtml(t('evolution.baseline.table.provider', 'provider'))}</th>
+          <th>${escapeHtml(t('evolution.baseline.table.model', '模型'))}</th>
+          <th>${escapeHtml(t('evolution.regression.table.retained', '仍通过 / 上一版通过'))}</th>
+          <th>${escapeHtml(t('evolution.regression.table.coverage', '覆盖率'))}</th>
+          <th>${escapeHtml(t('evolution.regression.table.regressed', '退化的题'))}</th>
+          <th>${escapeHtml(t('evolution.regression.table.fixed', '新修好'))}</th>
+          <th>${escapeHtml(t('evolution.baselineTrend.table.when', '最近一次'))}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="evo-stat-note">${escapeHtml(t(
+        'evolution.regression.note',
+        '只对照同一个（套件, fixture 指纹, provider, 模型）相邻两次带逐题结果的评测：换了题不接旧数字。覆盖率低于 {threshold}% 报警，以上只记 watch。',
+      ).replace('{threshold}', String(REGRESSION_ALERT_COVERAGE)))}</div>
+    </div>`;
 }

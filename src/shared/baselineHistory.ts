@@ -13,7 +13,14 @@ export interface BaselineHistoryPoint {
   generatedAt: string;
   suiteVersion: string;
   fixtureHash: string;
-  rows: Array<{ provider: string; model: string; passAt1: number; taskCount: number }>;
+  rows: Array<{
+    provider: string;
+    model: string;
+    passAt1: number;
+    taskCount: number;
+    /** 这一次通过的题 id（回归检测用它做前后对照）。老点可能没有此字段。 */
+    passed?: string[];
+  }>;
 }
 
 /** 每个（套件, fixture, 模型）最多保留的点数：够看趋势，又不让模块无限长。 */
@@ -23,6 +30,8 @@ export interface BaselineTrendPoint {
   generatedAt: string;
   passAt1: number;
   taskCount: number;
+  /** 通过的题 id；缺席表示这个老点没存逐题结果，不能参与回归对照。 */
+  passed?: string[];
 }
 
 export interface BaselineTrend {
@@ -57,7 +66,12 @@ export function buildBaselineTrends(history: readonly BaselineHistoryPoint[]): B
         fixtureHash: point.fixtureHash,
         points: [],
       };
-      trend.points.push({ generatedAt: point.generatedAt, passAt1: row.passAt1, taskCount: row.taskCount });
+      trend.points.push({
+        generatedAt: point.generatedAt,
+        passAt1: row.passAt1,
+        taskCount: row.taskCount,
+        ...(row.passed === undefined ? {} : { passed: row.passed }),
+      });
       grouped.set(key, trend);
     }
   }

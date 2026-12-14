@@ -4,6 +4,22 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.12
+
+**进化仪表盘补四项可证伪的读数：经验贡献、形态对照、评测逐版趋势、旧能力退化报警**
+
+仪表盘此前只量运行质量：完成率、步数、失败密度全是自选任务上的前后半段对照。学到的东西有没有用、能力有没有真往上走、进步是不是「后半段题更简单」、旧能力有没有悄悄坏掉，这四个问题都答不了。四项逐一定口径，能用同一份已有数据回答的都直接上屏。
+
+记忆与技能贡献表：棘轮淘汰与漂移报警早就在用 memoryInjection 归因，但页面上看不到。现按「在场 run 的完成/失败率」列出前 8 条，页面只消费 `summarizeInjectionContributions`，不重算一份口径，免得与淘汰公式漂；未注入的运行不进表，没到场不该被记功也不该被记过。
+
+形态 × 前后半段：观测记录里没有 prompt 正文，也没有项目目录字段，给任务贴语义标签只能靠猜。改成可复现的代理信号——每轮按工具名取主导族（改文件 / 跑命令 / 读与查 / 派子代理），过半才算该形态，平票按固定顺序落前者，不够一半是 mixed。任一侧样本少于 3 次不给变化值：1 次 run 的 100% 不是结论。页面写明它是推断，不是任务标签。
+
+评测基线逐版趋势：`eval:snapshot` 现在把每次成绩追加进 `evals/baseline-history.json`，并生成 `src/shared/baselineHistoryData.ts` 供页面静态进口。同一（套件, fixture 指纹, provider, 模型）连成一条线，换了题就断开；单点只陈述「还看不出趋势」，不把单个点画成水平线冒充稳定。
+
+旧能力退化报警：历史点现在还存每行通过的题 id。检测只比较同一个（套件, fixture 指纹, provider, 模型）相邻两次带逐题结果的评测，覆盖率 = 上一版通过的题这一版仍通过的比例，分母是上一版通过数。低于 90% 判退化并在页面顶部出报警卡、列出具体题名，90% 以上只记 watch——分两档是为了让单题抖动不冒充大面积退化，也让真退化不被当成抖动。新修好的题单列，不抵消退化。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:imports`（910 files）通过；定向测试 81 pass（新增 `capabilityRegression` 一套单测与渲染层断言）；`vite build` 与本地 GUI 打包通过。当前历史里只有一个带逐题结果的评测点，所以回归表先显示「还没有两个带逐题结果的评测点」——下一次 `eval:snapshot` 后才有对照。界面未在本机打开查看。
+
 ## v4.13.11
 
 **收内存泄漏与拆巨型文件：会话事件表按会话回收、导入大小写进 CI 硬门、chat 与 Rust 外壳分片**
