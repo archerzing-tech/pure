@@ -350,16 +350,19 @@ bun run verify:gates          # 评审暂停门禁 + 计划续跑交付门禁
 ```
 pure/
 ├── src/
-│   ├── cli.ts                    # CLI 入口（一次性 + REPL）
+│   ├── cli.ts                    # CLI 入口（一次性 + REPL）；cliRepl.ts / cliHarness.ts 为交互与装配
 │   ├── engine/                   # 无状态 ReAct 事件循环
 │   │   ├── AgentLoopEngine.ts    # 五状态循环，带预算 + 钩子
 │   │   ├── BudgetManager.ts      # Token/轮次/时间 预算追踪
-│   │   └── FailurePolicy.ts      # 递进式恢复策略：重试 → 反思 → 停止
+│   │   ├── FailurePolicy.ts      # 递进式恢复策略：重试 → 反思 → 降级 → 停止
+│   │   ├── ToolExecutionCoordinator.ts  # 工具执行调度、并发与文件锁
+│   │   └── LlmTurnRunner.ts      # 单轮 LLM 请求与流式消费
 │   ├── harness/                  # 有状态会话管理
 │   │   ├── Harness.ts            # 会话生命周期 + 检查点持久化
 │   │   ├── ContextEngine.ts      # 自动/手动上下文压缩
 │   │   ├── StateManager.ts       # 检查点保存/恢复
-│   │   └── StreamManager.ts      # Token 流式输出 + UI 渲染
+│   │   ├── StreamManager.ts      # Token 流式输出 + UI 渲染
+│   │   └── LessonReflector.ts    # 经验提炼、审校与落库
 │   ├── coding-agent/             # 应用层
 │   │   ├── CodingAgent.ts        # 智能体装配器
 │   │   ├── Planner.ts            # 意图/风险分析 + 计划生成
@@ -367,14 +370,20 @@ pure/
 │   │   ├── PermissionManager.ts  # YOLO / NORMAL / PLAN 权限模式
 │   │   ├── Verifier.ts           # 输出验证
 │   │   └── SubagentOrchestrator.ts  # 并行子智能体调度
+│   ├── tools/                    # 内置工具实现（browser、git、web 搜索、公共 API 等）与工具运行时
+│   ├── channels/                 # IM 通道网关（飞书 / 钉钉 / QQ / Telegram / 企微 / WebChat）、渲染与远程控制
+│   ├── evolution/                # 自进化编排（sleep-time 进化、trace 与宿主胶水）
 │   ├── character/                # 人格系统（Character Core → 做事/说话双投影）
-│   ├── adapter/                  # I/O 适配器（LLM、工具、存储、MCP）
+│   ├── adapter/                  # I/O 适配器（LLM、工具、存储、MCP、通道、记忆）
 │   │   ├── openai/               # OpenAI 兼容 API 适配器
 │   │   ├── deepseek/             # DeepSeek Anthropic 风格适配器
+│   │   ├── rust/                 # Rust 中继 LLM 适配器（API Key 不进 JS）
 │   │   ├── node/                 # 文件系统 + Shell 工具适配器
+│   │   ├── channels/             # 各 IM 平台适配器（feishu / dingtalk / qq / telegram / wecom / webchat）
 │   │   ├── mcp/                  # MCP 传输层（stdio、HTTP）
+│   │   ├── memory/               # 记忆存储、向量检索与演化
 │   │   └── storage/              # FSStore + SQLiteStore
-│   ├── ui/                       # WebView 界面（聊天、设置、Markdown）
+│   ├── ui/                       # WebView 界面（chat.ts、settings.ts、markdown.ts、artifactCards.ts、evolutionDashboard.ts、engineHost.ts 等）
 │   └── shared/                   # 共享类型、Prompt 组装、observability、i18n、记忆
 │       ├── PromptAssembler.ts    # GUI / CLI / Harness 统一 Prompt 编译器
 │       ├── adaptiveControl.ts     # 从环境/证据选择运行时策略
@@ -388,9 +397,11 @@ pure/
 │   │   └── codingAgentExecutor.ts # provider-backed CodingAgent executor
 ├── evals/                        # 评测协议与基线文档
 ├── src-tauri/                    # Rust / Tauri 后端
-│   ├── src/                      # IPC 命令、会话管理器
-│   └── tauri.conf.json           # 应用配置 + 更新密钥
-├── scripts/                      # 构建、签名、部署脚本
+│   ├── src/                      # IPC 命令、会话管理器、沙箱与路径策略
+│   └── tauri.conf.json           # 应用配置 + 更新签名公钥
+├── services/update-relay/        # 自动更新中继服务（Vercel）
+├── templates/                    # 内置默认 AGENTS.md 模板（agents:sync 生成默认值）
+├── scripts/                      # 构建、签名、部署脚本与约定检查
 ├── docs/                         # 设计文档与蓝图（索引 docs/README.md；被取代文档在 docs/archive/）
 └── CHANGELOG.md                  # 按产品线的发布说明
 ```

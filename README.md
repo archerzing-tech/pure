@@ -372,16 +372,19 @@ The agent core runs in TypeScript inside the WebView. Rust (Tauri) provides OS-l
 ```
 pure/
 ├── src/
-│   ├── cli.ts                    # CLI entry point (one-shot + REPL)
+│   ├── cli.ts                    # CLI entry point (one-shot + REPL); cliRepl.ts / cliHarness.ts wire interactive mode
 │   ├── engine/                   # Stateless ReAct event loop
 │   │   ├── AgentLoopEngine.ts    # 5-state loop with budget + hooks
 │   │   ├── BudgetManager.ts      # Token/turn/time budget tracking
-│   │   └── FailurePolicy.ts      # Escalating recovery: retry → reflect → stop
+│   │   ├── FailurePolicy.ts      # Escalating recovery: retry → reflect → degrade → stop
+│   │   ├── ToolExecutionCoordinator.ts  # Tool dispatch, concurrency, file locks
+│   │   └── LlmTurnRunner.ts      # Single LLM turn request + stream consumption
 │   ├── harness/                  # Stateful session management
 │   │   ├── Harness.ts            # Session lifecycle + checkpoint persistence
 │   │   ├── ContextEngine.ts      # Automatic/manual context compaction
 │   │   ├── StateManager.ts       # Checkpoint save/restore
-│   │   └── StreamManager.ts      # Token streaming + UI rendering
+│   │   ├── StreamManager.ts      # Token streaming + UI rendering
+│   │   └── LessonReflector.ts    # Lesson extraction, review, persistence
 │   ├── coding-agent/             # Application layer
 │   │   ├── CodingAgent.ts        # Main agent assembler
 │   │   ├── Planner.ts            # Intent/risk analysis + plan generation
@@ -389,14 +392,20 @@ pure/
 │   │   ├── PermissionManager.ts  # YOLO / NORMAL / PLAN modes
 │   │   ├── Verifier.ts           # Output verification
 │   │   └── SubagentOrchestrator.ts  # Parallel subagent spawning
+│   ├── tools/                    # Built-in tool implementations (browser, git, web search, public APIs) + tool runtime
+│   ├── channels/                 # IM gateway (Feishu / DingTalk / QQ / Telegram / WeCom / WebChat), rendering, remote control
+│   ├── evolution/                # Self-evolution orchestration (sleep-time cycles, trace, host glue)
 │   ├── character/                # Personality system (Character Core → behavior/speech projections)
-│   ├── adapter/                  # I/O adapters (LLM, tools, storage, MCP)
+│   ├── adapter/                  # I/O adapters (LLM, tools, storage, MCP, channels, memory)
 │   │   ├── openai/               # OpenAI-compatible API adapter
 │   │   ├── deepseek/             # DeepSeek Anthropic-style adapter
+│   │   ├── rust/                 # Rust relay LLM adapter (API keys stay out of JS)
 │   │   ├── node/                 # File system + shell tool adapter
+│   │   ├── channels/             # Per-platform IM adapters (feishu / dingtalk / qq / telegram / wecom / webchat)
 │   │   ├── mcp/                  # MCP transport (stdio, HTTP)
+│   │   ├── memory/               # Memory stores, vector search, evolution
 │   │   └── storage/              # FSStore + SQLiteStore
-│   ├── ui/                       # WebView UI (chat, settings, markdown)
+│   ├── ui/                       # WebView UI (chat.ts, settings.ts, markdown.ts, artifactCards.ts, evolutionDashboard.ts, engineHost.ts, …)
 │   └── shared/                   # Shared types, prompt assembly, observability, i18n, memory
 │       ├── PromptAssembler.ts    # Unified GUI / CLI / Harness prompt compiler
 │       ├── adaptiveControl.ts     # Runtime strategy selection from environment/evidence
@@ -410,9 +419,11 @@ pure/
 │   │   └── codingAgentExecutor.ts # Provider-backed CodingAgent executor
 ├── evals/                        # Evaluation protocol and baseline documentation
 ├── src-tauri/                    # Rust / Tauri backend
-│   ├── src/                      # IPC commands, session manager
-│   └── tauri.conf.json           # App config + updater keys
-├── scripts/                      # Build, sign, deploy scripts
+│   ├── src/                      # IPC commands, session manager, sandbox and path policy
+│   └── tauri.conf.json           # App config + updater signing public key
+├── services/update-relay/        # Update relay service (Vercel)
+├── templates/                    # Built-in default AGENTS.md template (agents:sync generates defaults)
+├── scripts/                      # Build, sign, deploy scripts and convention checks
 ├── docs/                         # Design docs & blueprints — index at docs/README.md; superseded docs in docs/archive/
 └── CHANGELOG.md                  # Release notes by product line
 ```
