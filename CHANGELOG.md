@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.14
+
+**UI 令牌化：字号/间距/圆角/行高/z-index/状态色收拢为变量，外观页的字号与密度设置全站生效**
+
+界面样式里字号、间距、圆角、行高、层级和状态色此前散落为写死的数值，导致外观页改字号或密度只影响少数元素，圆角与行高各写各的、同一种状态色在多处各配一份。这次不改用户看到的外观，只把重复的写法收拢成变量：三份样式表里的 font-size、padding/margin/gap、border-radius、等宽字体栈、焦点环阴影、line-height、z-index 与重复状态色统一走令牌，默认档数值与改前完全一致；字号与间距以 --font-size / --spacing 为基准等比缩放，三档字号与密度设置从此全局生效。行高 14 种归并为 5 档（1 / 1.3 / 1.45 / 1.5 / 1.6），部分值合并后有轻微视觉变化；z-index 只换成令牌、数值不变；语法高亮、终端配色与一次性组件色值保留。
+
+同时处理审计中的一致性问题：hover 规则统一收进 @media (hover: hover)，触屏不再留下粘滞悬停态；补 :focus-visible 零优先级兜底环，键盘焦点在自定义控件上可见；正文加 overflow-wrap: break-word，长链接与长词不再撑破布局；平台差异只保留 critical.css 的 Windows 分支，macOS 的共用基准加注释说明。清理 11 处指向未定义变量的引用，收为既有令牌（--agent-host-bottom 与 --paint-aspect 由 JS 运行时注入，保留 fallback）；约定检查新增 5 条 CSS 令牌规则（字号、间距、圆角、行高、z-index），防止写死像素回潮。附设计记录 docs/gui-slot-design-2026-12.md，settings.ts 的 bindActions 按页拆为 11 个方法。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun test src/ui/__tests__`（2044 pass / 2 skip / 0 fail）、`vite build`、`scripts/e2e-evolution-dashboard.ts` 通过；字号与密度设置用 CDP 读数确认计算值随设置变化，未逐页目视界面，行高档位归并与深色主题状态色建议在应用内确认。
+
 ## v4.13.13
 
 **README 使用说明前置：下载、LLM 配置、搜索 Key 申请成为开篇四步；右侧边栏展开时收起钮保持高亮**
