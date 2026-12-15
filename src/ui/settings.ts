@@ -90,26 +90,16 @@ import {
   OPENROUTER_PRESET,
   NVIDIA_PRESET,
   nextCustomProviderId,
-  promptBudgetDefaultFor,
   PROVIDERS,
   protocolForURL,
   providerDef,
   providerOverrideFor,
+  validateCustomProviderId,
   resolveProviderProtocol,
   type CustomProvider,
   type LLMProtocol,
   type ReasoningEffortSetting,
 } from '../shared/providers';
-/** Compact integer form for budget placeholders ("1M", "262k", "33k") —
- * short enough that "262k tok" fits the narrow budget column. */
-function compactBudgetTokens(n: number): string {
-  if (n >= 1_000_000) {
-    const m = n / 1_000_000;
-    return `${m >= 10 ? Math.round(m) : Math.round(m * 10) / 10}M`;
-  }
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
-}
 import { composeProxyUrl, effectiveProxyUrl, isUsableProxyUrl, normalizeProxyConfig, normalizeProxyList, parseProxyUrl, proxyUrlWithAuth } from '../shared/proxy';
 import { probeLlmEndpoint } from '../shared/llmProbe';
 import { probeModelCapability, probedCapabilityKey } from '../shared/capabilityProbe';
@@ -126,6 +116,7 @@ import {
   persistConfig,
   SCRAPLING_MCP_PRESET,
   revokeCustomSecretFromRust,
+  renameCustomSecretInRust,
   revokeSecretFromRust,
   storeCustomSecretInRust,
   storeSecretInRust,
@@ -180,17 +171,6 @@ function abortSignal(ms: number): AbortSignal {
   const ctrl = new AbortController();
   setTimeout(() => ctrl.abort(), ms);
   return ctrl.signal;
-}
-
-/** Parse a token-limit input (Settings → LLM → Token limits / model rows).
- *  Blank or invalid means "not set" → undefined so the provider/model default
- *  applies; otherwise a positive integer (floored, so "4096.9" keeps 4096). */
-function optionalTokenLimit(raw: string | undefined | null): number | undefined {
-  const text = (raw ?? '').trim();
-  if (!text) return undefined;
-  const value = Number(text);
-  if (!Number.isFinite(value) || value < 1) return undefined;
-  return Math.floor(value);
 }
 
 // Shared throttle for system-proxy detection: app start fetches once (Rust
@@ -855,6 +835,11 @@ export class SettingsPanel {
     // Enter in a model row commits the typed id / name (add or rename).
     llmGrid?.addEventListener('keydown', (event) => {
       const input = event.target as HTMLInputElement;
+      if (input?.id === 'cfg-provider-id' && event.key === 'Enter') {
+        event.preventDefault();
+        this.commitProviderIdChange(input.value);
+        return;
+      }
       if (input && (input.classList.contains('llm-model-row-id') || input.classList.contains('llm-model-row-name')) && event.key === 'Enter') {
         event.preventDefault();
         this.commitModelRows();
@@ -871,6 +856,10 @@ export class SettingsPanel {
         this.debouncedAutoSave();
         return;
       }
+      if (el.id === 'cfg-provider-id') {
+        this.validateProviderIdInput(el);
+        return;
+      }
       if (el.id === 'cfg-custom-name-edit' || el.id === 'cfg-baseurl' || el.id === 'cfg-imagegen-model') {
         this.debouncedAutoSave();
       }
@@ -882,14 +871,13 @@ export class SettingsPanel {
     });
     llmGrid?.addEventListener('change', (event) => {
       const el = event.target as HTMLInputElement;
-      if (el.id === 'cfg-imagegen') this.autoSave();
-      // API Key 必须/非必须 toggle：翻转标签文案 + 走保存（非必须状态影响
-      // 模型列表装配，保存后下拉即时即真）。
-      if (el.id === 'cfg-key-optional') {
-        const label = document.getElementById('cfg-keyreq-label');
-        if (label) label.textContent = t(el.checked ? 'llm.apiKey.optional' : 'llm.apiKey.required');
-        this.autoSave();
+      if (el.id === 'cfg-provider-id') {
+        this.commitProviderIdChange(el.value);
+        return;
       }
+      if (el.id === 'cfg-imagegen') this.autoSave();
+      // API Key 要求两段式选择：选中项即落盘语义（无需 Key → keyRequired=false）。
+      if (el.name === 'cfg-keyreq') this.autoSave();
       // Default-model radio inside a row → commit the selection.
       if (el.classList.contains('llm-model-row-radio')) this.commitModelRows();
       // Reasoning-effort select on a model row → immediate save (discrete
@@ -1737,6 +1725,16 @@ export class SettingsPanel {
 
   /** 保存 button: flush, collapse, toast. */
   private saveAndCollapsePanel(): void {
+    const idInput = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
+    if (idInput && !idInput.readOnly) {
+      this.commitProviderIdChange(idInput.value);
+      const fresh = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
+      const error = this.providerIdValidationError(fresh?.value ?? '');
+      if (error) {
+        this.renderProviderIdError(error);
+        return;
+      }
+    }
     this.flushAutoSave();
     this.editingProvider = null;
     this.renderProviderGrid();
@@ -1841,12 +1839,15 @@ export class SettingsPanel {
     const savedKey = isTauriRuntime() && (customEntry?.hasApiKey === true || override?.hasApiKey === true || (id === cfg.provider && cfg.hasApiKey === true));
     const imageGen = customEntry?.imageGen === true;
     const imageGenModel = customEntry?.imageGenModel ?? '';
-    // API Key 必须/非必须（2026-11-10）：显式 keyRequired=false，或本地预设/
-    // loopback 端点（天生免 key）→ 非必须。非必须 = 无 key 也进模型列表、
-    // 可发起回合（请求不带鉴权头）——判据与 providerKeyOptional 同源。
-    const keyOptional = customEntry
-      ? (customEntry.keyRequired === false || customEntry.local === true || isLocalEndpoint(customEntry.baseURL))
-      : (override?.keyRequired === false || isLocalEndpoint(baseURL) || isLocalEndpoint(def?.baseURL ?? ''));
+    // API Key 要求（2026-12-15 改为两段式选择，取代反直觉的开关）：
+    // 本地预设/loopback 端点天生免 key，控件锁定在「无需 Key」；其余由用户
+    // 显式选 keyRequired=false，缺省 = 需要 Key。判据与 providerKeyOptional 同源。
+    const autoKeyless = customEntry
+      ? (customEntry.local === true || isLocalEndpoint(customEntry.baseURL))
+      : (isLocalEndpoint(baseURL) || isLocalEndpoint(def?.baseURL ?? ''));
+    const keyOptional = autoKeyless || (customEntry
+      ? customEntry.keyRequired === false
+      : override?.keyRequired === false);
     const keyPlaceholder = savedKey
       ? t('llm.apiKey.savedPlaceholder')
       // 非必须（toggle / local 标记 / loopback URL）→ key 可留空。
@@ -1859,6 +1860,7 @@ export class SettingsPanel {
     const namePlaceholder = custom ? t('llm.custom.name.ph') : t('llm.panel.name.placeholder');
     const savedProtocol: LLMProtocol = customEntry?.protocol ?? override?.protocol ?? 'auto';
     const protocolOptions: LLMProtocol[] = ['auto', 'openai', 'anthropic'];
+    const idEditable = !!customEntry && !def;
     return `<div class="llm-provider-panel" data-provider="${escapeHtml(id)}">
       <div class="llm-provider-panel-head">
         <span class="provider-card-mark ${markClass}">${escapeHtml(mark)}</span>
@@ -1869,9 +1871,12 @@ export class SettingsPanel {
       </div>
       <div class="llm-provider-panel-body">
         <div class="llm-form-row">
-          <label class="llm-form-label" for="cfg-provider-id" data-i18n="llm.panel.id" data-i18n-title="llm.panel.id.hint" title="直连例外等场景使用的机器标识，点击复制">供应商 ID</label>
+          <label class="llm-form-label" for="cfg-provider-id" data-i18n="llm.panel.id" data-i18n-title="${idEditable ? 'llm.panel.id.editableHint' : 'llm.panel.id.hint'}" title="${idEditable ? t('llm.panel.id.editableHint') : t('llm.panel.id.hint')}">供应商 ID</label>
           <div class="llm-form-input-group">
-            <input id="cfg-provider-id" class="setting-input llm-form-input" type="text" value="${escapeHtml(id)}" readonly aria-label="${t('llm.panel.id')}" />
+            <div class="llm-provider-id-wrap">
+              <input id="cfg-provider-id" class="setting-input llm-form-input" type="text" value="${escapeHtml(id)}" ${idEditable ? '' : 'readonly'} placeholder="${idEditable ? escapeHtml(t('llm.panel.id.placeholder')) : ''}" autocomplete="off" aria-label="${t('llm.panel.id')}" aria-describedby="cfg-provider-id-error" />
+              <span id="cfg-provider-id-error" class="setting-hint llm-id-error" role="alert" hidden></span>
+            </div>
             <button id="cfg-copy-provider-id" class="setting-icon-btn" type="button" data-copy-provider-id="${escapeHtml(id)}" data-i18n-title="llm.card.id.copy" title="复制供应商 ID（用于代理直连例外）" aria-label="${t('llm.card.id.copy')}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><use href="#icon-copy"/></svg></button>
           </div>
         </div>
@@ -1899,12 +1904,20 @@ export class SettingsPanel {
         <div class="llm-form-row">
           <label class="llm-form-label" for="cfg-apikey" data-i18n="llm.apiKey">API Key</label>
           <div class="llm-form-input-group">
-            <input id="cfg-apikey" class="setting-input llm-form-input" type="password" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="off" />
-            <button id="cfg-toggle-key" class="setting-icon-btn" type="button" data-i18n-title="llm.apiKey.toggle" title="Toggle visibility"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <span class="llm-keyreq" data-i18n-title="llm.apiKey.keyReq.hint" title="关闭 = 必须（没配 key 不进模型列表）；打开 = 非必须（没有 key 也能用，请求不带鉴权头）">
-              <span class="setting-hint llm-keyreq-label" id="cfg-keyreq-label">${t(keyOptional ? 'llm.apiKey.optional' : 'llm.apiKey.required')}</span>
-              <label class="toggle"><input type="checkbox" id="cfg-key-optional" ${keyOptional ? 'checked' : ''} aria-label="${t('llm.apiKey.keyReq.hint')}" /><span class="toggle-slider"></span></label>
-            </span>
+            <div class="llm-key-input-wrap">
+              <input id="cfg-apikey" class="setting-input llm-form-input" type="password" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="off" />
+              <button id="cfg-toggle-key" class="setting-icon-btn" type="button" data-i18n-title="llm.apiKey.toggle" title="Toggle visibility"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+            <div class="llm-keyreq${autoKeyless ? ' is-locked' : ''}" role="radiogroup" aria-label="${t('llm.apiKey.keyReq.label')}" title="${t('llm.apiKey.keyReq.hint')}">
+              <label class="llm-keyreq-opt">
+                <input type="radio" name="cfg-keyreq" value="required" ${keyOptional ? '' : 'checked'} ${autoKeyless ? 'disabled' : ''} />
+                <span>${t('llm.apiKey.required')}</span>
+              </label>
+              <label class="llm-keyreq-opt">
+                <input type="radio" name="cfg-keyreq" value="optional" ${keyOptional ? 'checked' : ''} ${autoKeyless ? 'disabled' : ''} />
+                <span>${t('llm.apiKey.optional')}</span>
+              </label>
+            </div>
             <button id="cfg-test-conn-btn" class="setting-btn llm-test-conn-btn" type="button" data-i18n="llm.connection.verify">连通性验证</button>
           </div>
         </div>
@@ -4346,13 +4359,18 @@ export class SettingsPanel {
     else delete entry.protocol;
     // Raw key from the field; autoSave() scrubs/redirects it per platform.
     entry.apiKey = (document.getElementById('cfg-apikey') as HTMLInputElement | null)?.value.trim() ?? '';
-    // API Key 必须/非必须：勾选 = 非必须（keyRequired=false）；不勾 = 必须
-    // （缺省，本地预设/loopback 天生非必须，无需写字段）。
-    const keyOptionalToggle = document.getElementById('cfg-key-optional') as HTMLInputElement | null;
-    if (keyOptionalToggle?.checked === true) entry.keyRequired = false;
+    // API Key 要求：选「无需 Key」= keyRequired=false；选「需要 Key」= 删字段
+    // （缺省，本地预设/loopback 由判据兜底）。
+    if (this.isKeyRequirementOptionalSelected()) entry.keyRequired = false;
     else delete entry.keyRequired;
     list[idx] = entry;
     return list;
+  }
+
+  /** 当前面板的 API Key 要求选择：true = 无需 Key（keyRequired=false）。 */
+  private isKeyRequirementOptionalSelected(): boolean {
+    const radio = document.querySelector<HTMLInputElement>('input[name="cfg-keyreq"][value="optional"]');
+    return radio?.checked === true;
   }
 
   /**
@@ -4380,9 +4398,8 @@ export class SettingsPanel {
     if (baseURL) next.baseURL = baseURL; else delete next.baseURL;
     // Wire protocol: 'auto' clears the override so URL detection takes over.
     if (protocol && protocol !== 'auto') next.protocol = protocol; else delete next.protocol;
-    // API Key 必须/非必须（与 custom 表单同款 toggle）：勾选 = 非必须。
-    const keyOptionalToggle = document.getElementById('cfg-key-optional') as HTMLInputElement | null;
-    if (keyOptionalToggle?.checked === true) next.keyRequired = false;
+    // API Key 要求（与 custom 表单同款两段式选择）。
+    if (this.isKeyRequirementOptionalSelected()) next.keyRequired = false;
     else delete next.keyRequired;
     out[editing] = next;
     return out;
@@ -4505,20 +4522,18 @@ export class SettingsPanel {
   private readModelRowsFromDom(): {
     models: string[];
     names: Record<string, string>;
-    budgets: Record<string, { contextWindowTokens?: number; outputReserveTokens?: number; reasoningEffort?: ReasoningEffortSetting }>;
+    budgets: Record<string, { reasoningEffort?: ReasoningEffortSetting }>;
     defaultModel: string;
   } {
     const list = document.getElementById('cfg-model-list');
     const rows = list ? [...list.querySelectorAll<HTMLElement>('.llm-model-row')] : [];
     const models: string[] = [];
     const names: Record<string, string> = {};
-    const budgets: Record<string, { contextWindowTokens?: number; outputReserveTokens?: number; reasoningEffort?: ReasoningEffortSetting }> = {};
+    const budgets: Record<string, { reasoningEffort?: ReasoningEffortSetting }> = {};
     let defaultModel = '';
     for (const row of rows) {
       const idInput = row.querySelector<HTMLInputElement>('.llm-model-row-id');
       const nameInput = row.querySelector<HTMLInputElement>('.llm-model-row-name');
-      const contextInput = row.querySelector<HTMLInputElement>('.llm-model-row-context');
-      const outputInput = row.querySelector<HTMLInputElement>('.llm-model-row-output');
       const reasoningSelect = row.querySelector<HTMLSelectElement>('.llm-model-row-reasoning');
       const radio = row.querySelector<HTMLInputElement>('.llm-model-row-radio');
       const id = (idInput?.value ?? '').trim();
@@ -4526,17 +4541,11 @@ export class SettingsPanel {
       if (!models.includes(id)) models.push(id);
       const name = (nameInput?.value ?? '').trim();
       if (name) names[id] = name;
-      const contextWindowTokens = optionalTokenLimit(contextInput?.value);
-      const outputReserveTokens = optionalTokenLimit(outputInput?.value);
+      // 输入/输出 token 上限由模型能力清单与端点探测自动给出（2026-12-15：
+      // 取消 UI 手填，避免旧的手填值继续覆盖最优默认值）；这里只保留推理强度。
       // '' = 自动 (the 2026+ name pattern decides) — nothing to persist.
       const reasoningEffort = (reasoningSelect?.value ?? '') as ReasoningEffortSetting | '';
-      if (contextWindowTokens !== undefined || outputReserveTokens !== undefined || reasoningEffort) {
-        budgets[id] = {
-          contextWindowTokens,
-          outputReserveTokens,
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-        };
-      }
+      if (reasoningEffort) budgets[id] = { reasoningEffort };
       if (radio?.checked) defaultModel = id;
     }
     return { models, names, budgets, defaultModel };
@@ -4564,32 +4573,26 @@ export class SettingsPanel {
     const hidden = document.getElementById('cfg-model') as HTMLInputElement | null;
     if (hidden) hidden.value = defaultModel;
     list.hidden = false;
-    list.innerHTML = rows.map((model, i) => this.modelRowHtml(model, i, defaultModel, models.length, names, budgets, provider)).join('');
+    list.innerHTML = rows.map((model, i) => this.modelRowHtml(model, i, defaultModel, models.length, names, budgets)).join('');
     applyTranslations();
   }
 
   /** One editable model row: radio (set default) + id input + optional name
-   *  input + a remove × button. An empty id is an add-slot (no × button). */
+   *  input + reasoning-effort select + a remove × button. An empty id is an
+   *  add-slot (no × button). Token limits are NOT editable: they follow the
+   *  model capability manifest / endpoint probe automatically. */
   private modelRowHtml(
     model: string,
     i: number,
     defaultModel: string,
     modelCount: number,
     names: Record<string, string>,
-    budgets: Record<string, { contextWindowTokens?: number; outputReserveTokens?: number; reasoningEffort?: ReasoningEffortSetting }>,
-    provider: string,
+    budgets: Record<string, { reasoningEffort?: ReasoningEffortSetting }>,
   ): string {
     const isDefault = !!model && model === defaultModel;
     const canRemove = !!model && modelCount > 1;
     const budget = model ? budgets[model] ?? {} : {};
-    // Blank = the family maximum: the placeholder shows the ACTUAL default
-    // number (with unit) so "auto" is never a guess. Unknown models show the
-    // conservative fallback instead of a fabricated ceiling.
-    const budgetDefaults = promptBudgetDefaultFor(provider, model);
-    const ctxDefault = `${compactBudgetTokens(budgetDefaults.contextWindowTokens)} tok`;
-    const outDefault = `${compactBudgetTokens(budgetDefaults.outputReserveTokens)} tok`;
-    const budgetHint = t('llm.budget.defaultHint');
-    // Reasoning effort lives on the MODEL row, same as the budgets:
+    // Reasoning effort lives on the MODEL row:
     // '' (auto) → the 2026+ pattern decides then medium; a concrete level
     // forces it; 'off' never sends the parameter.
     const reasoning = (model ? budget.reasoningEffort ?? '' : '') as ReasoningEffortSetting | '';
@@ -4600,9 +4603,7 @@ export class SettingsPanel {
       <input type="radio" name="cfg-model-default" class="llm-model-row-radio" data-radio-row="${i}" ${isDefault ? 'checked' : ''} title="${t('llm.model.setDefault')}" aria-label="${t('llm.model.setDefault')}" />
       <input class="setting-input llm-model-row-id" data-row-id="${i}" type="text" value="${escapeHtml(model)}" placeholder="${t('llm.model.idPlaceholder')}" autocomplete="off" />
       <input class="setting-input llm-model-row-name" data-row-name="${i}" type="text" value="${escapeHtml(model ? (names[model] ?? '') : '')}" placeholder="${t('llm.model.namePlaceholder')}" autocomplete="off" />
-      <input class="setting-input llm-model-row-budget llm-model-row-context" data-row-context="${i}" type="number" min="1" step="1" value="${budget.contextWindowTokens ?? ''}" placeholder="${ctxDefault}" title="${budgetHint}" inputmode="numeric" aria-label="${t('llm.budget.context')}" />
-      <input class="setting-input llm-model-row-budget llm-model-row-output" data-row-output="${i}" type="number" min="1" step="1" value="${budget.outputReserveTokens ?? ''}" placeholder="${outDefault}" title="${budgetHint}" inputmode="numeric" aria-label="${t('llm.budget.output')}" />
-      <select class="setting-select llm-model-row-budget llm-model-row-reasoning" data-row-reasoning="${i}" title="${reasoningTitle}" aria-label="${reasoningTitle}">
+      <select class="setting-select llm-model-row-reasoning" data-row-reasoning="${i}" title="${reasoningTitle}" aria-label="${reasoningTitle}">
         ${reasoningOption('', t('llm.model.reasoning.auto'))}
         ${reasoningOption('low', t('llm.model.reasoning.low'))}
         ${reasoningOption('medium', t('llm.model.reasoning.medium'))}
@@ -4644,6 +4645,107 @@ export class SettingsPanel {
     this.renderModelList(provider);
     this.renderDefaultBar();
     if (defaultMoved) this.toast(t('llm.custom.defaultChanged').replace('{m}', nextDefault));
+  }
+
+  // ── 自定义供应商 ID 编辑与唯一性校验 ──
+
+  /** 当前输入值对应的校验错误（null = 可保存）。 */
+  private providerIdValidationError(raw: string): 'empty' | 'duplicate' | null {
+    const cfg = loadConfig() ?? defaults();
+    const result = validateCustomProviderId(raw, cfg.customProviders ?? [], this.editingProvider ?? undefined);
+    return result.ok ? null : result.reason;
+  }
+
+  /** 把校验结果画到 ID 输入框与行内错误提示上。 */
+  private renderProviderIdError(error: 'empty' | 'duplicate' | null): void {
+    const input = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
+    const errorEl = document.getElementById('cfg-provider-id-error');
+    input?.classList.toggle('llm-id-invalid', !!error);
+    input?.setAttribute('aria-invalid', error ? 'true' : 'false');
+    if (errorEl) {
+      errorEl.hidden = !error;
+      errorEl.textContent = error === 'empty'
+        ? t('llm.panel.id.error.empty')
+        : error === 'duplicate'
+          ? t('llm.panel.id.error.duplicate')
+          : '';
+    }
+  }
+
+  private validateProviderIdInput(input: HTMLInputElement): void {
+    this.renderProviderIdError(this.providerIdValidationError(input.value));
+  }
+
+  /** 提交编辑后的供应商 ID：校验通过才落盘并迁移所有引用；非法时保留旧配置。 */
+  private commitProviderIdChange(raw: string): void {
+    const oldId = this.editingProvider || '';
+    const cfg = loadConfig() ?? defaults();
+    const entry = customProviderFor(cfg.customProviders ?? [], oldId);
+    if (!entry || providerDef(oldId)) return;
+    const result = validateCustomProviderId(raw, cfg.customProviders ?? [], oldId);
+    if (!result.ok) {
+      this.renderProviderIdError(result.reason);
+      return;
+    }
+    if (result.id === oldId) {
+      const input = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
+      if (input) input.value = oldId;
+      this.renderProviderIdError(null);
+      return;
+    }
+    // 先把其他字段的防抖保存冲刷到旧 ID 名下，再改名。
+    this.flushAutoSave();
+    this.renameCustomProvider(oldId, result.id);
+  }
+
+  /** 自定义供应商改名：更新条目 id，并同步活跃供应商、代理直连、探测缓存与密钥槽。 */
+  private renameCustomProvider(oldId: string, newId: string): void {
+    const prev = loadConfig() ?? defaults();
+    const entry = customProviderFor(prev.customProviders ?? [], oldId);
+    if (!entry) return;
+    const customProviders = (prev.customProviders ?? []).map(p => p.id === oldId ? { ...p, id: newId } : p);
+    const capabilityProbes = prev.capabilityProbes
+      ? Object.fromEntries(Object.entries(prev.capabilityProbes).map(([key, value]) => [
+          key.startsWith(`${oldId}::`) ? `${newId}${key.slice(oldId.length)}` : key,
+          value,
+        ]))
+      : undefined;
+    const bypassProviders = prev.proxy?.bypassProviders?.map(id => id === oldId ? newId : id);
+    const providerModels = { ...(prev.providerModels ?? {}) };
+    if (providerModels[oldId]) {
+      providerModels[newId] = providerModels[oldId];
+      delete providerModels[oldId];
+    }
+    const providerModelNames = { ...(prev.providerModelNames ?? {}) };
+    if (providerModelNames[oldId]) {
+      providerModelNames[newId] = providerModelNames[oldId];
+      delete providerModelNames[oldId];
+    }
+    const next: PureConfig = {
+      ...prev,
+      customProviders,
+      provider: prev.provider === oldId ? newId : prev.provider,
+      providerModels,
+      providerModelNames,
+      ...(capabilityProbes ? { capabilityProbes } : {}),
+      ...(bypassProviders ? { proxy: { ...prev.proxy, bypassProviders } } : {}),
+    };
+    persistConfig(next);
+    invalidateConfigCache();
+    if (isTauriRuntime() && entry.hasApiKey) {
+      void renameCustomSecretInRust(oldId, newId);
+    }
+    this.editingProvider = newId;
+    // 当前面板原地更新引用，不重绘整张网格（避免丢掉正在操作的表单焦点）。
+    const panel = document.querySelector<HTMLElement>('.llm-provider-panel');
+    if (panel) panel.dataset.provider = newId;
+    const copyBtn = document.getElementById('cfg-copy-provider-id') as HTMLButtonElement | null;
+    if (copyBtn) copyBtn.dataset.copyProviderId = newId;
+    const input = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
+    if (input) input.value = newId;
+    this.renderProviderIdError(null);
+    this.renderDefaultBar();
+    this.toast(t('llm.panel.id.renamed').replace('{id}', newId));
   }
 
   /** 全部删除: keep only the default model, drop the rest (rows re-render). */
@@ -4691,7 +4793,7 @@ export class SettingsPanel {
     const row = document.createElement('div');
     row.className = 'llm-model-row';
     row.dataset.row = String(index);
-    row.innerHTML = this.modelRowHtml('', index, '', 0, {}, {}, provider);
+    row.innerHTML = this.modelRowHtml('', index, '', 0, {}, {});
     list.appendChild(row);
     applyTranslations();
     row.querySelector<HTMLInputElement>('.llm-model-row-id')?.focus();
@@ -5067,6 +5169,7 @@ export class SettingsPanel {
     const caretInPanelField = !!activeEl
       && (activeEl.id === 'cfg-baseurl'
         || activeEl.id === 'cfg-custom-name-edit'
+        || activeEl.id === 'cfg-provider-id'
         || activeEl.id === 'cfg-imagegen-model');
     if (this.editingProvider && !caretInRows && !caretInPanelField) {
       // The rebuilt panel renders #cfg-apikey value-less by design (the raw

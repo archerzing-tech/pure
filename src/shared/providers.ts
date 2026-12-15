@@ -491,6 +491,22 @@ export function nextCustomProviderId(
   throw new Error('No available custom provider id');
 }
 
+/** 校验自定义供应商 ID：非空且不与内置或其他自定义供应商重复。
+ *  返回 trim 后的 id，调用方据此落盘。 */
+export function validateCustomProviderId(
+  raw: string,
+  customs: readonly Pick<CustomProvider, 'id'>[] | undefined | null,
+  currentId?: string,
+): { ok: true; id: string } | { ok: false; reason: 'empty' | 'duplicate' } {
+  const id = raw.trim();
+  if (!id) return { ok: false, reason: 'empty' };
+  if (isProviderId(id)) return { ok: false, reason: 'duplicate' };
+  if ((customs ?? []).some((provider) => provider.id === id && provider.id !== currentId)) {
+    return { ok: false, reason: 'duplicate' };
+  }
+  return { ok: true, id };
+}
+
 /** Find a built-in provider override by id (undefined when absent). */
 export function providerOverrideFor(
   overrides: Record<string, ProviderOverride> | undefined | null,

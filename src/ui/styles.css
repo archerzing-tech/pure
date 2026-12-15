@@ -15577,16 +15577,106 @@ button svg,
   height: 40px;
   width: 40px;
 }
-/* API Key 必须/非必须 toggle（面板 apiKey 行内，紧挨可见性按钮） */
+/* 自定义供应商 ID：可编辑 + 行内唯一性校验错误（2026-12-15）。 */
+.llm-provider-id-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.llm-provider-id-wrap .llm-form-input {
+  width: 100%;
+}
+.llm-id-error {
+  color: var(--danger);
+}
+.setting-input.llm-id-invalid {
+  border-color: var(--danger);
+}
+/* API Key 输入框与可见性按钮融合：眼睛贴在输入框内侧右端（2026-12-15）。 */
+.llm-key-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.llm-key-input-wrap .llm-form-input {
+  width: 100%;
+  padding-right: var(--sp-40);
+}
+.llm-form-input-group .llm-key-input-wrap .setting-icon-btn {
+  position: absolute;
+  right: var(--sp-4);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-xxs);
+}
+/* API Key 要求两段式选择（面板 apiKey 行内）：选中项直接显示当前语义——
+ * 旧开关「关 = 需要 Key」与直觉相反（2026-12-15 替换）。 */
 .llm-keyreq {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-8);
+  gap: var(--sp-2);
   flex: 0 0 auto;
+  height: 40px;
+  padding: var(--sp-3);
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+}
+.llm-keyreq-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
   cursor: pointer;
 }
-.llm-keyreq .llm-keyreq-label {
+.llm-keyreq-opt input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.llm-keyreq-opt span {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--sp-10);
+  border-radius: var(--radius-xxs);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
   white-space: nowrap;
+  transition: background var(--transition), color var(--transition);
+}
+@media (hover: hover) {
+.llm-keyreq-opt:hover input:not(:disabled) + span {
+  background: var(--bg-hover);
+}
+}
+.llm-keyreq-opt input:checked + span {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.llm-keyreq-opt input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.llm-keyreq-opt input:disabled + span {
+  opacity: 0.55;
+}
+.llm-keyreq.is-locked .llm-keyreq-opt {
+  cursor: default;
 }
 .llm-test-conn-btn {
   flex: 0 0 auto;
@@ -15708,28 +15798,12 @@ button svg,
   min-width: 0;
   height: 36px;
 }
-/* Per-model budget columns override the wide .setting-input default with a
-   narrow numeric field; blank = the model's family maximum. The placeholder
-   carries the model's default (its published maximum, with unit) in a compact
-   form ("262k tok") sized to fit the column. */
-.llm-model-row-budget {
-  flex: 0 0 96px;
-  width: 96px;
-  min-width: 0;
-  height: 36px;
-  padding: var(--sp-4) var(--sp-8);
-  text-align: right;
-}
-.llm-model-row-budget::placeholder {
-  font-size: var(--fs-10);
-  letter-spacing: -0.01em;
-  opacity: 0.75;
-}
-/* Reasoning-effort select rides the budget column sizing but a touch narrower,
-   left-aligned text (it's a word, not a number). */
+/* Reasoning-effort select: compact column, left-aligned text (it's a word).
+   Token limits are automatic and no longer have input columns (2026-12-15). */
 .llm-model-row-reasoning {
   flex: 0 0 72px;
   width: 72px;
+  height: 36px;
   padding: var(--sp-4) var(--sp-4);
   font-size: var(--fs-11);
   text-align: left;

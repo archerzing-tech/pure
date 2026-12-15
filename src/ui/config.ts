@@ -8,7 +8,7 @@ import { isTauriRuntime, loadTauriCore } from '../shared/tauri';
 import { isWindowsPlatform } from '../shared/backgroundCommand';
 import { SECRET_KEY } from '../adapter/rust/RustLLMAdapter';
 import { DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from './autoContinue';
-import { customProviderFor, defaultModelFor, isProviderId, providerDef, providerOverrideFor, PROVIDERS, isLocalEndpoint, type CustomProvider, type ProviderId, type ProviderOverride } from '../shared/providers';
+import { customProviderFor, defaultModelFor, isProviderId, providerDef, providerOverrideFor, PROVIDERS, isLocalEndpoint, type CustomProvider, type ProviderId, type ProviderOverride, type ReasoningEffortSetting } from '../shared/providers';
 import type { ProbedCapability } from '../shared/capabilityProbe';
 import type { EvolutionConfig } from '../adapter/memory/evolution';
 import type { HubSkill } from './skillHub';
@@ -1078,6 +1078,7 @@ export function loadConfig(): PureConfig | null {  if (configCache !== undefined
         cfg.configVersion = 18;
         needsPersist = true;
       }
+      if (scrubLegacyModelTokenBudgets(cfg)) needsPersist = true;
       if (isTauriRuntime() && cfg.apiKey) {
         // Legacy migration: move a key previously persisted to localStorage
         // into Rust secrets, then scrub it.
@@ -1112,6 +1113,43 @@ export function loadConfig(): PureConfig | null {  if (configCache !== undefined
   }
   configCache = null;
   return null;
+}
+
+/** 2026-12-15：token 上限改由模型能力清单/端点探测自动给出，UI 不再提供手填。
+ *  旧版 UI 写进 modelBudgets 的窗口/输出值会继续覆盖最优默认值，这里清掉它们，
+ *  保留同区的 reasoningEffort。返回是否真的改了配置（决定是否需要回写）。 */
+interface StoredModelBudget {
+  contextWindowTokens?: number;
+  outputReserveTokens?: number;
+  safetyMarginTokens?: number;
+  reasoningEffort?: ReasoningEffortSetting;
+}
+
+function scrubModelBudgets(owner: { modelBudgets?: Record<string, StoredModelBudget> }): boolean {
+  const budgets = owner.modelBudgets;
+  if (!budgets) return false;
+  let changed = false;
+  const next: Record<string, StoredModelBudget> = {};
+  for (const [model, budget] of Object.entries(budgets)) {
+    if (budget.contextWindowTokens !== undefined || budget.outputReserveTokens !== undefined) changed = true;
+    const { contextWindowTokens: _ctx, outputReserveTokens: _out, ...rest } = budget;
+    if (rest.reasoningEffort !== undefined || rest.safetyMarginTokens !== undefined) next[model] = rest;
+  }
+  if (!changed) return false;
+  if (Object.keys(next).length > 0) owner.modelBudgets = next;
+  else delete owner.modelBudgets;
+  return true;
+}
+
+function scrubLegacyModelTokenBudgets(cfg: PureConfig): boolean {
+  let changed = false;
+  for (const entry of cfg.customProviders ?? []) {
+    if (scrubModelBudgets(entry)) changed = true;
+  }
+  for (const override of Object.values(cfg.providerOverrides ?? {})) {
+    if (scrubModelBudgets(override)) changed = true;
+  }
+  return changed;
 }
 
 /**
@@ -1171,4 +1209,19 @@ export async function storeCustomSecretInRust(id: string, value: string): Promis
 
 export async function revokeCustomSecretFromRust(id: string): Promise<void> {
   await deleteSecretFromRust(customSecretKey(id));
+}
+
+/** 自定义供应商改名时把 Rust 密钥槽从旧 ID 搬到新 ID，避免改名丢 key。 */
+export async function renameCustomSecretInRust(oldId: string, newId: string): Promise<void> {
+  if (!isTauriRuntime() || oldId === newId) return;
+  try {
+    const core = await loadTauriCore();
+    if (!core) return;
+    const value = await core.invoke<string | null>('secret_get', { key: customSecretKey(oldId) });
+    if (!value) return;
+    await core.invoke('secret_set', { key: customSecretKey(newId), value });
+    await core.invoke('secret_delete', { key: customSecretKey(oldId) });
+  } catch (err) {
+    console.warn('[pure] failed to migrate provider secret after rename:', err);
+  }
 }
