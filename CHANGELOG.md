@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.15
+
+**LLM 配置三处收口：Key 要求改两段式选择、模型 token 上限自动取最优、自定义供应商 ID 可改并校验唯一**
+
+API Key 旁原先是一个开关：关闭时写着「必须」，打开才变成「非必须」——「开 = 不需要」与直觉相反，第一次配置容易看反。现改为两段式单选「需要 Key / 无需 Key」，选中的一项直接就是当前语义；本地预设或 loopback 端点天生免 key，控件自动选中「无需 Key」并锁定。眼睛按钮也不再单独占一格，改为贴在输入框内侧右端，点击仍可切换明文/密文。落盘语义不变：无须 Key 写 `keyRequired: false`，需要 Key 删除该字段。
+
+每个模型行的「最大上下文」「最大输出」两个 token 输入框删掉，用户不再需要判断数字。token 上限改为自动取值：优先用内置模型能力清单的族上限，清单无档时用连通性测试从端点探测到的窗口，再退回保守默认值；加载配置时会清掉旧版 UI 留在 `modelBudgets` 里的手填窗口/输出覆盖（保留思考深度），避免旧值继续压过最优默认。模型行只保留模型 ID、可选名称与思考深度。
+
+自定义供应商 ID 仍由系统生成默认值（如 `custom001`），现在允许用户修改；提交时校验非空且不能与内置或其他自定义供应商重复，非法输入会标红并阻止保存。改名成功会同步迁移活跃供应商、代理直连名单、探测缓存、模型列表相关键与桌面端密钥槽，避免改名后配置失联或丢 Key。内置供应商 ID 固定不可改。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun test src/ui/__tests__/configModels.test.ts src/ui/__tests__/modelEditorLayout.test.ts src/ui/__tests__/configMigration.test.ts src/shared/__tests__/providers.test.ts`（135 pass）通过。界面未在本机重新打开查看，建议在设置页确认。
+
 ## v4.13.14
 
 **UI 令牌化：字号/间距/圆角/行高/z-index/状态色收拢为变量，外观页的字号与密度设置全站生效**
