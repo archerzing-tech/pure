@@ -1283,7 +1283,7 @@ describe('subagent card readability', () => {
     // three-character stub of a long research prompt, while the name and the
     // 子 Agent chip are what the header is FOR. A lone agent card keeps it.
     expect(cssRuleBlock(css, `${shared} .tool-row-args {`)).toContain('display: none');
-    expect(cssRuleBlock(css, `${shared} .tool-row-summary {`)).toContain('gap: 5px');
+    expect(cssRuleBlock(css, `${shared} .tool-row-summary {`)).toContain('gap: var(--sp-5)');
   });
 
   it('keeps live rendering and replay on the shared grid class', () => {

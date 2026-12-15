@@ -1,62 +1,62 @@
 /* Plain-language progress lists: no card, border, shadow, tree connector, or nested menu. */
 .plan-text-progress-row {
-  gap: 2px;
-  margin: 2px 0 8px;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 var(--sp-8);
 }
 .plan-progress-text-plan,
 .plan-progress-text-todos {
   width: 100%;
-  padding: 0 2px;
+  padding: 0 var(--sp-2);
   background: transparent;
   border: 0;
   box-shadow: none;
 }
 .plan-progress-text-plan .plan-progress-head {
-  gap: 8px;
-  margin-bottom: 5px;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-5);
 }
 .plan-progress-text-plan .plan-progress-title {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
 }
 .plan-progress-text-plan .plan-progress-count {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .plan-progress-text-plan .plan-progress-activity {
-  margin: 0 0 6px 2px;
+  margin: 0 0 var(--sp-6) var(--sp-2);
   min-height: 17px;
 }
 .plan-progress-text-plan .plan-progress-steps,
 .plan-progress-text-todos {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-2);
 }
 .plan-progress-text-todos {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: var(--sp-8);
+  padding-top: var(--sp-8);
   border-top: 1px solid var(--border-light);
 }
 .plan-progress-todo-title {
-  margin-bottom: 3px;
+  margin-bottom: var(--sp-3);
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--fs-12);
+  line-height: var(--lh-normal);
 }
 .plan-progress-text-plan .plan-progress-steps > .plan-progress-step,
 .plan-progress-text-todos .plan-progress-todo-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--sp-8);
   min-width: 0;
-  padding: 3px 0;
+  padding: var(--sp-3) 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
   font-size: var(--font-size);
-  line-height: 1.55;
+  line-height: var(--lh-relaxed);
 }
 .plan-progress-text-plan .plan-progress-steps > .plan-progress-step-check,
 .plan-progress-text-todos .plan-progress-substep-check {
@@ -67,9 +67,9 @@
   align-items: center;
   justify-content: center;
   color: var(--success);
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 700;
-  line-height: 1;
+  line-height: var(--lh-none);
 }
 .plan-progress-text-plan .plan-progress-steps > .plan-progress-step-num,
 .plan-progress-text-todos .plan-progress-substep-num {
@@ -82,7 +82,7 @@
   color: var(--text-tertiary);
   font-size: var(--font-size);
   font-family: var(--font-mono);
-  line-height: 1;
+  line-height: var(--lh-none);
 }
 .plan-progress-text-plan .plan-progress-step-body,
 .plan-progress-text-todos .plan-progress-substep-body {
@@ -91,9 +91,9 @@
 }
 .plan-progress-text-plan .plan-progress-step-desc,
 .plan-progress-text-todos .plan-progress-substep-desc {
-  margin-left: 6px;
+  margin-left: var(--sp-6);
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .plan-progress-text-plan .plan-progress-steps > .plan-progress-step.active,
 .plan-progress-text-todos .plan-progress-substep.active {
@@ -159,7 +159,7 @@
 .plan-progress-text-plan .plan-progress-activity.is-waiting::before {
   content: '⏸';
   color: #a36f16;
-  font-size: 11px;
+  font-size: var(--fs-11);
   animation: plan-waiting-pulse 1.8s ease-in-out infinite;
 }
 @keyframes plan-waiting-pulse {
@@ -172,7 +172,7 @@
    a place where the flow is waiting for the user to continue. */
 .bubble.plan-pause-message {
   border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) 3px;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) var(--radius-xxs);
   background: color-mix(in srgb, var(--accent-soft) 26%, transparent);
 }
 
@@ -181,8 +181,8 @@
 .plan-pause-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-10);
 }
 
 .plan-pause-actions .plan-pause-action {
@@ -190,11 +190,11 @@
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--accent-soft) 18%, transparent);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
-  line-height: 1;
-  padding: 7px 14px;
-  border-radius: 999px;
+  line-height: var(--lh-none);
+  padding: var(--sp-7) var(--sp-14);
+  border-radius: var(--radius-full);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
@@ -228,7 +228,7 @@
    visible without competing with the assistant's answer. */
 .assessment-flow-row {
   width: 100%;
-  margin: 2px 0 8px;
+  margin: var(--sp-2) 0 var(--sp-8);
 }
 .assessment-flow-card {
   overflow: hidden;
@@ -243,9 +243,9 @@
 .assessment-flow-summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   min-height: 38px;
-  padding: 8px 11px;
+  padding: var(--sp-8) var(--sp-11);
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -262,14 +262,14 @@
   width: 20px;
   height: 20px;
   flex: 0 0 20px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .assessment-flow-title {
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 650;
 }
 .assessment-flow-risk,
@@ -277,9 +277,9 @@
   display: inline-flex;
   align-items: center;
   min-height: 20px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
+  padding: var(--sp-2) var(--sp-7);
+  border-radius: var(--radius-full);
+  font-size: var(--fs-10);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -290,7 +290,7 @@
 }
 .assessment-flow-risk.risk-medium {
   color: #a36f16;
-  background: color-mix(in srgb, #d97706 14%, var(--bg));
+  background: color-mix(in srgb, var(--warning) 14%, var(--bg));
 }
 .assessment-flow-risk.risk-high {
   color: var(--danger);
@@ -306,24 +306,24 @@
 .assessment-flow-chevron {
   flex: 0 0 auto;
   color: var(--text-tertiary);
-  font-size: 16px;
-  line-height: 1;
+  font-size: var(--fs-16);
+  line-height: var(--lh-none);
   transition: transform var(--transition);
 }
 .assessment-flow-card[open] .assessment-flow-chevron {
   transform: rotate(180deg);
 }
 .assessment-flow-body {
-  padding: 0 11px 11px;
+  padding: 0 var(--sp-11) var(--sp-11);
 }
 .assessment-flow-context {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 0 2px 8px;
+  gap: var(--sp-6) var(--sp-14);
+  padding: 0 var(--sp-2) var(--sp-8);
   color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: var(--fs-11);
+  line-height: var(--lh-snug);
 }
 .assessment-flow-impact {
   min-width: 0;
@@ -335,32 +335,32 @@
 }
 .assessment-flow-activity {
   min-height: 18px;
-  padding: 0 2px 8px;
+  padding: 0 var(--sp-2) var(--sp-8);
   color: var(--accent);
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: var(--fs-11);
+  line-height: var(--lh-snug);
 }
 .assessment-flow-activity::before {
   content: '›';
   display: inline-block;
-  margin-right: 5px;
-  font-size: 14px;
+  margin-right: var(--sp-5);
+  font-size: var(--fs-14);
   font-weight: 700;
 }
 .assessment-flow-diagram {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  gap: var(--sp-8);
   align-items: stretch;
 }
 .assessment-flow-node {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 7px;
+  gap: var(--sp-7);
   min-width: 0;
   min-height: 68px;
-  padding: 8px;
+  padding: var(--sp-8);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg) 72%, transparent);
@@ -372,9 +372,9 @@
   position: absolute;
   top: 50%;
   right: -13px;
-  z-index: 1;
+  z-index: var(--z-1);
   color: var(--border);
-  font-size: 13px;
+  font-size: var(--fs-13);
   transform: translateY(-50%);
 }
 .assessment-flow-node-icon {
@@ -387,34 +387,34 @@
   border-radius: 50%;
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
 }
 .assessment-flow-node-body {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-2);
 }
 .assessment-flow-node-label {
   color: inherit;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: var(--fs-11);
+  line-height: var(--lh-tight);
 }
 .assessment-flow-node-description {
   display: -webkit-box;
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 10px;
-  line-height: 1.35;
+  font-size: var(--fs-10);
+  line-height: var(--lh-tight);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 .assessment-flow-node-status {
   margin-top: auto;
   color: inherit;
-  font-size: 10px;
-  line-height: 1.3;
+  font-size: var(--fs-10);
+  line-height: var(--lh-tight);
 }
 .assessment-flow-node.active {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
@@ -424,7 +424,7 @@
 }
 .assessment-flow-node.active .assessment-flow-node-icon {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: var(--focus-ring);
   animation: assessment-flow-pulse 1.5s ease-in-out infinite;
 }
 .assessment-flow-node.done {
@@ -460,12 +460,12 @@
    reply (plan ready → execute). Calm pulse, no spinner — the system is
    paused, not working. */
 .assessment-flow-node.awaiting {
-  border-color: color-mix(in srgb, #d97706 34%, var(--border));
-  background: color-mix(in srgb, #d97706 7%, var(--bg));
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--border));
+  background: color-mix(in srgb, var(--warning) 7%, var(--bg));
   color: #a36f16;
 }
 .assessment-flow-node.awaiting .assessment-flow-node-icon {
-  border-color: color-mix(in srgb, #d97706 45%, var(--border));
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
   animation: assessment-flow-await-pulse 1.8s ease-in-out infinite;
 }
 .assessment-flow-node.awaiting .assessment-flow-node-status {

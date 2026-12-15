@@ -409,9 +409,8 @@ export class SettingsPanel {
     document.getElementById('settings-back-btn')?.addEventListener('click', () => this.close());
   }
 
-  // ── Bind form actions + auto-save ──
-
-  private bindActions() {
+  /** 通用页绑定：更新检查、插话决策日志、工具纠正批准（general 页诊断区）。自 bindActions 原样拆出，行为不变。 */
+  private bindGeneralPage() {
     // Update check
     fetchAndDisplayVersion();
     document.getElementById('cfg-check-updates')?.addEventListener('click', () => checkForUpdatesManual());
@@ -445,11 +444,12 @@ export class SettingsPanel {
       btn.textContent = t('tools.corrections.approved');
       await this.approveToolCorrectionClick(key);
     });
+  }
 
+  /** 通用页存储用量区：临时粘贴文件与地图瓦片缓存的用量刷新与清理。赋值给 this.refreshTmpUsage/refreshMapTileUsage 必须在构造期发生（open() 调用它们）。 */
+  private bindStorageSection() {
     // ── Temp paste files: usage + one-click cleanup (Tauri only) ──
     const tmpUsageEl = document.getElementById('tmp-usage');
-    const tmpDaysEl = document.getElementById('tmp-days') as HTMLInputElement | null;
-    const tmpCleanBtn = document.getElementById('tmp-clean-btn') as HTMLButtonElement | null;
 
     this.refreshTmpUsage = async () => {
       if (!tmpUsageEl || !isTauriRuntime()) return;
@@ -516,7 +516,10 @@ export class SettingsPanel {
         void this.refreshMapTileUsage();
       }
     });
+  }
 
+  /** 技能页 Skill Hub 区：浏览、安装、启停、卸载已装技能。自 bindActions 原样拆出，行为不变。 */
+  private bindSkillHub() {
     // ── Skill Hub: browse + install third-party skills ──
     const hubRepoSelect = document.getElementById('hub-repo') as HTMLSelectElement | null;
     const hubBrowseBtn = document.getElementById('hub-browse-btn') as HTMLButtonElement | null;
@@ -708,6 +711,12 @@ export class SettingsPanel {
     // Installed list renders on first bind (the provider dropdown always has a
     // default selection, so it needs no seeding).
     renderInstalled();
+  }
+
+  /** 通用页环境区：IP 定位、系统权限、临时文件清理按钮。自 bindActions 原样拆出，行为不变。 */
+  private bindEnvironmentSection() {
+    const tmpDaysEl = document.getElementById('tmp-days') as HTMLInputElement | null;
+    const tmpCleanBtn = document.getElementById('tmp-clean-btn') as HTMLButtonElement | null;
 
     // ── Environment: auto-detect the user's city from IP ──
     const locateBtn = document.getElementById('cfg-locate-btn') as HTMLButtonElement | null;
@@ -782,7 +791,10 @@ export class SettingsPanel {
         void this.refreshTmpUsage();
       }
     });
+  }
 
+  /** LLM 页绑定：供应商卡片网格的事件委托 + 默认模型条。自 bindActions 原样拆出，行为不变。 */
+  private bindLlmPage() {
     // ── LLM page: default-model bar + provider card grid ──
     // The whole LLM page is event-delegated on the grid container: cards,
     // the expanded panel and every model-row action are re-rendered on save,
@@ -902,7 +914,10 @@ export class SettingsPanel {
       if (defaultMenu.contains(t) || defaultBtn?.contains(t)) return;
       this.closeDefaultModelMenu();
     });
+  }
 
+  /** 外观页绑定：主题选择器 + 工具卡片默认展开。自 bindActions 原样拆出，行为不变。 */
+  private bindAppearancePage() {
     // Theme selector
     document.querySelectorAll('.theme-option').forEach(el => {
       const selectTheme = () => {
@@ -934,6 +949,18 @@ export class SettingsPanel {
       });
     });
 
+    // ── 外观：工具卡片默认展开 ──
+    // 关掉的瞬间就把当前对话里还开着的卡片全部折起（此后新卡片生来折叠）；
+    // 重新打开只影响之后的新卡片，不强行掀开用户手动折起的行。
+    document.getElementById('cfg-tool-cards-expanded')?.addEventListener('change', (e) => {
+      if (!(e.target as HTMLInputElement).checked) {
+        document.querySelectorAll<HTMLDetailsElement>('details.tool-row[open]').forEach((d) => { d.open = false; });
+      }
+    });
+  }
+
+  /** MCP 页绑定：新增服务器表单与传输方式切换。自 bindActions 原样拆出，行为不变。 */
+  private bindMcpPage() {
     // Add MCP server
     document.getElementById('cfg-add-mcp')?.addEventListener('click', () => this.showAddForm());
     document.getElementById('cfg-add-scrapling-mcp')?.addEventListener('click', () => {
@@ -953,7 +980,10 @@ export class SettingsPanel {
       document.getElementById('mcp-form-cmd-row')?.classList.toggle('hidden', !isStdio);
       document.getElementById('mcp-form-url-row')?.classList.toggle('hidden', isStdio);
     });
+  }
 
+  /** 代理页绑定：连通测试、系统代理探测、地址拼装、GitHub 加速开关。自 bindActions 原样拆出，行为不变。 */
+  private bindProxyPage() {
     // ── Proxy: test the configured URL before relying on it — a malformed
     // address must not silently break every subsequent LLM / tool request. ──
     document.getElementById('cfg-proxy-test-btn')?.addEventListener('click', () => void this.testProxyConnection());
@@ -1001,7 +1031,10 @@ export class SettingsPanel {
     document.getElementById('cfg-github-mirror-test')?.addEventListener('click', () => {
       void this.testGithubMirrors();
     });
+  }
 
+  /** 统一自动保存绑定：所有普通输入框走 change/防抖 input 保存。自 bindActions 原样拆出，行为不变。 */
+  private bindAutoSave() {
     // Auto-save on all input/select/checkbox changes
     const autoSaveSelectors = [
       // LLM fields (api key / name / base URL / image gen / model editor) are
@@ -1061,16 +1094,10 @@ export class SettingsPanel {
         }
       });
     });
+  }
 
-    // ── 外观：工具卡片默认展开 ──
-    // 关掉的瞬间就把当前对话里还开着的卡片全部折起（此后新卡片生来折叠）；
-    // 重新打开只影响之后的新卡片，不强行掀开用户手动折起的行。
-    document.getElementById('cfg-tool-cards-expanded')?.addEventListener('change', (e) => {
-      if (!(e.target as HTMLInputElement).checked) {
-        document.querySelectorAll<HTMLDetailsElement>('details.tool-row[open]').forEach((d) => { d.open = false; });
-      }
-    });
-
+  /** 记忆页 + 进化仪表盘绑定：阈值重置、诊断、导出导入、角色建议卡、后台衰减刷新。自 bindActions 原样拆出，行为不变。 */
+  private bindMemoryAndEvolution() {
     // ── Memory forgetting-speed: reset to engine defaults ──
     document.getElementById('cfg-mem-reset-btn')?.addEventListener('click', () => {
       this.loadEvolutionToForm();
@@ -1632,7 +1659,10 @@ export class SettingsPanel {
       this.renderMemoryDiagnostics();
       this.renderMemoryDashboard();
     });
+  }
 
+  /** 面板键盘绑定：Esc 逐层收起（展开的供应商面板 → 默认模型菜单 → 面板本身）。自 bindActions 原样拆出，行为不变。 */
+  private bindKeyboard() {
     // Keyboard: Escape collapses the expanded provider panel first, then the
     // default-model menu, and only then leaves Settings.
     document.addEventListener('keydown', (e) => {
@@ -1649,6 +1679,23 @@ export class SettingsPanel {
       this.close();
     });
   }
+
+  // ── Bind form actions + auto-save ──
+
+  private bindActions() {
+    this.bindGeneralPage();
+    this.bindStorageSection();
+    this.bindSkillHub();
+    this.bindEnvironmentSection();
+    this.bindLlmPage();
+    this.bindAppearancePage();
+    this.bindMcpPage();
+    this.bindProxyPage();
+    this.bindAutoSave();
+    this.bindMemoryAndEvolution();
+    this.bindKeyboard();
+  }
+
 
   // ── LLM page: default-model bar + provider card grid ──
 

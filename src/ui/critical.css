@@ -24,6 +24,122 @@
   --radius-xs: 6px;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 4%);
   --font-size: 14px;
+  --spacing: 12px;
+
+  /* 字号阶梯：以 --font-size 为基准等比缩放，外观页三档字号因此全局生效；
+     数值 = 原写死像素 / 14（默认基准 14px 时与改动前完全一致）。 */
+  --fs-8: calc(var(--font-size) * 8 / 14); /* 8px @14 */
+  --fs-8-5: calc(var(--font-size) * 8.5 / 14); /* 8.5px @14 */
+  --fs-9: calc(var(--font-size) * 9 / 14); /* 9px @14 */
+  --fs-9-5: calc(var(--font-size) * 9.5 / 14); /* 9.5px @14 */
+  --fs-10: calc(var(--font-size) * 10 / 14); /* 10px @14 */
+  --fs-10-5: calc(var(--font-size) * 10.5 / 14); /* 10.5px @14 */
+  --fs-11: calc(var(--font-size) * 11 / 14); /* 11px @14 */
+  --fs-11-5: calc(var(--font-size) * 11.5 / 14); /* 11.5px @14 */
+  --fs-12: calc(var(--font-size) * 12 / 14); /* 12px @14 */
+  --fs-12-5: calc(var(--font-size) * 12.5 / 14); /* 12.5px @14 */
+  --fs-13: calc(var(--font-size) * 13 / 14); /* 13px @14 */
+  --fs-13-5: calc(var(--font-size) * 13.5 / 14); /* 13.5px @14 */
+  --fs-14: calc(var(--font-size) * 14 / 14); /* 14px @14 */
+  --fs-15: calc(var(--font-size) * 15 / 14); /* 15px @14 */
+  --fs-16: calc(var(--font-size) * 16 / 14); /* 16px @14 */
+  --fs-17: calc(var(--font-size) * 17 / 14); /* 17px @14 */
+  --fs-18: calc(var(--font-size) * 18 / 14); /* 18px @14 */
+  --fs-19: calc(var(--font-size) * 19 / 14); /* 19px @14 */
+  --fs-20: calc(var(--font-size) * 20 / 14); /* 20px @14 */
+  --fs-21: calc(var(--font-size) * 21 / 14); /* 21px @14 */
+  --fs-28: calc(var(--font-size) * 28 / 14); /* 28px @14 */
+  --fs-32: calc(var(--font-size) * 32 / 14); /* 32px @14 */
+  --fs-38: calc(var(--font-size) * 38 / 14); /* 38px @14 */
+  --fs-40: calc(var(--font-size) * 40 / 14); /* 40px @14 */
+  --fs-44: calc(var(--font-size) * 44 / 14); /* 44px @14 */
+  /* 间距阶梯：以 --spacing（默认 12px / compact 8px / spacious 16px）为基准；
+     数值 = 原写死像素 / 12，默认档与改动前完全一致，切换密度时整体跟随。 */
+  --sp-2: calc(var(--spacing) * 2 / 12); /* 2px @12 */
+  --sp-3: calc(var(--spacing) * 3 / 12); /* 3px @12 */
+  --sp-4: calc(var(--spacing) * 4 / 12); /* 4px @12 */
+  --sp-5: calc(var(--spacing) * 5 / 12); /* 5px @12 */
+  --sp-6: calc(var(--spacing) * 6 / 12); /* 6px @12 */
+  --sp-7: calc(var(--spacing) * 7 / 12); /* 7px @12 */
+  --sp-8: calc(var(--spacing) * 8 / 12); /* 8px @12 */
+  --sp-9: calc(var(--spacing) * 9 / 12); /* 9px @12 */
+  --sp-10: calc(var(--spacing) * 10 / 12); /* 10px @12 */
+  --sp-11: calc(var(--spacing) * 11 / 12); /* 11px @12 */
+  --sp-12: calc(var(--spacing) * 12 / 12); /* 12px @12 */
+  --sp-13: calc(var(--spacing) * 13 / 12); /* 13px @12 */
+  --sp-14: calc(var(--spacing) * 14 / 12); /* 14px @12 */
+  --sp-15: calc(var(--spacing) * 15 / 12); /* 15px @12 */
+  --sp-16: calc(var(--spacing) * 16 / 12); /* 16px @12 */
+  --sp-17: calc(var(--spacing) * 17 / 12); /* 17px @12 */
+  --sp-18: calc(var(--spacing) * 18 / 12); /* 18px @12 */
+  --sp-20: calc(var(--spacing) * 20 / 12); /* 20px @12 */
+  --sp-22: calc(var(--spacing) * 22 / 12); /* 22px @12 */
+  --sp-24: calc(var(--spacing) * 24 / 12); /* 24px @12 */
+  --sp-26: calc(var(--spacing) * 26 / 12); /* 26px @12 */
+  --sp-28: calc(var(--spacing) * 28 / 12); /* 28px @12 */
+  --sp-30: calc(var(--spacing) * 30 / 12); /* 30px @12 */
+  --sp-31: calc(var(--spacing) * 31 / 12); /* 31px @12 */
+  --sp-32: calc(var(--spacing) * 32 / 12); /* 32px @12 */
+  --sp-34: calc(var(--spacing) * 34 / 12); /* 34px @12 */
+  --sp-36: calc(var(--spacing) * 36 / 12); /* 36px @12 */
+  --sp-38: calc(var(--spacing) * 38 / 12); /* 38px @12 */
+  --sp-40: calc(var(--spacing) * 40 / 12); /* 40px @12 */
+  --sp-42: calc(var(--spacing) * 42 / 12); /* 42px @12 */
+  --sp-46: calc(var(--spacing) * 46 / 12); /* 46px @12 */
+  --sp-48: calc(var(--spacing) * 48 / 12); /* 48px @12 */
+  --sp-52: calc(var(--spacing) * 52 / 12); /* 52px @12 */
+  --sp-54: calc(var(--spacing) * 54 / 12); /* 54px @12 */
+  --sp-56: calc(var(--spacing) * 56 / 12); /* 56px @12 */
+  --sp-64: calc(var(--spacing) * 64 / 12); /* 64px @12 */
+  --sp-72: calc(var(--spacing) * 72 / 12); /* 72px @12 */
+  --sp-76: calc(var(--spacing) * 76 / 12); /* 76px @12 */
+  --sp-108: calc(var(--spacing) * 108 / 12); /* 108px @12 */
+  /* 圆角补齐档位 + 全圆令牌；--focus-ring 收敛原来零散的焦点外圈阴影。 */
+  --radius-xxs:   3px;
+  --radius-md:    12px;
+  --radius-full:  999px;
+  --focus-ring:   0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+
+  /* 状态亮色令牌：原来散落在规则里的写死 hex；亮色=浅色主题也可读的固定值。 */
+  --info:           #22d3ee;
+  --info-contrast:  #083344;
+  --warning-bright: #f59e0b;
+  --danger-bright:  #ff4d4f;
+  --success-bright: #7cc97f;
+  /* 行高层次：1 用于图标/徽章居中，1.3 紧凑，1.45 小控件，1.5 正文，1.6 长文阅读。 */
+  --lh-none:    1;
+  --lh-tight:   1.3;
+  --lh-snug:    1.45;
+  --lh-normal:  1.5;
+  --lh-relaxed: 1.6;
+  /* 层级阶梯：数值保持与改前一致，集中一处便于全局调速。 */
+  --z-1:     1;
+  --z-2:     2;
+  --z-3:     3;
+  --z-4:     4;
+  --z-5:     5;
+  --z-10:    10;
+  --z-12:    12;
+  --z-18:    18;
+  --z-20:    20;
+  --z-25:    25;
+  --z-26:    26;
+  --z-30:    30;
+  --z-40:    40;
+  --z-50:    50;
+  --z-60:    60;
+  --z-280:   280;
+  --z-300:   300;
+  --z-500:   500;
+  --z-600:   600;
+  --z-900:   900;
+  --z-1000:  1000;
+  --z-1010:  1010;
+  --z-1100:  1100;
+  --z-1200:  1200;
+  --z-9999:  9999;
+  --z-10000: 10000;
+  --z-20000: 20000;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", "Microsoft JhengHei", "PingFang SC", "Noto Sans SC", sans-serif;
   --ease-out: cubic-bezier(.16, 1, .3, 1);
   --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
@@ -85,6 +201,8 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  /* 长 URL / 无空格串默认允许断行，避免在窄列里撑出横向滚动条。 */
+  overflow-wrap: break-word;
   transition: color var(--transition);
 }
 
@@ -93,7 +211,7 @@ body {
 #window-root {
   position: relative;
   height: 100vh;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
 }
 #window-titlebar {
@@ -139,6 +257,18 @@ body {
   border-radius: 0;
 }
 
+/* macOS 有意没有 data-platform 分支：SF / PingFang 在灰阶抗锯齿下小字号已
+   足够清晰，只保留 Windows 的上述两条补偿（ClearType 平滑 + 不透明方角）。
+   以后新增平台差异也集中写在这里，不要散回 styles.css。 */
+
+/* 键盘焦点兜底：:where() 零优先级，组件自带的 :focus-visible 样式（含先
+   outline:none 再自绘焦点环的）仍然优先；未被单独覆盖的可聚焦元素至少有
+   一个可见焦点环。 */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 #app-shell {
   display: flex;
   width: 100vw;
@@ -150,7 +280,7 @@ body {
 /* 列内容给透明标题栏让出 40px（底色照常顶到窗口顶）。 */
 #sidebar,
 #view-container {
-  padding-top: 40px;
+  padding-top: var(--sp-40);
 }
 
 #sidebar {
@@ -174,13 +304,13 @@ body {
 #sidebar-top, #sidebar-bottom {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 16px 14px 12px;
+  gap: var(--sp-10);
+  padding: var(--sp-16) var(--sp-14) var(--sp-12);
 }
 
 #sidebar-top { border-bottom: 1px solid var(--border-light); }
 #sidebar-bottom { margin-top: auto; flex-direction: row; align-items: center; }
-#sidebar-brand { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#sidebar-brand { display: flex; align-items: center; gap: var(--sp-6); font-size: var(--fs-13); }
 #sidebar-brand .brand-text { color: var(--text); font-weight: 600; }
 #workspace-picker-btn, #sidebar-new-chat, #sidebar-settings-btn {
   border: 0;
@@ -191,18 +321,21 @@ body {
 }
 #workspace-picker-btn, #sidebar-new-chat {
   width: 100%;
-  padding: 7px 10px;
+  padding: var(--sp-7) var(--sp-10);
   border-radius: var(--radius-sm);
   text-align: left;
+}@media (hover: hover) {
+#workspace-picker-btn:hover,
+#sidebar-new-chat:hover { background: var(--bg-hover); color: var(--text); }
 }
-#workspace-picker-btn:hover, #sidebar-new-chat:hover { background: var(--bg-hover); color: var(--text); }
+
 #sidebar-sessions { flex: 1; overflow: hidden; }
 #sidebar-toggle, #right-settings-btn {
   position: absolute;
   top: 4px;
-  z-index: 20;
+  z-index: var(--z-20);
   display: flex;
-  padding: 7px;
+  padding: var(--sp-7);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
@@ -210,8 +343,11 @@ body {
   cursor: pointer;
 }
 #sidebar-toggle { left: 4px; }
-#right-settings-btn { right: 4px; }
-#sidebar-toggle:hover, #right-settings-btn:hover { color: var(--text); background: var(--bg); }
+#right-settings-btn { right: 4px; }@media (hover: hover) {
+#sidebar-toggle:hover,
+#right-settings-btn:hover { color: var(--text); background: var(--bg); }
+}
+
 
 /* In-sidebar collapse handle (right-pointing chevron): visible only while the
    sidebar is open; the floating top-left hamburger hides at the same time so
@@ -221,7 +357,7 @@ body {
   position: absolute;
   top: 12px;
   right: 12px;
-  z-index: 12;
+  z-index: var(--z-12);
   display: none;
   align-items: center;
   justify-content: center;
@@ -235,8 +371,10 @@ body {
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
-#sidebar:not(.collapsed) #sidebar-close { display: flex; }
+#sidebar:not(.collapsed) #sidebar-close { display: flex; }@media (hover: hover) {
 #sidebar-close:hover { color: var(--text); background: var(--bg); }
+}
+
 #sidebar:not(.collapsed) ~ #main #sidebar-toggle { display: none; }
 
 #main {
@@ -256,11 +394,11 @@ body {
 #landing {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: var(--z-2);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 48px 20px;
+  padding: var(--sp-48) var(--sp-20);
   background: var(--bg);
 }
 #landing-content {
@@ -269,18 +407,18 @@ body {
   max-width: 560px;
   flex-direction: column;
   align-items: center;
-  gap: 40px;
+  gap: var(--sp-40);
 }
-#landing-logo { display: flex; align-items: center; gap: 16px; }
-.landing-logo-text { color: var(--text); font-size: 40px; font-weight: 600; letter-spacing: -.02em; }
-.landing-version { align-self: flex-end; margin-bottom: 7px; color: var(--text-tertiary); font-size: 13px; }
-#landing-input-zone { display: flex; width: 100%; flex-direction: column; gap: 10px; }
+#landing-logo { display: flex; align-items: center; gap: var(--sp-16); }
+.landing-logo-text { color: var(--text); font-size: var(--fs-40); font-weight: 600; letter-spacing: -.02em; }
+.landing-version { align-self: flex-end; margin-bottom: var(--sp-7); color: var(--text-tertiary); font-size: var(--fs-13); }
+#landing-input-zone { display: flex; width: 100%; flex-direction: column; gap: var(--sp-10); }
 #landing-input-wrap {
   position: relative;
   display: flex;
   width: 100%;
   align-items: flex-end;
-  padding: 12px 4px;
+  padding: var(--sp-12) var(--sp-4);
   border-bottom: 1.5px solid var(--border);
 }
 #landing-input-wrap:focus-within { border-bottom-color: var(--accent); }
@@ -294,7 +432,7 @@ body {
   color: var(--text);
   font: inherit;
 }
-#landing-prompt { min-height: 32px; max-height: 260px; font-size: 18px; line-height: 1.6; }
+#landing-prompt { min-height: 32px; max-height: 260px; font-size: var(--fs-18); line-height: var(--lh-relaxed); }
 #landing-prompt::placeholder, #prompt::placeholder { color: var(--text-tertiary); opacity: .6; }
 #landing-cursor { position: absolute; left: 4px; bottom: 14px; width: 2px; height: 20px; background: var(--accent); }
 #landing-prompt:not(:placeholder-shown) ~ #landing-cursor, #landing-prompt:focus ~ #landing-cursor { display: none; }
@@ -332,7 +470,7 @@ body {
   top: 0;
   right: 0;
   bottom: var(--agent-host-bottom, 0px);
-  z-index: 18;
+  z-index: var(--z-18);
   width: 168px;
   max-width: 100%;
   min-width: 0;
@@ -346,10 +484,10 @@ body {
   flex: 1;
   min-width: 0;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-10);
   min-height: 0;
   overflow-y: auto;
-  padding: 48px 10px 20px;
+  padding: var(--sp-48) var(--sp-10) var(--sp-20);
   /* Gap/padding must not swallow clicks — see the full rationale in styles.css
      (the top padding is the strip that clears the floating settings button). */
   pointer-events: none;
@@ -364,9 +502,9 @@ body {
   height: 100%;
   flex: 1;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--sp-16);
   margin: 0 auto;
-  padding: 48px 48px 20px;
+  padding: var(--sp-48) var(--sp-48) var(--sp-20);
   overflow-y: auto;
 }
 /* Per-session live transcripts (see styles.css) — keep the rule in the
@@ -374,7 +512,7 @@ body {
 #chat > .session-transcript {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--sp-16);
   width: 100%;
   min-height: 0;
 }
@@ -382,15 +520,15 @@ body {
   display: none;
 }
 .bubble-row { display: flex; width: 100%; flex-direction: column; }
-.bubble { padding: 11px 16px; border-radius: var(--radius-lg); font-size: var(--font-size); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.bubble { padding: var(--sp-11) var(--sp-16); border-radius: var(--radius-lg); font-size: var(--font-size); line-height: var(--lh-normal); white-space: pre-wrap; word-break: break-word; }
 .bubble-row.user .bubble { background: var(--bg-user); }
 .bubble-row.assistant .bubble { background: transparent; }
 .bubble mark { background: transparent; color: var(--accent); font-weight: 650; }
 
-#input-bar { display: flex; justify-content: center; min-height: 0; padding: 0 48px 24px; }
+#input-bar { display: flex; justify-content: center; min-height: 0; padding: 0 var(--sp-48) var(--sp-24); }
 #composer-box { width: 100%; max-width: var(--chat-column-max); }
 #composer-input-row { min-height: 0; }
-#composer-tool-row, #landing-tool-row { display: flex; align-items: center; gap: 8px; }
+#composer-tool-row, #landing-tool-row { display: flex; align-items: center; gap: var(--sp-8); }
 .composer-spacer { flex: 1; }
 .input-ws-btn, .attach-btn, .input-copy-btn {
   display: flex;
@@ -409,8 +547,8 @@ body {
 #boot-splash {
   position: fixed;
   inset: 0;
-  z-index: 20000;
-  border-radius: 6px;
+  z-index: var(--z-20000);
+  border-radius: var(--radius-xs);
   overflow: hidden;
   display: grid;
   place-items: center;
@@ -424,17 +562,17 @@ body {
 }
 #boot-splash.boot-dismiss { visibility: hidden; opacity: 0; }
 @keyframes boot-failsafe { to { opacity: 0; visibility: hidden; } }
-.boot-splash-inner { display: flex; align-items: center; gap: 12px; color: var(--text); }
-.boot-wordmark { font-size: 28px; font-weight: 600; }
-.boot-dots { display: flex; gap: 7px; }
+.boot-splash-inner { display: flex; align-items: center; gap: var(--sp-12); color: var(--text); }
+.boot-wordmark { font-size: var(--fs-28); font-weight: 600; }
+.boot-dots { display: flex; gap: var(--sp-7); }
 .boot-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
 @media (max-width: 720px) {
   /* Narrow-window layout. The agent rail is deliberately ABSENT here: the
      ≤720px bottom sheet was retired with the space gate (2026-11-12) — the
      gate's 1080px threshold fires first and hides the rail entirely. */
-  #chat { padding: 40px 16px 16px; }
-  #input-bar { padding: 0 16px 16px; }
-  #landing-content { gap: 28px; }
-  .landing-logo-text { font-size: 32px; }
+  #chat { padding: var(--sp-40) var(--sp-16) var(--sp-16); }
+  #input-bar { padding: 0 var(--sp-16) var(--sp-16); }
+  #landing-content { gap: var(--sp-28); }
+  .landing-logo-text { font-size: var(--fs-32); }
 }

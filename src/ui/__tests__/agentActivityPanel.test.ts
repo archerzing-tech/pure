@@ -429,8 +429,9 @@ describe('activity rail hit surface', () => {
   it('keeps the top padding at least as tall as the floating button', () => {
     // 按钮高 ≈ 36px 且 top:12px（styles.css）→ 空隙必须 > 48px，否则卡片会
     // 贴着按钮压上去（z-index 上按钮在上，视觉上仍然挤）。
-    expect(block(styles, '.agent-activity-rail {')).toMatch(/padding:\s*(\d+)px/);
-    const padding = Number(block(styles, '.agent-activity-rail {').match(/padding:\s*(\d+)px/)?.[1] ?? 0);
+    // 间距走 --sp-* 令牌（默认 --spacing: 12px 时 --sp-N = N px）。
+    expect(block(styles, '.agent-activity-rail {')).toMatch(/padding:\s*var\(--sp-(\d+)\)/);
+    const padding = Number(block(styles, '.agent-activity-rail {').match(/padding:\s*var\(--sp-(\d+)\)/)?.[1] ?? 0);
     expect(padding).toBeGreaterThan(48);
   });
 

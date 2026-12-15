@@ -309,9 +309,9 @@ describe('right-sidebar command history layout', () => {
     expect(css).toContain('max-height: min(38vh, 360px);');
     expect(css).toContain('scrollbar-gutter: stable;');
     expect(css).toContain('#stat-cmd-list .stats-list-item {');
-    expect(css).toContain('padding-top: 34px;');
+    expect(css).toContain('padding-top: var(--sp-34);');
     expect(css).toContain('min-height: 42px;');
-    expect(css).toContain('gap: 8px;');
+    expect(css).toContain('gap: var(--sp-8);');
     expect(css).toContain('overflow-wrap: anywhere;');
     expect(css).toContain('#context-panel #stat-cmd-list::-webkit-scrollbar-thumb');
     // Hover-revealed copy button on each command row.

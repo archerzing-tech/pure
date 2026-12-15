@@ -52,6 +52,33 @@ const RULES: Rule[] = [
     why: 'A leftover `debugger` statement halts execution for users with devtools open.',
     pattern: /^\s*debugger\b/,
   },
+  // 以下是 UI 令牌化改造后的防回潮闸门：字号、间距、圆角都必须走 CSS 变量，
+  // 否则外观页的字号/密度设置会再次变成摆设（写死像素不会跟随）。
+  {
+    id: 'css-hardcoded-font-size',
+    why: '`font-size: Npx` bypasses the --fs-* scale and ignores the appearance font-size setting; use var(--fs-N).',
+    pattern: /(?<!-)font-size:\s*[0-9.]+px/,
+  },
+  {
+    id: 'css-hardcoded-spacing',
+    why: 'Literal spacing (>=2px) bypasses the --sp-* scale and ignores the density setting; use var(--sp-N).',
+    pattern: /\b(?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left))?:\s*[^;]*\b(?:[2-9]|[0-9]{2,})px/,
+  },
+  {
+    id: 'css-hardcoded-radius',
+    why: 'Literal border-radius bypasses the --radius-* scale; use var(--radius-*) (0 / 50% are allowed).',
+    pattern: /border-radius:\s*(?!\s*calc\()[^;]*\b[0-9]+px/,
+  },
+  {
+    id: 'css-hardcoded-line-height',
+    why: 'Literal line-height bypasses the --lh-* scale; use var(--lh-none|tight|snug|normal|relaxed) (0 / 16px are allowed).',
+    pattern: /line-height:\s*(?!\s*var\()(?!\s*0\b)(?!\s*16px\b)[^;]*\d/,
+  },
+  {
+    id: 'css-hardcoded-z-index',
+    why: 'Literal z-index hides the stacking order; use var(--z-N) so layers stay readable together.',
+    pattern: /z-index:\s*(?!\s*var\(--z-)[^;]*\d/,
+  },
 ];
 
 const ROOT = join(import.meta.dirname, '..');
@@ -68,7 +95,7 @@ function sourceFiles(dir: string): string[] {
       out.push(...sourceFiles(full));
       continue;
     }
-    if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) out.push(full);
+    if ((entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) || entry.endsWith('.css')) out.push(full);
   }
   return out;
 }
@@ -86,6 +113,8 @@ for (const file of sourceFiles(SOURCE_ROOT)) {
   const lines = readFileSync(file, 'utf8').split('\n');
   for (const [index, line] of lines.entries()) {
     for (const rule of RULES) {
+      // UI 令牌规则只查样式表：.ts 里的内联 HTML 模板与终端/预览自带样式不在外观令牌范围内。
+      if (rule.id.startsWith('css-') && !file.endsWith('.css')) continue;
       rule.pattern.lastIndex = 0;
       if (rule.pattern.test(line)) {
         hitsByRule.get(rule.id)!.push({ file: relative(ROOT, file).split(sep).join('/'), line: index + 1, text: line.trim() });
