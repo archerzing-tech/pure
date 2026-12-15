@@ -6244,10 +6244,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ],
         // E1.2 — cross-session failure history: traps past sessions recorded
         // in error_pattern memories escalate the failure ladder immediately.
+        // 只读当前项目（无工作区即 '' 桶）——list 不传 projectPath 会返回全项目，
+        // A 项目的失败教训会污染 B 项目的失败阶梯（跨项目串台）。
         failureHistory: memoryEnabled
-          ? failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true }))
+          ? failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true, projectPath: effectiveWorkspace || '' }))
           : undefined,
-        projectPath: effectiveWorkspace || undefined,
+        projectPath: effectiveWorkspace || '',
         workspaceAvailable: Boolean(effectiveWorkspace),
         promptAssembler,
         // T1 — 观测层只在「知道哪些工具名是角色」时才写 `delegations[]`

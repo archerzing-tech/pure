@@ -85,7 +85,8 @@ export interface DelegationMemoryInput {
   store: IMemoryStore;
   /** 查询语义面：角色 + 委派参数摘要（调用方拼好）。 */
   query: string;
-  /** 项目域（与父 Harness 的 projectPath 同源 —— 记忆按项目隔离）。 */
+  /** 项目域（与父 Harness 的 projectPath 同源 —— 记忆按项目隔离）。
+   *  缺省按空串作用域处理，不能省略参数：省了 search() 会搜全部项目。 */
   projectPath?: string;
   /** 可注入超时（测试用）。 */
   timeoutMs?: number;
@@ -106,7 +107,7 @@ export async function retrieveDelegationMemory(input: DelegationMemoryInput): Pr
     entries = await settleWithin(
       input.store.search(input.query, {
         k: SUBAGENT_MEMORY_K,
-        ...(input.projectPath ? { projectPath: input.projectPath } : {}),
+        projectPath: input.projectPath ?? '',
       }),
       input.timeoutMs ?? SUBAGENT_MEMORY_SEARCH_TIMEOUT_MS,
       () => [],

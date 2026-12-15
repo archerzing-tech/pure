@@ -572,9 +572,11 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
   // 注入）与 Harness（父侧）用同一份，与 GUI 的 chat.ts 装配同构。
   const evolutionEnabled = overrides.evolutionEnabled ?? (process.env.PURE_EVOLUTION_DISABLED !== '1');
   // Project-scoped memory: resolved workspace (same as createTools uses).
+  // 显式声明无工作区（通道 workspace:null）时不能用 process.cwd() 兜底：
+  // 否则通道闲聊会读写 gateway 启动目录那个项目的记忆桶，跨项目串台。
   const projectPath = args.workspace
     ? (isAbsolute(args.workspace) ? args.workspace : `${process.cwd()}/${args.workspace}`)
-    : process.cwd();
+    : (overrides.workspaceAvailable === false ? '' : process.cwd());
   // 9.2 — per-phase model routing (experimental): each phase naming a
   // different model rebuilds through createAdapter ({ ...args, model }), so
   // endpoint overrides, prompt budgets and provider quirks resolve exactly
@@ -714,7 +716,9 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     cacheWindowKey: sessionId,
     // E1.2 — preload the cross-session failure history from error_pattern
     // memories so already-seen traps escalate the failure ladder immediately.
-    failureHistory: failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true })),
+    // 必须带 projectPath：FSMemoryStore 缺省会读 defaultProject('')，既读不到
+    // 当前项目，语义也和 GUI（缺省全项目）不一致。
+    failureHistory: failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true, projectPath })),
     // 9.1 — L3 rehydration: after a compaction drops messages, re-read the
     // files this session most recently wrote so the model resumes against the
     // real on-disk contents instead of a summary's memory of them. The CLI has

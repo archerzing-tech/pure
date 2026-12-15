@@ -106,6 +106,13 @@ describe('retrieveDelegationMemory (P0-3)', () => {
     expect(out.entryIds).toEqual(['p1']); // 归因与模型实际看到的对齐
   });
 
+  it('never omits projectPath when absent (empty scope, not all projects)', async () => {
+    const seen: { projectPath?: string } = {};
+    const store = fakeStore([entry('p1', 'procedure', 'playbook')], seen);
+    await retrieveDelegationMemory({ store, query: 'researcher: look into X' });
+    expect(seen.projectPath).toBe('');
+  });
+
   it('degrades to no injection when the search is slow (timeout wins the race)', async () => {
     const slow: IMemoryStore = {
       ...fakeStore([]),

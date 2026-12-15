@@ -582,7 +582,9 @@ export async function runSleepTimeCycle(deps: SleepTimeDeps): Promise<CycleResul
     // ── P2-2：procedure→工具固化路由（每轮最多固化一个，预算 +1 次调用）──
     if (deps.runSolidify && llmCalls + 1 <= budget.maxLlmCalls) {
       try {
-        const candidates = findSolidifyCandidates(deps.memory.list());
+        // 只扫当前项目：procedure 是项目级教训，跨项目固化会把别的仓库的
+        // 做法带成这台机器上的工具；无 projectPath 时按空串作用域枚举。
+        const candidates = findSolidifyCandidates(deps.memory.list({ projectPath }));
         if (candidates.length > 0) {
           const proc = candidates[0];
           const key = `solidify:${proc.procedureId}`;

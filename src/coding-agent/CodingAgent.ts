@@ -295,7 +295,9 @@ export class CodingAgent {
       // P0-3 两柱焊点：父会话同一份记忆库 + 项目域 + 进化总开关透传给编排器
       //（spawn 时检索一次相关经验拼进该支 prompt；关掉即逐字节回到无注入）。
       memory: config.memory,
-      memoryProjectPath: config.projectPath,
+      // 与 Harness.projectPath() 同源：缺省即空串作用域（无工作区），不能留
+      // undefined——子代理检索会退化成全项目搜索。
+      memoryProjectPath: config.projectPath ?? '',
       evolutionEnabled: config.evolutionEnabled,
       // Skill 索引（2026-11-12）：宿主的 skills 解析闭包透传，spawn 时实时
       // 解析（同回合安装的 skill 即见），buildSkills 单一出典生成索引段。
