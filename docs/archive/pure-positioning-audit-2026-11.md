@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：2026-11-04 定位审计，结论已并入 pure-positioning-2026-11.md，仅作参考。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # Pure 定位审计（2026-11）
 
 > 基于当前代码库（`PromptAssembler`、`agentBehavior`、`SubagentOrchestrator`、`AGENTS.md` 等）对比纯定位与业界最新 Agent 的审计结论。

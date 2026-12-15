@@ -38,7 +38,7 @@ v1 把三案当成同一种病。它们不是，修法也不同。这张表是�
 |---|---|---|---|
 | **M1 JS 主线程自算饱和** | 长任务扎堆、帧掉但进程健康；Performance 面板主线程满 | **有效**（引擎计算移出） | 本方案 |
 | **M2 JS 主线程被 IPC 注入灌满** | `save_session LINK TIMEOUT`、Channel 条数随窗口数线性涨 | **基本无效**：Rust→主线程这一跳不变，还多一次 `postMessage` | 降频/合批（v4.10.19 已落）；终局是换传输（daemon 直连，不经 Tauri Channel） |
-| **M3 原生窗口消息泵卡死** | `IsHungAppWindow=True`、指令指针在 `win32u`；JS 也拿不到回执 | **无效**（同进程，同 WebView 生命周期） | 已落的 hotzone 灭活 + PDB/ETW 取证（`windows-undecorated-freeze-2026-11.md`） |
+| **M3 原生窗口消息泵卡死** | `IsHungAppWindow=True`、指令指针在 `win32u`；JS 也拿不到回执 | **无效**（同进程，同 WebView 生命周期） | 已落的 hotzone 灭活 + PDB/ETW 取证（`docs/archive/windows-undecorated-freeze-2026-11.md`） |
 | **M4 呈现管线停帧** | `frame_stall frames=0`，四进程全活全空闲，JS 可跑 | **无效**（画面归渲染管线） | 已落的 frameWatchdog + `webview_frame_nudge`（v4.10.13 / v4.10.18） |
 
 **平台归位（Windows / macOS）**：M3 只在 Windows（`decorations:false` 的 resize 子窗 + 消息泵）；

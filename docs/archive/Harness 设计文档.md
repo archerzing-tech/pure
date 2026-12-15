@@ -367,7 +367,7 @@ modelContext.messages ──→ 下一轮 LLM 请求 / 上下文压缩
           └── uiState ──────→ 计划总览 / 暂停状态
 ```
 
-V2 快照的实现与恢复契约见 [`docs/session-persistence-and-transcript.md`](docs/session-persistence-and-transcript.md)。这里需要特别遵守：
+V2 快照的实现与恢复契约见 [`docs/session-persistence-and-transcript.md`](../session-persistence-and-transcript.md)。这里需要特别遵守：
 
 - `analysis`、`thinking`、`toolExec`、`artifacts`、`assessment` 和 `planState` 不得进入 canonical `Message`。
 - 上下文压缩可以裁剪模型窗口，但不能把界面专用字段拼进下一次 provider 请求。

@@ -109,4 +109,4 @@ Select-String -Path "$env:USERPROFILE\.pure\gui_errors.log" -Pattern 'window-chr
 1. 第 3 节的自检行缺失 → 根本没走新路径（包太旧或装配失败），先解决这个；
 2. 指针按下的位置落在标题栏按钮上，或窗口当时处于最大化（最大化时不拖是设计；请先双击还原再拖）；
 3. 拖动期间收到了 `did not take effect` 之外的行（如 `landing check failed`）→ 桥断了；
-4. 以上都不成立：用 `docs/windows-undecorated-freeze-2026-11.md` 第三节的符号化 + 主线程栈采样办法，看主线程当时卡在什么消息上。
+4. 以上都不成立：用 `docs/archive/windows-undecorated-freeze-2026-11.md` 第三节的符号化 + 主线程栈采样办法，看主线程当时卡在什么消息上。

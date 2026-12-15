@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：历史审计记录，所列项均已落地；后续审计见同目录 app-performance-review-2026-11-13.md。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # GUI 性能审计（2026-11）
 
 > **状态（2026-11-13 复核）**：本文件是**历史审计记录**。文中 P0-1（活动 sidecar）、P0-2（检查点闸门改用 `lastPersistedSnapshotBytes`）、P0-3（顶层 `messages` 不再落盘）、P0-4（transcript 只存缩略图）、P1-2（活动轨按 callId 复用 + 先比较再写）、P2-2（常驻 chrome 去掉 `backdrop-filter`）、P2-4（工具卡计时并入共享心跳）在 379494e 上均已实现。**仍然存在的问题、量级与修法见 `app-performance-review-2026-11-13.md`**，不要再按本文的 P0 清单开工。

@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：所评的 AGENTS.md 加载机制（无 @import、无路径作用域、无下层目录加载）已与现行实现不符（三项均已落地）；仅留作设计评审历史。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # AGENTS.md 设计评审：Claude Code / opencode 2.x / pure 对照
 
 > 状态：评审结论（2026-11-15）；对照基线 Claude Code 2.1.299、opencode V2（2.0.30 前后文档口径）、pure 4.8.3

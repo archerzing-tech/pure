@@ -1,6 +1,6 @@
 # pure 与 opencode / Hermes / Codex / Claude Code 对照（2026-12-01）
 
-> 状态：现役横向对照（v4.11.7）。上一版行业对照见 [pure-vs-industry-2026-11.md](pure-vs-industry-2026-11.md)（口径更偏榜单与模型代际，本文件只做产品能力面）。
+> 状态：现役横向对照（v4.11.7）。上一版行业对照见 [pure-vs-industry-2026-11.md](archive/pure-vs-industry-2026-11.md)（口径更偏榜单与模型代际，本文件只做产品能力面）。
 > 取数口径：pure 侧读本仓库代码与文档（v4.11.7）；其余四家读 2026-11~12 官方文档与第三方横评，关键差异带来源。**没有在同一台机器、同一模型、同一任务上跑过五方对照**，所以本文件只比较「有什么机制」，不比较「谁更强」的分数。
 > 未核实即不写：版本号、价格随发布变动，除结构性事实外不引用具体数字。
 
@@ -103,7 +103,7 @@
 
 ## 八、来源
 
-- pure：本仓库 `README_zh.md`、`AGENTS.md`、`docs/pure-positioning-2026-11.md`、`docs/cn-im-channels.md`、`docs/agents-md-design-review.md`、`src/shared/imageContext.ts`、`src/ui/autoContinue.ts`（v4.11.7）。
+- pure：本仓库 `README_zh.md`、`AGENTS.md`、`docs/pure-positioning-2026-11.md`、`docs/cn-im-channels.md`、`docs/archive/agents-md-design-review.md`、`src/shared/imageContext.ts`、`src/ui/autoContinue.ts`（v4.11.7）。
 - opencode：<https://opencode.ai/>、<https://opencode.ai/docs/>；第三方横评 <https://computingforgeeks.com/opencode-vs-claude-code-vs-cursor/>（2026-11-05）、<https://atomicagent.io/compare/opencode-vs-claude-code/>（2026-06-25）。
 - Hermes：<https://hermes-agent.nousresearch.com/docs>、<https://github.com/nousresearch/hermes-agent>；架构分析 <https://arize.com/blog/how-hermes-implements-open-source-agent-harness-architecture>（2026-06-01）。
 - Codex CLI：<https://github.com/openai/codex>；横评 <https://fastero.com/blog/codex-vs-claude-code>（2026-11-12）、<https://www.su8.codes/blog/claude-code-vs-codex>（2026-11-29）。

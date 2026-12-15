@@ -12,6 +12,12 @@ Positioning rests on **three layers, not two**. The **capability layer** keeps g
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
 
+## Three original innovations
+
+1. **An Agent Loop built on the Event Loop idea** — transfers the event-driven, phase-advancing scheduling of the JavaScript event loop into agent execution: a five-state THINK → ACT → OBSERVE → VERIFY → TERMINATE loop consumes tool-result events and advances only on evidence. Failures escalate along `retry → reflect → degrade → stop`; budgets, hooks, locks, and parallel scheduling are built into the loop. It does not stop just because an answer looks plausible.
+2. **Internal dialect + external natural language** — the model and runtime exchange runtime facts in a compact, unambiguous internal dialect (for example `[tag] k=v · k=v`), and the GUI, CLI, and IM channels translate the same structure into human natural language. The interface never shows raw dialect; outward interaction stays natural, interruptible language.
+3. **Visual, full-scope self-evolution — not just prompts** — a closed loop of observation → attribution → improvement assets goes beyond prompt edits: lessons and error patterns enter a maintained memory store, while skills, subagent roles, role prompt overlays, and solidified tools can be generated, trialed, promoted, or rolled back; health scores, supersession, and decay apply at runtime. Settings → Evolution dashboard shows run trends, strategy effects, team roster, experience contributions, evaluation trends per version, and regression alerts — attributable and revertible.
+
 ---
 
 ## Product visuals & architecture

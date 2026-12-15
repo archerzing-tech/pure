@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：设计四刀已全部实施并并入现行界面，仅留设计记录。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # 子 agent 悬浮卡升级：空间门 + Agent 工作台页面（2026-11-12 设计稿）
 
 状态：**已实施（四刀全落，2026-11-12）**。验证链：typecheck 绿 + build:vite 绿 + bun test 全量 5332 pass 0 fail。实施落点：`agentWorkbench.ts`（新模块，单例 + 外科手术式 patch + 渲染闸消费者）、`agentActivityPanel.ts`（空间门谓词 + onOpenAgent 钩子 + 边界常量导出）、`chat.ts`（funnel 第二消费者 ×2 + gate 接线 + 委派卡跨链四落点 + panel hooks）、`main.ts`（工作台 init + 渲染闸注册 + settings 互斥 + Esc 分支 + context 联动 + 恢复重放跨链）、`markdown.ts`（流式渲染闸：250ms 重试拍追平）、`store.ts`（ToolExecMeta.callId 向后兼容）、`index.html`（#agent-view 壳）、styles/critical css（工作台段 + gate-hidden + bottom sheet 退役）、i18n 双语键。契约测试 `src/ui/__tests__/agentWorkbench.test.ts` ×20（谓词/开关寻址/chip 横跳/trace 换人无残留/产出增量/历史只读/会话更替关闭/空态/渲染闸半开语义/跨链幂等/源码锁×6）。

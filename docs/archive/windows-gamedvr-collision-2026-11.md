@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：2026-11 Windows 判例记录，仅作历史参考。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # Windows 启动弹「ms-gamingoverlay」空窗：pure.exe 撞微软游戏名单（2026-11 判例）
 
 ## 现象

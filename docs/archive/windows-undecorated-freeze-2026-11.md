@@ -1,3 +1,5 @@
+> **已过时 · 已归档（2026-12-15）**：2026-11 Windows 卡死判例记录，修复已随后续版本落地，仅作取证参考。本文不再代表当前实现，不作施工依据；以代码与 [docs/README.md](../README.md) 为准。
+
 # Windows 无边框窗口卡死判例（2026-11-10）
 
 > 现场：Windows 11 + tauri 2.11.5 / tauri-runtime-wry 2.11.4 / tao 0.35.3 / wry 0.55.1 / WebView2 157。

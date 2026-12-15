@@ -1,10 +1,19 @@
 # 归档文档（archive/）
 
 > 本目录收存已收官、被取代或已断流的文档，**只作历史考据，不得作为当前开发或更新的依据**。任何与现状冲突的陈述一律以代码与 [docs/ 活文档](../README.md) 为准。
-> 归档时点：2026-11-02（v4.0.2）。各代快照口径：2026-08 文档组自称 v1.9.2；《技术深度版》文章钉死 v2.2.5（2026-09-16）；改进进度记录止于 v3.4.2（2026-10-29）；当前 v4.0.2。
+> 归档时点：2026-11-02（v4.0.2）；2026-12-15（v4.13.14）追加一轮老化清理。各代快照口径：2026-08 文档组自称 v1.9.2；《技术深度版》文章钉死 v2.2.5（2026-09-16）；改进进度记录止于 v3.4.2（2026-10-29）；当前 v4.0.2。
 > 2026-11-05（v4.2.1）评估清理：10 月及以前的对比评估与衍生物 8 件从本目录移除（登记行同步撤除，git history 可考）。
 
 ## 为什么归档（按组）
+
+### 2026-12-15 老化清理（v4.13.14）
+
+本轮把 21 份已收官、被取代、已退役或与现行实现不符的文档移入本目录，并在文首加「已过时 · 已归档（2026-12-15）」标记：
+
+- **已退役 / 与现行实现不符**：`llm-availability-gate-2026-11`（方案已退役，模块已删除）、`agents-md-design-review`（所评的「无 @import / 无路径作用域 / 无下层加载」均已落地，评审结论过时）。
+- **被取代**：`gui-performance-audit-2026-11` → `app-performance-review-2026-11-13` → `perf-remediation-plan-2026-11-13`（2026-11 性能链，主体已落地）；`prompt-cache-blueprint-2026-11`（被 `compaction-cache-and-orchestration-design-2026-12` 接续）；`overthinking-diagnosis-2026-12`（由 12-11 对标审视接续）；`pure-vs-industry-2026-11`（被 `agent-comparison-2026-12` 取代）；`two-legs-plan-2026-11`、`coding-efficiency-plan-2026-11`（旧路线图/计划）；`gui-slot-design-2026-12`（用户自定义已否决，只做内部拆分）。
+- **已实施的设计稿**：`agent-workbench-2026-11`、`parallel-window-utilization-2026-11`、`request-plan-tooling-2026-11`。
+- **历史审计 / 实测 / 判例 / 已结案**：`pure-positioning-audit-2026-11`、`gui-eval-retrospective-2026-12`、`三案例实测问题总结-2026-12-06`、`windows-4.8.0-selfcheck-2026-11-14`、`windows-gamedvr-collision-2026-11`、`windows-undecorated-freeze-2026-11`、`incident-2026-11-15-boot-splash`。
 
 ### 2026-08 参考实现规范组（v1.9.2 同代）
 

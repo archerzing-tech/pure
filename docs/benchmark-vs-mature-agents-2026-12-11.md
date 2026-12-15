@@ -58,7 +58,7 @@
 「不误触发」，不能证明收益。翻 `PURE_GREEN_GATE` 默认到 `hard` 会改变所有用户
 的停止行为，没有真机对照就翻，等于拿全量用户做 A/B。
 
-下一步（阶段 5 开工条件）：按 `docs/gui-eval-retrospective-2026-12.md` 的三件事
+下一步（阶段 5 开工条件）：按 `docs/archive/gui-eval-retrospective-2026-12.md` 的三件事
 复跑一次，用 `bun run report:gui --json` 对比回合数、`postGreenToolCalls`、
 `maxRoundReasoningChars` 三项；收益成立再翻默认，不成立就回退该机制而不是留半开。
 

@@ -146,7 +146,7 @@ CLI 与 GUI 的工具适配器都提供当前进程内的最近一次写入批�
 
 ### 3.31 GUI 会话快照与界面转录契约
 
-GUI 的可见历史与模型执行上下文是两个投影，不得互相替代。V2 会话快照的实现细节见 [`docs/session-persistence-and-transcript.md`](docs/session-persistence-and-transcript.md)。
+GUI 的可见历史与模型执行上下文是两个投影，不得互相替代。V2 会话快照的实现细节见 [`docs/session-persistence-and-transcript.md`](../session-persistence-and-transcript.md)。
 
 ```text
 SessionSnapshotV2

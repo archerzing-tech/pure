@@ -1,7 +1,7 @@
 # pure 定位（2026-11）
 
 > 状态：**定稿（2026-11-05），定位表述权威**。基线 `a968e68`。
-> 本文管「pure 是什么、凭什么成立、什么算走偏」；施工口径归 [two-legs-plan-2026-11](two-legs-plan-2026-11.md)（W1–W5），决策归属判据归 [decision-boundary-2026-11](decision-boundary-2026-11.md)，多 agent × 自进化的结构归 [multi-agent-self-evolving-architecture](multi-agent-self-evolving-architecture.md)。三份不重复：那份管怎么建，这份管怎么说不走样。
+> 本文管「pure 是什么、凭什么成立、什么算走偏」；施工口径归 [two-legs-plan-2026-11](archive/two-legs-plan-2026-11.md)（W1–W5），决策归属判据归 [decision-boundary-2026-11](decision-boundary-2026-11.md)，多 agent × 自进化的结构归 [multi-agent-self-evolving-architecture](multi-agent-self-evolving-architecture.md)。三份不重复：那份管怎么建，这份管怎么说不走样。
 > 源头：2026-11-03 用户定调；2026-11-05 复核后按「无说教，有机制」口径收敛表述。
 
 ## 一、一句话
@@ -134,8 +134,8 @@ MCP 与 Open Agent Skills 已是跨厂商标准；Codex 把 Skills 做成一等�
 
 ## 九、与既有文档的关系
 
-- [two-legs-plan-2026-11](two-legs-plan-2026-11.md)：施工蓝图（W1–W5 与 P0–P3 分期）。本文是它的「为什么」，不重复工作流与基线数字。
+- [two-legs-plan-2026-11](archive/two-legs-plan-2026-11.md)：施工蓝图（W1–W5 与 P0–P3 分期）。本文是它的「为什么」，不重复工作流与基线数字。
 - [decision-boundary-2026-11](decision-boundary-2026-11.md)：决策归属铁律。本文第三节是它的定位版摘要，冲突时以那份的四分归属表为准。
 - [multi-agent-self-evolving-architecture](multi-agent-self-evolving-architecture.md)：多 agent × 自进化的结构宪法。本文只给定位与边界，不给结构。
-- [pure-positioning-audit-2026-11](pure-positioning-audit-2026-11.md)：外部视角审计（减法清单）。本文吸收其「放权」结论，但不沿用其「删编排」的建议——编排保留，裁决权外移。
+- [pure-positioning-audit-2026-11](archive/pure-positioning-audit-2026-11.md)：外部视角审计（减法清单）。本文吸收其「放权」结论，但不沿用其「删编排」的建议——编排保留，裁决权外移。
 - 与主流产品的对比口径，见本文第六节引用的产业事实；对照清单随仓库文档清理另行维护。

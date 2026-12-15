@@ -1,7 +1,7 @@
 # 引擎 Worker 验收清单（可测）
 
 > 状态：验收口径草案（2026-11-30）。施工方案见 [`engine-worker-migration.md`](engine-worker-migration.md)，本文只管「怎么证明它成立」。
-> 前提：先把 P0 持久化落完（见 [`parallel-window-utilization-2026-11.md`](parallel-window-utilization-2026-11.md) 与 `save_session_agent_activities` sidecar）。否则 Worker 只是把 O(N) 序列化搬到桥的另一头。
+> 前提：先把 P0 持久化落完（见 [`parallel-window-utilization-2026-11.md`](archive/parallel-window-utilization-2026-11.md) 与 `save_session_agent_activities` sidecar）。否则 Worker 只是把 O(N) 序列化搬到桥的另一头。
 
 ## 0. 统一夹具
 
