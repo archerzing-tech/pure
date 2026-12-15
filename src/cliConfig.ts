@@ -8,7 +8,7 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { red } from './termcolors';
-import { customProviderFor, defaultModelFor } from './shared/providers';
+import { customProviderFor, defaultModelFor, scrubLegacyModelTokenBudgets } from './shared/providers';
 import type { CustomProvider, ProviderOverride } from './shared/providers';
 import type { ProbedCapability } from './shared/capabilityProbe';
 import type { MCPServerConfig } from './adapter/mcp/MCPTransport';
@@ -99,7 +99,13 @@ export function loadConfig(): PureConfig | null {
     const cfg = JSON.parse(raw) as Partial<PureConfig>;
     // Only the provider is required: keyless custom providers (Ollama / LM
     // Studio) legitimately save with an empty apiKey.
-    if (cfg && cfg.provider) return cfg as PureConfig;
+    if (cfg && cfg.provider) {
+      // 与 GUI 同口径（scrubLegacyModelTokenBudgets 在 shared）：旧版 UI 写进
+      // modelBudgets 的手填 token 上限不清掉会继续压过能力清单/探测档。
+      // CLI 不走 GUI 的迁移链，这里单独清并回写，保证只用终端的用户也受益。
+      if (scrubLegacyModelTokenBudgets(cfg)) saveConfig(cfg as PureConfig);
+      return cfg as PureConfig;
+    }
     return null;
   } catch {
     return null;

@@ -491,20 +491,67 @@ export function nextCustomProviderId(
   throw new Error('No available custom provider id');
 }
 
-/** 校验自定义供应商 ID：非空且不与内置或其他自定义供应商重复。
- *  返回 trim 后的 id，调用方据此落盘。 */
+/** 校验自定义供应商 ID：非空、字符合法、不与内置或其他自定义供应商重复。
+ *  ID 会进密钥槽名（llm.apiKey.<id>）、探测缓存键（<id>::<model>）与代理直连名单，
+ *  带空格/斜杠/冒号的 ID 会让这些键解析错位，所以只许字母、数字、连字符、下划线，
+ *  必须以字母或数字开头，最长 64 字符。返回 trim 后的 id，调用方据此落盘。 */
+export const CUSTOM_PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
 export function validateCustomProviderId(
   raw: string,
   customs: readonly Pick<CustomProvider, 'id'>[] | undefined | null,
   currentId?: string,
-): { ok: true; id: string } | { ok: false; reason: 'empty' | 'duplicate' } {
+): { ok: true; id: string } | { ok: false; reason: 'empty' | 'duplicate' | 'invalid' } {
   const id = raw.trim();
   if (!id) return { ok: false, reason: 'empty' };
+  if (!CUSTOM_PROVIDER_ID_PATTERN.test(id)) return { ok: false, reason: 'invalid' };
   if (isProviderId(id)) return { ok: false, reason: 'duplicate' };
   if ((customs ?? []).some((provider) => provider.id === id && provider.id !== currentId)) {
     return { ok: false, reason: 'duplicate' };
   }
   return { ok: true, id };
+}
+
+/** 2026-12-15：token 上限改由模型能力清单/端点探测自动给出，UI 不再提供手填。
+ *  旧版 UI 写进 modelBudgets 的窗口/输出值会继续覆盖最优默认值，加载配置时
+ *  在 GUI（ui/config）与 CLI（cliConfig）两条路径都清掉它们，保留同区的
+ *  reasoningEffort 与 safetyMarginTokens。返回是否真的改了配置（决定是否回写）。
+ *  供应商级（非按模型）的 token 字段不在清理范围：那是配置文件级的手工调参口。 */
+interface StoredModelBudget {
+  contextWindowTokens?: number;
+  outputReserveTokens?: number;
+  safetyMarginTokens?: number;
+  reasoningEffort?: ReasoningEffortSetting;
+}
+
+function scrubModelBudgets(owner: { modelBudgets?: Record<string, StoredModelBudget> }): boolean {
+  const budgets = owner.modelBudgets;
+  if (!budgets) return false;
+  let changed = false;
+  const next: Record<string, StoredModelBudget> = {};
+  for (const [model, budget] of Object.entries(budgets)) {
+    if (budget.contextWindowTokens !== undefined || budget.outputReserveTokens !== undefined) changed = true;
+    const { contextWindowTokens: _ctx, outputReserveTokens: _out, ...rest } = budget;
+    if (rest.reasoningEffort !== undefined || rest.safetyMarginTokens !== undefined) next[model] = rest;
+  }
+  if (!changed) return false;
+  if (Object.keys(next).length > 0) owner.modelBudgets = next;
+  else delete owner.modelBudgets;
+  return true;
+}
+
+export function scrubLegacyModelTokenBudgets(cfg: {
+  customProviders?: readonly { modelBudgets?: Record<string, StoredModelBudget> }[] | null;
+  providerOverrides?: Record<string, { modelBudgets?: Record<string, StoredModelBudget> }> | null;
+}): boolean {
+  let changed = false;
+  for (const entry of cfg.customProviders ?? []) {
+    if (scrubModelBudgets(entry)) changed = true;
+  }
+  for (const override of Object.values(cfg.providerOverrides ?? {})) {
+    if (scrubModelBudgets(override)) changed = true;
+  }
+  return changed;
 }
 
 /** Find a built-in provider override by id (undefined when absent). */

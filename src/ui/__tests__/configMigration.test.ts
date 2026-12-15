@@ -418,3 +418,40 @@ describe('web-search 内置命令的平台默认值（v18 迁移）', () => {
     expect(defaultWebSearchCommand(false)[0]).toBe('bunx');
   });
 });
+
+describe('scrub legacy model token budgets（2026-12-15 与 CLI 共用 scrubLegacyModelTokenBudgets）', () => {
+  it('GUI 加载路径清掉手填窗口/输出，保留 reasoningEffort，并回写', () => {
+    const seeded = {
+      configVersion: 18,
+      provider: 'glm',
+      customProviders: [{
+        id: 'custom001',
+        name: 'relay',
+        baseURL: 'https://relay.example.com/v1',
+        models: ['m1'],
+        defaultModel: 'm1',
+        modelBudgets: { m1: { contextWindowTokens: 32000, outputReserveTokens: 4096, reasoningEffort: 'high' } },
+      }],
+      providerOverrides: { glm: { modelBudgets: { m: { contextWindowTokens: 64000 } } } },
+    };
+    mem[STORAGE_KEY] = JSON.stringify(seeded);
+    const cfg = loadConfig()!;
+    expect(cfg.customProviders?.[0].modelBudgets as Record<string, unknown> | undefined).toEqual({ m1: { reasoningEffort: 'high' } });
+    // providerOverrides 里只剩被清的覆盖 → 整个 modelBudgets 删除
+    expect(cfg.providerOverrides?.glm?.modelBudgets).toBeUndefined();
+    // 回写落盘：重读同一份已清理结果
+    const persisted = JSON.parse(mem[STORAGE_KEY]!) as typeof seeded;
+    expect(persisted.customProviders[0].modelBudgets as Record<string, unknown> | undefined).toEqual({ m1: { reasoningEffort: 'high' } });
+  });
+
+  it('没有旧覆盖时不改配置、不触发回写', () => {
+    const raw = JSON.stringify({
+      configVersion: 18,
+      provider: 'glm',
+      customProviders: [{ id: 'c1', modelBudgets: { m: { reasoningEffort: 'low' } } }],
+    });
+    mem[STORAGE_KEY] = raw;
+    loadConfig();
+    expect(mem[STORAGE_KEY]).toBe(raw);
+  });
+});

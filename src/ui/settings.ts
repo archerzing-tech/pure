@@ -4650,14 +4650,14 @@ export class SettingsPanel {
   // ── 自定义供应商 ID 编辑与唯一性校验 ──
 
   /** 当前输入值对应的校验错误（null = 可保存）。 */
-  private providerIdValidationError(raw: string): 'empty' | 'duplicate' | null {
+  private providerIdValidationError(raw: string): 'empty' | 'duplicate' | 'invalid' | null {
     const cfg = loadConfig() ?? defaults();
     const result = validateCustomProviderId(raw, cfg.customProviders ?? [], this.editingProvider ?? undefined);
     return result.ok ? null : result.reason;
   }
 
   /** 把校验结果画到 ID 输入框与行内错误提示上。 */
-  private renderProviderIdError(error: 'empty' | 'duplicate' | null): void {
+  private renderProviderIdError(error: 'empty' | 'duplicate' | 'invalid' | null): void {
     const input = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
     const errorEl = document.getElementById('cfg-provider-id-error');
     input?.classList.toggle('llm-id-invalid', !!error);
@@ -4668,7 +4668,9 @@ export class SettingsPanel {
         ? t('llm.panel.id.error.empty')
         : error === 'duplicate'
           ? t('llm.panel.id.error.duplicate')
-          : '';
+          : error === 'invalid'
+            ? t('llm.panel.id.error.invalid')
+            : '';
     }
   }
 
@@ -4733,7 +4735,11 @@ export class SettingsPanel {
     persistConfig(next);
     invalidateConfigCache();
     if (isTauriRuntime() && entry.hasApiKey) {
-      void renameCustomSecretInRust(oldId, newId);
+      // 搬迁失败不能静默：配置已改名、新 ID 下没有 key 时用户会以为 Key 丢了，
+      // 实际只是槽还没搬；明确提示去重新填一次，旧槽里的 key 也保留在原处。
+      void renameCustomSecretInRust(oldId, newId).then((moved) => {
+        if (!moved) this.toast(t('llm.panel.id.secretMigrationFailed'));
+      });
     }
     this.editingProvider = newId;
     // 当前面板原地更新引用，不重绘整张网格（避免丢掉正在操作的表单焦点）。

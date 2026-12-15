@@ -152,23 +152,56 @@ describe('wireTranscriptOutline', () => {
     expect(chat.scrollTop).toBe(1200 - 24);
   });
 
-  it('shows only while the pointer is over the app window, on top of the three-screen rule', async () => {
-    // 2026-12-13 用户定稿：三屏规则不变，再叠一条在场条件——鼠标离开应用窗口后
-    // 尺子连那丝 0.75 的痕迹也不留；判断依据是鼠标，不是窗口焦点。
+  it('shows only while the pointer is over the chat window, on top of the three-screen rule', async () => {
+    // 2026-12-15 用户定稿：三屏规则不变，在场范围从整个应用窗口收紧到对话窗口
+    // 本身（含尺子所在的左侧列）。鼠标移出对话窗口贴到侧边栏/设置页/输入区，
+    // 尺子连那丝 0.75 的痕迹也不留；判断依据是鼠标位置，不是窗口焦点。
     const { chat, view } = buildTranscript([200, 1200, 2100]);
-    wireTranscriptOutline(chat);
-    const rail = view.querySelector<HTMLElement>('.transcript-ruler')!;
-    expect(rail.classList.contains('is-pointer-away')).toBe(true);
+    // happy-dom 没有 matchMedia 默认值：桩一个「有精细指针」让在场规则生效。
+    const g = globalThis as unknown as { window: { matchMedia?: unknown } };
+    const originalMatchMedia = g.window.matchMedia;
+    g.window.matchMedia = (query: string) => ({
+      matches: query.includes('hover: hover'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      onchange: null,
+      dispatchEvent: () => false,
+    });
+    try {
+      wireTranscriptOutline(chat);
+      const rail = view.querySelector<HTMLElement>('.transcript-ruler')!;
+      // 起点是「不在」，等第一次在对话窗口里的 mousemove 才亮。
+      expect(rail.classList.contains('is-pointer-away')).toBe(true);
 
-    document.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    expect(rail.classList.contains('is-pointer-away')).toBe(false);
+      const moveOver = (target: Element) => {
+        const ev = new MouseEvent('mousemove', { bubbles: true });
+        Object.defineProperty(ev, 'target', { value: target });
+        document.dispatchEvent(ev);
+      };
+      moveOver(chat);
+      expect(rail.classList.contains('is-pointer-away')).toBe(false);
 
-    // 指针从 A 移到 B 也是一次 mouseout，但 relatedTarget 非空：仍在窗口里。
-    document.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
-    expect(rail.classList.contains('is-pointer-away')).toBe(false);
+      // 指针在尺子上（#chat-view 下、#chat 之外）同样算在对话窗口里。
+      moveOver(rail);
+      expect(rail.classList.contains('is-pointer-away')).toBe(false);
 
-    document.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
-    expect(rail.classList.contains('is-pointer-away')).toBe(true);
+      // 指针移到对话窗口之外的元素（侧边栏等）立刻收起，即使仍在应用内。
+      const outside = document.createElement('aside');
+      document.body.appendChild(outside);
+      moveOver(outside);
+      expect(rail.classList.contains('is-pointer-away')).toBe(true);
+
+      // 指针离开整个窗口（mouseleave）同样收起。
+      moveOver(chat);
+      expect(rail.classList.contains('is-pointer-away')).toBe(false);
+      document.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      expect(rail.classList.contains('is-pointer-away')).toBe(true);
+    } finally {
+      g.window.matchMedia = originalMatchMedia;
+    }
   });
 
   it('stays hidden for a short transcript and for a squeezed chat box', async () => {

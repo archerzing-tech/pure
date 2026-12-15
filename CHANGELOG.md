@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.16
+
+**补齐 CLI 侧旧 token 上限清理、供应商 ID 字符校验与密钥搬迁失败提示；对话标尺只在鼠标停在对话窗口时显示**
+
+上一版把模型行里的手填「最大上下文/最大输出」删掉、token 上限改自动取值，但清旧值的逻辑只挂在 GUI 的配置加载上，只用终端的用户在 `~/.pure/config.json` 里留下的旧 `modelBudgets` 窗口/输出覆盖仍会压过自动档。这次把清理抽到共享层，GUI 与 CLI 共用：终端加载配置时同样清掉这类旧覆盖（保留思考深度与安全边距），并回写文件；供应商级的手工调参口保留不动。
+
+自定义供应商 ID 新增字符校验：只许字母、数字、连字符和下划线，必须以字母或数字开头，最长 64 个字符。此前带空格、斜杠或冒号的 ID 也能保存，会污染桌面密钥槽（`llm.apiKey.<id>`）、探测缓存键（`<id>::<模型>`）和代理直连名单。改名时密钥槽搬迁失败也不再只打控制台日志，会直接提示用户到该供应商设置里重新填一次 Key，旧槽里的 Key 仍保留在原处。
+
+对话左侧的刻度标尺原来只在鼠标离开整个应用窗口时隐藏，现收紧为鼠标离开对话窗口（`#chat-view` 含标尺列）就隐藏：移到侧边栏、设置页或输入区立刻收起，移回对话区才重新显示；内容超过三屏才出现的门槛不变。触摸端没有精细指针，仍常驻显示（只受三屏门槛控制）。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 通过；定向测试 `providers`、`configMigration`、`cli-config-scrub`、`cli-config-wizard`、`transcriptOutline`（131 pass）通过。界面未在本机打开查看，建议在设置页确认改名校验提示，并在长对话里把鼠标移出对话区确认标尺收起。
+
 ## v4.13.15
 
 **LLM 配置三处收口：Key 要求改两段式选择、模型 token 上限自动取最优、自定义供应商 ID 可改并校验唯一**

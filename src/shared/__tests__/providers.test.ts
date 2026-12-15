@@ -12,6 +12,8 @@ import {
   customProviderFor,
   customProviderLabel,
   nextCustomProviderId,
+  validateCustomProviderId,
+  scrubLegacyModelTokenBudgets,
   defaultModelFor,
   imageGenEnabled,
   imageGenModelFor,
@@ -993,5 +995,89 @@ describe('planThinkingOffExtraBody（压暗思考参数）', () => {
   it('custom provider 名字不带 glm 但端点是 bigmodel 也命中（host 兜底）', () => {
     expect(planThinkingOffExtraBody('my-relay', 'https://open.bigmodel.cn/api/anthropic', 'glm-5.3-flash'))
       .toEqual({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+  });
+});
+
+describe('validateCustomProviderId（自定义供应商 ID 校验）', () => {
+  const customs = [{ id: 'custom001' }, { id: 'my-relay' }];
+
+  it('接受合法 ID 并 trim 两端空白', () => {
+    expect(validateCustomProviderId('  my-gateway_2  ', customs)).toEqual({ ok: true, id: 'my-gateway_2' });
+    expect(validateCustomProviderId('a', customs)).toEqual({ ok: true, id: 'a' });
+    expect(validateCustomProviderId('custom002', customs)).toEqual({ ok: true, id: 'custom002' });
+  });
+
+  it('空 ID 判 empty', () => {
+    expect(validateCustomProviderId('', customs)).toEqual({ ok: false, reason: 'empty' });
+    expect(validateCustomProviderId('   ', customs)).toEqual({ ok: false, reason: 'empty' });
+  });
+
+  it('与内置或其他自定义重复判 duplicate；改自己不算重复', () => {
+    expect(validateCustomProviderId('openai', customs)).toEqual({ ok: false, reason: 'duplicate' });
+    expect(validateCustomProviderId('my-relay', customs)).toEqual({ ok: false, reason: 'duplicate' });
+    expect(validateCustomProviderId('my-relay', customs, 'my-relay')).toEqual({ ok: true, id: 'my-relay' });
+  });
+
+  it('含空格/斜杠/冒号/以符号开头/超长判 invalid（这些字符会污染密钥槽与缓存键）', () => {
+    expect(validateCustomProviderId('my relay', customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('my/relay', customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('my::relay', customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('-relay', customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('_relay', customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('a'.repeat(65), customs)).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCustomProviderId('a'.repeat(64), customs)).toEqual({ ok: true, id: 'a'.repeat(64) });
+    expect(validateCustomProviderId('供应商', customs)).toEqual({ ok: false, reason: 'invalid' });
+  });
+});
+
+describe('scrubLegacyModelTokenBudgets（2026-12-15 token 上限自动档清理）', () => {
+  it('清掉 modelBudgets 里的窗口/输出覆盖，保留 reasoningEffort', () => {
+    const cfg = {
+      customProviders: [{
+        id: 'custom001',
+        modelBudgets: {
+          'm1': { contextWindowTokens: 32000, outputReserveTokens: 4096, reasoningEffort: 'high' as const },
+          'm2': { contextWindowTokens: 32000 },
+        },
+      }],
+      providerOverrides: {},
+    };
+    expect(scrubLegacyModelTokenBudgets(cfg)).toBe(true);
+    expect(cfg.customProviders[0].modelBudgets as Record<string, unknown> | undefined).toEqual({ m1: { reasoningEffort: 'high' } });
+  });
+
+  it('保留 safetyMarginTokens，只清窗口/输出', () => {
+    const cfg = {
+      customProviders: [],
+      providerOverrides: { glm: { modelBudgets: { 'glm-5.2': { contextWindowTokens: 64000, safetyMarginTokens: 1024 } } } },
+    };
+    expect(scrubLegacyModelTokenBudgets(cfg)).toBe(true);
+    expect(cfg.providerOverrides.glm.modelBudgets as Record<string, unknown> | undefined).toEqual({ 'glm-5.2': { safetyMarginTokens: 1024 } });
+  });
+
+  it('整条只剩 token 覆盖时删掉整个 modelBudgets；没改动时返回 false', () => {
+    const cfg = {
+      customProviders: [{ id: 'c1', modelBudgets: { m: { outputReserveTokens: 100 } } }],
+      providerOverrides: {},
+    };
+    expect(scrubLegacyModelTokenBudgets(cfg)).toBe(true);
+    expect(cfg.customProviders[0].modelBudgets).toBeUndefined();
+
+    const clean = {
+      customProviders: [{ id: 'c1', modelBudgets: { m: { reasoningEffort: 'low' as const } } }],
+      providerOverrides: { glm: { modelBudgets: {} } },
+    };
+    expect(scrubLegacyModelTokenBudgets(clean)).toBe(false);
+    expect(scrubLegacyModelTokenBudgets({})).toBe(false);
+    expect(scrubLegacyModelTokenBudgets({ customProviders: null, providerOverrides: null })).toBe(false);
+  });
+
+  it('供应商级 token 字段不在清理范围（配置手工调参口保留）', () => {
+    const cfg = {
+      customProviders: [{ id: 'c1', contextWindowTokens: 128000, modelBudgets: { m: { contextWindowTokens: 64000 } } }],
+      providerOverrides: {},
+    };
+    expect(scrubLegacyModelTokenBudgets(cfg)).toBe(true);
+    expect((cfg.customProviders[0] as { contextWindowTokens?: number }).contextWindowTokens).toBe(128000);
   });
 });

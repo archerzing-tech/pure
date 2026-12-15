@@ -157,22 +157,44 @@ export function wireTranscriptOutline(chatEl: HTMLElement): void {
   rail.append(topCap, track, bottomCap);
   host.appendChild(rail);
 
-  // 指针不在应用上就不显示（2026-12-13 用户定稿）：原有「内容超过 3 屏才出现」
-  // 不变，这里再叠一条在场条件。用 visibility 隐藏而不动 hidden：轨道高度仍
-  // 可量（display:none 时量到 0，重测要全量重扫），而指针回来时只需翻开一个类。
-  // 起点是「不在」，鼠标第一次进窗口（mouseover 冒泡）才亮。判断依据是鼠标本身，
-  // 不是窗口焦点：窗口失焦但指针还在上面时，用户仍在看这一页。
+  // 指针不在对话窗口里就不显示（2026-12-15 用户定稿）：原有「内容超过 3 屏
+  // 才出现」不变，这里再叠一条在场条件，范围从整个应用窗口收紧到对话窗口
+  // 本身（含尺子所在的左侧列）。判断依据是鼠标位置，不是窗口焦点：窗口失焦
+  // 但指针还在对话上时，用户仍在看这一页。
+  // 不用 mouseover/mouseout 的 relatedTarget 猜「离开」——它分不清「离开应用」与
+  // 「离开对话窗口」在侧边栏/输入区之间的移动；改用 mousemove 每次量目标是否
+  // 落在对话窗口或尺子上，并配合 mouseleave 在窗口失焦/指针出窗时收起。
+  // 用 visibility 隐藏而不动 hidden：轨道高度仍可量（display:none 时量到 0，
+  // 重测要全量重扫），指针再回来只需翻开一个类。没有真实鼠标的触摸端走
+  // matchMedia('(hover: none)')，不套这条规则，常驻显示（由 3 屏门槛单独决定）。
+  const pointerFine = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(hover: hover) and (pointer: fine)')
+    : null;
   let pointerInside = false;
   const setPointerInside = (inside: boolean): void => {
     if (pointerInside === inside) return;
     pointerInside = inside;
     rail.classList.toggle('is-pointer-away', !inside);
   };
-  rail.classList.add('is-pointer-away');
-  document.addEventListener('mouseover', () => setPointerInside(true), { passive: true });
-  document.addEventListener('mouseout', (event) => {
-    if (!event.relatedTarget) setPointerInside(false);
-  }, { passive: true });
+  const pointerInChatWindow = (event: MouseEvent): boolean => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return false;
+    // 尺子本身在 host 上、#chat 之外，指针在尺子上、两端按钮上都算在对话窗口里。
+    return Boolean(target === rail || target === chatEl || target === host
+      || rail.contains(target) || chatEl.contains(target) || host.contains(target));
+  };
+  if (pointerFine?.matches) {
+    setPointerInside(false);
+    rail.classList.add('is-pointer-away');
+    document.addEventListener('mousemove', (event) => {
+      setPointerInside(pointerInChatWindow(event));
+    }, { passive: true });
+    document.addEventListener('mouseleave', () => setPointerInside(false), { passive: true });
+    window.addEventListener('blur', () => setPointerInside(false));
+  } else {
+    pointerInside = true;
+    rail.classList.remove('is-pointer-away');
+  }
 
   // 刻度元素复用池：一次长会话几百个点，每次重测都重建 DOM 会在流式期间
   // 制造无谓的节点风暴。
