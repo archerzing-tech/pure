@@ -12,11 +12,13 @@ Positioning rests on **three layers, not two**. The **capability layer** keeps g
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
 
-## Three original innovations
+## Five original innovations
 
 1. **An Agent Loop built on the Event Loop idea** — transfers the event-driven, phase-advancing scheduling of the JavaScript event loop into agent execution: a five-state THINK → ACT → OBSERVE → VERIFY → TERMINATE loop consumes tool-result events and advances only on evidence. Failures escalate along `retry → reflect → degrade → stop`; budgets, hooks, locks, and parallel scheduling are built into the loop. It does not stop just because an answer looks plausible.
 2. **Internal dialect + external natural language** — the model and runtime exchange runtime facts in a compact, unambiguous internal dialect (for example `[tag] k=v · k=v`), and the GUI, CLI, and IM channels translate the same structure into human natural language. The interface never shows raw dialect; outward interaction stays natural, interruptible language.
 3. **Visual, full-scope self-evolution — not just prompts** — a closed loop of observation → attribution → improvement assets goes beyond prompt edits: lessons and error patterns enter a maintained memory store, while skills, subagent roles, role prompt overlays, and solidified tools can be generated, trialed, promoted, or rolled back; health scores, supersession, and decay apply at runtime. Settings → Evolution dashboard shows run trends, strategy effects, team roster, experience contributions, evaluation trends per version, and regression alerts — attributable and revertible.
+4. **Conversation you can join at any moment — no waiting for the turn to end** — talk to the agent mid-turn: your original words reach the model intact, without waiting for it to finish or losing context. Each interjection is routed three ways: inline (fold into the current run), sideline (park for later), or new_task (start a separate task). The agent can truly pause and resume in place, and running branches can be paused or stopped on the model's own call.
+5. **Rich rendering and consumption — what you need and what was produced, shown right in the chat** — the model emits fenced forms directly (charts, Mermaid/PlantUML diagrams, maps, SVG/paint, formulas, tables, foldable blocks), and the GUI renders them in place as readable, visual rich text; artifact cards surface the files written in the turn. A presentation library picks the right form for the purpose and can be extended, while render-validation results (repaired or not, failure reason) flow back to the model — a produce → render → validate → fix loop in which the model also consumes the outcome. CLI and IM channels degrade automatically to text or ASCII wireframes.
 
 ---
 
