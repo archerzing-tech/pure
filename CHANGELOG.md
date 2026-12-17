@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.17
+
+**多窗口支持实例互相识别与操作；修复多窗忙碌时拖动落点被误报为「没生效」**
+
+每个 pure 窗口现在是一台独立实例：主窗口为 #1，新开窗口依次 #2、#3……。窗口标题和自绘标题栏徽标都显示编号，Rust 侧维护实例注册表，并新增带应答的跨窗请求通道。模型新增两个工具：`list_pure_instances` 列出所有打开的 pure 窗口（实例号、当前会话、位置尺寸、是否最小化）；`control_pure_instance` 对指定实例执行聚焦、发消息、切会话、读状态、最小化、最大化、还原或关闭。任一窗口的 agent 都可以操作另一窗口，双向互通；控制走应用内通道而非屏幕坐标点击，Windows 上不需要辅助功能授权。
+
+多窗口同时跑任务、读写本地文件时，主线程忙会让拖动后的窗口落位晚于固定的 200ms 采样窗口，旧逻辑据此写下「non-modal move did not take effect」误导性台账。现在落点校验先等发送队列排空，未对上时间隔 120ms 最多补查 4 次，仍不符才记录。
+
+验证：`bun run typecheck`、`cargo check --manifest-path src-tauri/Cargo.toml` 通过；工具契约、桌面工具包与 deferred 工具相关单测 33 个通过。多窗口互操作与拖动尚未在 Windows 真机上验证，建议打包后用 3 个窗口实际试一遍。
+
 ## v4.13.16
 
 **补齐 CLI 侧旧 token 上限清理、供应商 ID 字符校验与密钥搬迁失败提示；对话标尺只在鼠标停在对话窗口时显示**

@@ -306,12 +306,12 @@ body.window-maximized #boot-splash {
   color: var(--text-secondary);
 }
 .titlebar-instance {
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-variant-numeric: tabular-nums;
   opacity: 0.55;
-  margin-left: 2px;
-  padding: 1px 5px;
-  border-radius: 999px;
+  margin-left: var(--sp-2);
+  padding: 1px var(--sp-5);
+  border-radius: 50%;
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
