@@ -86,6 +86,10 @@ export class CliCapabilityToolAdapter implements ToolAdapter {
         case 'register_mcp_server': return await this.registerMcp(toolCall, args, start, signal);
         case 'configure_channel': return await this.configureChannel(toolCall, args, start);
         case 'install_desktop_control': return await this.installDesktopControl(toolCall, start);
+        case 'list_pure_instances':
+          return { id: toolCall.id, toolName: name, error: 'list_pure_instances is only available in the pure desktop app (GUI). The CLI has no pure windows to list.', success: false, duration: Date.now() - start };
+        case 'control_pure_instance':
+          return { id: toolCall.id, toolName: name, error: 'control_pure_instance is only available in the pure desktop app (GUI). The CLI has no pure windows to operate.', success: false, duration: Date.now() - start };
         default:
           return { id: toolCall.id, toolName: name, error: `Unknown dynamic capability tool: ${name}`, success: false, duration: Date.now() - start };
       }

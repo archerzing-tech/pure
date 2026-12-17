@@ -148,6 +148,12 @@ function installNonModalDrag(
   // 台账只记「第一次」：搬不动是持续故障，每拖一下就写一条只会淹没别的
   // 事故，而第一条已经带了请求/实际坐标。
   let failureLogged = false;
+  // 等单飞队列排空（最后一次 invoke 已返回、Rust 已收下）。多窗同时干活时
+  // 主线程被流式渲染挤占，队列入队到主线程落地可能远超固定 200ms 采样窗，
+  // 不等队列就直接量位置会把「还没落位」误报成「没生效」(2026-12-17 多窗判例)。
+  let drainWaiters: Array<() => void> = [];
+  const waitForMoves = (): Promise<void> =>
+    inFlight || pending ? new Promise<void>((resolve) => drainWaiters.push(resolve)) : Promise.resolve();
 
   // 单飞 + 最新帧胜利（与 resizeZones 同一口径）：主线程不排水时逐帧投递
   // 只会在它前面越积越深，恢复时要逐帧补做 SetWindowPos。
@@ -176,21 +182,39 @@ function installNonModalDrag(
         bar.setAttribute('data-tauri-drag-region', '');
       } finally {
         inFlight = false;
+        if (!pending) {
+          const waiters = drainWaiters;
+          drainWaiters = [];
+          for (const resolve of waiters) resolve();
+        }
       }
     })();
   };
 
-  // 松手后等 Rust 主线程把队列排空（一帧 + 一帧），再对一次实际位置。
-  // 每笔手势只查一次：逐帧读 outerPosition 要付 IPC，且没必要。
+  // 松手后先等单飞队列排空，再对实际位置；主线程忙时落位会慢几拍，
+  // 未对上就短间隔补采几次，仍对不上才记台账（多窗忙时 200ms 单次采样误报）。
+  const LANDING_RETRY_MS = 120;
+  const LANDING_RETRY_COUNT = 4;
   const verifyLanding = (requested: MoveGeometry): void => {
     setTimeout(() => {
       void (async () => {
         try {
-          const [pos, factor] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
-          const note = moveMismatchNote(requested, { x: pos.x / factor, y: pos.y / factor });
-          if (!note || failureLogged) return;
+          await waitForMoves();
+          let lastActual: MoveGeometry | null = null;
+          for (let attempt = 0; ; attempt += 1) {
+            const [pos, factor] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+            lastActual = { x: pos.x / factor, y: pos.y / factor };
+            const note = moveMismatchNote(requested, lastActual);
+            if (!note) return;
+            if (attempt >= LANDING_RETRY_COUNT) break;
+            await new Promise<void>((resolve) => setTimeout(resolve, LANDING_RETRY_MS));
+          }
+          if (failureLogged || !lastActual) return;
           failureLogged = true;
-          recordGuiLedgerEntry({ kind: 'error', message: `[window-chrome] ${note}` });
+          recordGuiLedgerEntry({
+            kind: 'error',
+            message: `[window-chrome] ${moveMismatchNote(requested, lastActual)}`,
+          });
         } catch (err) {
           if (failureLogged) return;
           failureLogged = true;

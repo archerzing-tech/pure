@@ -5818,6 +5818,306 @@ fn flush_pending_resizes() {
     }
 }
 
+// ═══ Multi-instance registry (2026-12-17) ═══
+// 每个 pure 窗口是一台独立实例:主窗 #1,新开的窗口按顺序 #2/#3…。编号只在
+// 本次运行内有效,但窗口标题与自绘标题栏都显示它,人(和模型)才能认得出哪扇
+// 是哪扇。跨窗操作走 `pure-instance-request` 事件 + 目标前端应答,不依赖屏幕
+// 坐标点击,Windows 上也没有辅助功能授权门槛。
+#[derive(Clone, serde::Serialize)]
+struct PureInstanceInfo {
+    instance: u32,
+    label: String,
+    title: String,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+    minimized: bool,
+}
+
+struct PureInstanceEntry {
+    instance: u32,
+    session_id: Option<String>,
+}
+
+#[derive(Default)]
+struct PureInstanceRegistry {
+    inner: StdMutex<PureInstanceRegistryInner>,
+}
+
+#[derive(Default)]
+struct PureInstanceRegistryInner {
+    /// 下一个可分配编号;1 预留给 main 窗口。
+    next: u32,
+    by_label: BTreeMap<String, PureInstanceEntry>,
+}
+
+#[derive(Default)]
+struct PureInstanceRequests {
+    inner: StdMutex<BTreeMap<String, tokio::sync::oneshot::Sender<(bool, serde_json::Value)>>>,
+}
+
+static INSTANCE_REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn pure_instance_title(instance: u32) -> String {
+    format!("pure #{instance}")
+}
+
+/// 给当前窗口分配(或取回)实例编号并设窗口标题。前端启动时调用一次,之后
+/// 会话切换只需 update_pure_instance_session。
+#[tauri::command]
+fn register_pure_instance(window: tauri::WebviewWindow, session_id: Option<String>) -> Result<PureInstanceInfo, String> {
+    let label = window.label().to_string();
+    let app = window.app_handle().clone();
+    let instance = {
+        let registry = app.state::<PureInstanceRegistry>();
+        let mut inner = registry.inner.lock().map_err(|e| e.to_string())?;
+        let instance = match inner.by_label.get_mut(&label) {
+            Some(entry) => {
+                if session_id.is_some() {
+                    entry.session_id = session_id.clone();
+                }
+                entry.instance
+            }
+            None => {
+                let n = if label == "main" {
+                    1
+                } else {
+                    let n = inner.next.max(2);
+                    inner.next = n.saturating_add(1);
+                    n
+                };
+                inner.by_label.insert(label.clone(), PureInstanceEntry { instance: n, session_id: session_id.clone() });
+                n
+            }
+        };
+        instance
+    };
+    let title = pure_instance_title(instance);
+    let _ = window.set_title(&title);
+    let _ = session_id;
+    let info = collect_pure_instance(&app, &label, instance, session_id_from_registry(&app, &label))
+        .ok_or_else(|| format!("cannot read geometry of window {label}"))?;
+    Ok(info)
+}
+
+fn session_id_from_registry(app: &tauri::AppHandle, label: &str) -> Option<String> {
+    let registry = app.state::<PureInstanceRegistry>();
+    let inner = registry.inner.lock().ok()?;
+    inner.by_label.get(label).and_then(|e| e.session_id.clone())
+}
+
+#[tauri::command]
+fn update_pure_instance_session(window: tauri::WebviewWindow, session_id: Option<String>) -> Result<(), String> {
+    let label = window.label().to_string();
+    let registry = window.app_handle().state::<PureInstanceRegistry>();
+    let mut inner = registry.inner.lock().map_err(|e| e.to_string())?;
+    if let Some(entry) = inner.by_label.get_mut(&label) {
+        entry.session_id = session_id;
+    }
+    Ok(())
+}
+
+fn collect_pure_instance(
+    app: &tauri::AppHandle,
+    label: &str,
+    instance: u32,
+    session_id: Option<String>,
+) -> Option<PureInstanceInfo> {
+    let win = app.get_webview_window(label)?;
+    let factor = win.scale_factor().unwrap_or(1.0);
+    let pos = win.outer_position().ok()?;
+    let size = win.inner_size().ok()?;
+    let title = win.title().unwrap_or_else(|_| pure_instance_title(instance));
+    Some(PureInstanceInfo {
+        instance,
+        label: label.to_string(),
+        title,
+        session_id,
+        x: pos.x as f64 / factor,
+        y: pos.y as f64 / factor,
+        width: size.width as f64 / factor,
+        height: size.height as f64 / factor,
+        visible: win.is_visible().unwrap_or(false),
+        minimized: win.is_minimized().unwrap_or(false),
+    })
+}
+
+/// 列出当前所有在线 pure 窗口(自动剔除已销毁窗口),按实例编号排序。
+#[tauri::command]
+fn list_pure_instances(app: tauri::AppHandle) -> Result<Vec<PureInstanceInfo>, String> {
+    let registry = app.state::<PureInstanceRegistry>();
+    let entries: Vec<(String, u32, Option<String>)> = {
+        let mut inner = registry.inner.lock().map_err(|e| e.to_string())?;
+        let stale: Vec<String> = inner
+            .by_label
+            .keys()
+            .filter(|label| app.get_webview_window(label).is_none())
+            .cloned()
+            .collect();
+        for label in stale {
+            inner.by_label.remove(&label);
+        }
+        inner
+            .by_label
+            .iter()
+            .map(|(label, entry)| (label.clone(), entry.instance, entry.session_id.clone()))
+            .collect()
+    };
+    let mut out: Vec<PureInstanceInfo> = entries
+        .into_iter()
+        .filter_map(|(label, instance, session)| collect_pure_instance(&app, &label, instance, session))
+        .collect();
+    out.sort_by_key(|info| info.instance);
+    Ok(out)
+}
+
+/// 把 target(实例号 "2" / "#2" / "pure #2" 或窗口 label)解析成窗口 label。
+fn resolve_pure_instance_label(app: &tauri::AppHandle, target: &str) -> Result<String, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("target instance is required (use list_pure_instances first)".into());
+    }
+    let registry = app.state::<PureInstanceRegistry>();
+    let inner = registry.inner.lock().map_err(|e| e.to_string())?;
+    if inner.by_label.contains_key(trimmed) && app.get_webview_window(trimmed).is_some() {
+        return Ok(trimmed.to_string());
+    }
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    if let Ok(wanted) = digits.parse::<u32>() {
+        if let Some((label, _)) = inner.by_label.iter().find(|(_, e)| e.instance == wanted) {
+            if app.get_webview_window(label).is_some() {
+                return Ok(label.clone());
+            }
+        }
+    }
+    Err(format!("no open pure instance matches \"{target}\"; call list_pure_instances first"))
+}
+
+fn layer_pure_instance_window(app: &tauri::AppHandle, label: &str, action: &str) -> Result<serde_json::Value, String> {
+    let win = app
+        .get_webview_window(label)
+        .ok_or_else(|| format!("window {label} is no longer open"))?;
+    match action {
+        "focus" => {
+            let _ = win.show();
+            if win.is_minimized().unwrap_or(false) {
+                let _ = win.unminimize();
+            }
+            win.set_focus().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "focused": true, "label": label }))
+        }
+        "minimize" => {
+            win.minimize().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "minimized": true, "label": label }))
+        }
+        "maximize" => {
+            win.maximize().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "maximized": true, "label": label }))
+        }
+        "restore" => {
+            let _ = win.unminimize();
+            let _ = win.unmaximize();
+            let _ = win.show();
+            Ok(serde_json::json!({ "restored": true, "label": label }))
+        }
+        "close" => {
+            win.close().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "closed": true, "label": label }))
+        }
+        _ => Err(format!("unknown window action: {action}")),
+    }
+}
+
+/// 从一扇 pure 窗口操作另一扇:窗口级动作(focus/minimize/maximize/restore/
+/// close)就地完成;会话级动作(send_message/open_session/get_state)经
+/// `pure-instance-request` 事件发给目标前端并等它应答(15s 超时)。
+#[tauri::command]
+async fn send_pure_instance_request(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    requests: tauri::State<'_, PureInstanceRequests>,
+    target: String,
+    action: String,
+    payload: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let label = resolve_pure_instance_label(&app, &target)?;
+    if matches!(action.as_str(), "focus" | "minimize" | "maximize" | "restore" | "close") {
+        return layer_pure_instance_window(&app, &label, &action);
+    }
+    if !matches!(action.as_str(), "send_message" | "open_session" | "get_state") {
+        return Err(format!("unknown action: {action} (expected focus / send_message / open_session / get_state / minimize / maximize / restore / close)"));
+    }
+    let from_label = window.label().to_string();
+    let (from_instance, to_instance) = {
+        let registry = app.state::<PureInstanceRegistry>();
+        let inner = registry.inner.lock().map_err(|e| e.to_string())?;
+        (
+            inner.by_label.get(&from_label).map(|e| e.instance),
+            inner.by_label.get(&label).map(|e| e.instance),
+        )
+    };
+    let request_id = format!(
+        "inst_{}_{}",
+        unix_millis(),
+        INSTANCE_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut pending = requests.inner.lock().map_err(|e| e.to_string())?;
+        pending.insert(request_id.clone(), tx);
+    }
+    let event = serde_json::json!({
+        "requestId": request_id,
+        "fromLabel": from_label,
+        "fromInstance": from_instance,
+        "toInstance": to_instance,
+        "action": action,
+        "payload": payload.unwrap_or(serde_json::Value::Null),
+    });
+    use tauri::Emitter;
+    if let Err(err) = app.emit_to(&label, "pure-instance-request", event) {
+        if let Ok(mut pending) = requests.inner.lock() {
+            pending.remove(&request_id);
+        }
+        return Err(format!("cannot deliver request to {label}: {err}"));
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
+        Ok(Ok((true, value))) => Ok(value),
+        Ok(Ok((false, value))) => Err(value
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| value.to_string())),
+        Ok(Err(_)) => Err("target instance dropped the response channel".into()),
+        Err(_) => {
+            if let Ok(mut pending) = requests.inner.lock() {
+                pending.remove(&request_id);
+            }
+            Err(format!("instance {target} did not answer within 15s"))
+        }
+    }
+}
+
+#[tauri::command]
+fn respond_pure_instance_request(
+    requests: tauri::State<'_, PureInstanceRequests>,
+    request_id: String,
+    ok: bool,
+    result: serde_json::Value,
+) -> Result<(), String> {
+    let sender = {
+        let mut pending = requests.inner.lock().map_err(|e| e.to_string())?;
+        pending.remove(&request_id)
+    };
+    if let Some(tx) = sender {
+        let _ = tx.send((ok, result));
+    }
+    Ok(())
+}
+
 /// Windows 专用:一次 SetWindowPos 落位置+尺寸。失败静默——下一帧会带新
 /// 几何再来,单帧失败不该打断拖拽。
 #[cfg(windows)]
@@ -21769,6 +22069,8 @@ pub fn run() {
         .manage(TrayHandle::default())
         .manage(TraySessions::default())
         .manage(NapGuard::default())
+        .manage(PureInstanceRegistry::default())
+        .manage(PureInstanceRequests::default())
         .setup(|_app| {
             // 错误台账 panic 钩子(四源之一,shared/errorLog.ts)尽量早装:
             // setup 里后续代码的 panic 也要接得住。
@@ -22016,6 +22318,12 @@ pub fn run() {
         // "the app just vanished" never happens. Ways back in: the tray
         // icon/menu, the macOS dock icon (RunEvent::Reopen below).
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                let registry = app.state::<PureInstanceRegistry>();
+                let removed = registry.inner.lock().map(|mut inner| inner.by_label.remove(window.label()));
+                drop(removed);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let running = app.state::<TraySessions>().0.lock().map(|s| s.len()).unwrap_or(0);
@@ -22152,6 +22460,12 @@ pub fn run() {
             // Windows 非模态 resize:每帧一次 SetWindowPos,不进模态 sizing 循环
             resize_window_nonmodal,
             move_window_nonmodal,
+            // 多实例：窗口编号注册、实例列表、跨窗请求与应答
+            register_pure_instance,
+            update_pure_instance_session,
+            list_pure_instances,
+            send_pure_instance_request,
+            respond_pure_instance_request,
             // 拖动预先断粮信号(pointerdown 即拉长 delta 闸)
             set_resize_drag_active,
             // MCP subprocess

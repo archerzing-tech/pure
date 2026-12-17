@@ -53,6 +53,7 @@ import { wireTranscriptOutline } from './transcriptOutline';
 import { initPathLinks, linkifyPaths, openPathLink } from './pathLink';
 import { setupWindowChrome } from './windowChrome';
 import { setupResizeZones } from './resizeZones';
+import { setupInstanceControl, reportInstanceSession } from './instanceControl';
 import { PasteChipManager, PASTE_FILE_THRESHOLD, THUMB_IMAGE_PIXELS, attachmentToMessageImage, composeMessageWithAttachments, renderAttachmentCard, scaleImageDataUrl } from './pasteChip';
 import { startMemoryDecayTimer } from './memoryDecayTimer';
 import { startEvolutionOrchestratorTimer } from './evolutionOrchestratorTimer';
@@ -534,6 +535,7 @@ const composerDrafts = wireComposerDraft(promptEl, {
   },
 });
 chat.onSessionIdChanged = (sessionId) => {
+  reportInstanceSession(sessionId);
   void promptHistory.onSessionChanged(sessionId);
   landingHistory?.onSessionChanged(sessionId);
   composerDrafts.onSessionChanged(sessionId);
@@ -1215,6 +1217,29 @@ function deferToIdle(fn: () => void): void {
   setupWindowChrome();
   // 无边框窗口边缘 resize 热区(4 边+4 角)+ 原生热区灭活(2026-11-09 卡死判例)
   setupResizeZones();
+  // 多实例：本窗注册实例编号（标题 pure #N + 标题栏徽标），并接收别的窗口
+  // 发来的操作请求（发消息 / 切会话 / 读状态）。
+  void setupInstanceControl({
+    getState: () => ({
+      sessionId: chat.getSessionId(),
+      streaming: chat.isStreaming(),
+      workspace: chat.getWorkspace(),
+    }),
+    sendMessage: (text) => {
+      void doSend(text);
+    },
+    openSession: (sessionId) => {
+      void sessionSidebar.load(sessionId);
+    },
+    putDraft: (text) => {
+      const onLanding = document.getElementById('chat-view')?.classList.contains('landing') ?? false;
+      const el = (onLanding ? landingPrompt : promptEl) as HTMLTextAreaElement | null;
+      if (!el) return;
+      el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.focus();
+    },
+  });
   dismissBootSplash();
   // Preload the memory embedder (WASM + model) so the first message of a new
   // chat never blocks on the one-time load. Deferred to an idle slot (NOT run

@@ -100,6 +100,30 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
     },
   },
   INSTALL_DESKTOP_CONTROL_DEF,
+  {
+    name: 'list_pure_instances',
+    description: 'List every open pure desktop window (instance) on this computer. Each window is an independent pure app with a stable number: main window is #1, newly opened windows are #2, #3, … (the number is also shown in the window title and the titlebar badge). Returns each instance\'s number, label, current session id, position/size, visibility and minimized state. Use this before control_pure_instance so you operate the right window. Desktop app only.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'control_pure_instance',
+    description: 'Operate another open pure desktop window (instance), in either direction — any pure window can control any other pure window. Actions: focus (bring that window to front), send_message (send a prompt into that window\'s current conversation and let its own agent work on it; pass text and optionally submit:false to only put the text in its input box), open_session (switch that window to a session id from the shared session list), get_state (read its current session id, streaming state and workspace), minimize, maximize, restore, close. Target by instance number from list_pure_instances (e.g. "2", "#2", "pure #2") or by window label. Does not need screen coordinates or accessibility permissions. Desktop app only.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Target window: instance number from list_pure_instances (e.g. "2", "#2", "pure #2") or window label' },
+        action: { type: 'string', enum: ['focus', 'send_message', 'open_session', 'get_state', 'minimize', 'maximize', 'restore', 'close'], description: 'What to do to the target window' },
+        text: { type: 'string', description: 'Message text for action send_message' },
+        submit: { type: 'boolean', description: 'For send_message: true (default) sends the text as a user message; false only places it in the input box' },
+        sessionId: { type: 'string', description: 'For action open_session: the session id to open in the target window' },
+      },
+      required: ['target', 'action'],
+    },
+  },
 ] as const;
 
 export const DYNAMIC_CAPABILITY_NAMES = new Set(

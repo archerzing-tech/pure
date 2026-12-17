@@ -1146,6 +1146,8 @@ export class TauriToolAdapter implements ToolAdapter {
 
   getMetadata(toolName: string): { sideEffects?: boolean; isWrite?: boolean } | undefined {
     if (toolName === 'connect_mcp_server' || toolName === 'register_mcp_server' || toolName === 'install_agent_skill' || toolName === 'configure_channel' || toolName === 'install_desktop_control') return { sideEffects: true, isWrite: true };
+    if (toolName === 'list_pure_instances') return { sideEffects: false, isWrite: false };
+    if (toolName === 'control_pure_instance') return { sideEffects: true, isWrite: false };
     return TOOL_METADATA[toolName];
   }
 
@@ -1532,6 +1534,34 @@ export class TauriToolAdapter implements ToolAdapter {
             },
           }, pureHome);
           return { id: toolCall.id, toolName: name, result: result.message, success: result.ok, duration: Date.now() - start };
+        }
+        case 'list_pure_instances': {
+          try {
+            const instances = await this.call('list_pure_instances', {}) as unknown[];
+            const list = Array.isArray(instances) ? instances : [];
+            return { id: toolCall.id, toolName: name, result: JSON.stringify({ count: list.length, instances: list }, null, 2), success: true, duration: Date.now() - start };
+          } catch (err) {
+            return { id: toolCall.id, toolName: name, error: `list_pure_instances failed: ${err instanceof Error ? err.message : String(err)}`, success: false, duration: Date.now() - start };
+          }
+        }
+        case 'control_pure_instance': {
+          const target = String(args.target ?? '').trim();
+          const action = String(args.action ?? '').trim();
+          if (!target) return { id: toolCall.id, toolName: name, error: 'control_pure_instance requires target (an instance number from list_pure_instances, e.g. "2")', success: false, duration: Date.now() - start };
+          if (!action) return { id: toolCall.id, toolName: name, error: 'control_pure_instance requires action (focus / send_message / open_session / get_state / minimize / maximize / restore / close)', success: false, duration: Date.now() - start };
+          const payload: Record<string, unknown> = {};
+          if (action === 'send_message') {
+            payload.text = String(args.text ?? args.message ?? '');
+            if (typeof args.submit === 'boolean') payload.submit = args.submit;
+          } else if (action === 'open_session') {
+            payload.sessionId = String(args.sessionId ?? '').trim();
+          }
+          try {
+            const result = await this.call('send_pure_instance_request', { target, action, payload });
+            return { id: toolCall.id, toolName: name, result: JSON.stringify(result ?? null, null, 2), success: true, duration: Date.now() - start };
+          } catch (err) {
+            return { id: toolCall.id, toolName: name, error: err instanceof Error ? err.message : String(err), success: false, duration: Date.now() - start };
+          }
         }
         case 'connect_mcp_server': {
           const candidateId = String(args.candidateId ?? '').trim();

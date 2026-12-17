@@ -305,6 +305,16 @@ body.window-maximized #boot-splash {
   letter-spacing: 0.02em;
   color: var(--text-secondary);
 }
+.titlebar-instance {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.55;
+  margin-left: 2px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .titlebar-brand .app-icon {
   color: var(--text-secondary);
 }
