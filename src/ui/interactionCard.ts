@@ -116,9 +116,17 @@ export function askUserCard(
           });
           label.appendChild(input);
           const optionBody = node('span', 'ask-user-option-body');
+          const labelRow = node('span', 'ask-user-option-label-row');
           const labelText = node('span', 'ask-user-option-label');
           labelText.textContent = option.label;
-          optionBody.appendChild(labelText);
+          labelRow.appendChild(labelText);
+          if (option.recommended) {
+            const rec = node('span', 'ask-user-option-rec');
+            rec.textContent = '推荐';
+            rec.title = 'pure 推荐方案';
+            labelRow.appendChild(rec);
+          }
+          optionBody.appendChild(labelRow);
           if (option.description) {
             const note = node('span', 'ask-user-option-desc');
             note.textContent = option.description;

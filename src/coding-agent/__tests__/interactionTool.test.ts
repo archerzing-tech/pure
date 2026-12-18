@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { ToolRegistry } from '../ToolRegistry';
-import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, ASK_USER_TIMEOUT_MS } from '../interactionTool';
+import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, ASK_USER_TIMEOUT_MS, PRESENT_OPTIONS_TOOL_DEF, PRESENT_OPTIONS_TOOL_NAME } from '../interactionTool';
 import type { ToolAdapter, ToolCall, ToolResult } from '../../shared/types';
 
 function call(): ToolCall {
@@ -56,5 +56,33 @@ describe('ask_user wiring', () => {
     const result = await new ToolRegistry(delegate()).execute(call());
     expect(result.success).toBe(false);
     expect(String(result.error)).toContain('Unknown tool');
+  });
+});
+
+describe('present_options wiring', () => {
+  test('forwards present_options to the same host port and declares a long timeout', async () => {
+    const registry = new ToolRegistry(delegate());
+    const seen: ToolCall[] = [];
+    registry.setUserInteraction({
+      defs: () => [ASK_USER_TOOL_DEF, PRESENT_OPTIONS_TOOL_DEF],
+      execute: async (toolCall): Promise<ToolResult> => {
+        seen.push(toolCall);
+        return { id: toolCall.id, toolName: PRESENT_OPTIONS_TOOL_NAME, success: true, duration: 3, result: '用户已回答：方案 A' };
+      },
+    });
+    const result = await registry.execute({
+      id: 'c2',
+      index: 1,
+      function: { name: PRESENT_OPTIONS_TOOL_NAME, arguments: '{"options":[]}' },
+    });
+    expect(seen).toHaveLength(1);
+    expect(result.success).toBe(true);
+    expect(result.result).toContain('方案 A');
+    expect(registry.getMetadata(PRESENT_OPTIONS_TOOL_NAME)).toEqual({
+      sideEffects: false,
+      isWrite: false,
+      timeoutMs: ASK_USER_TIMEOUT_MS,
+    });
+    expect(registry.getTools().some((tool) => tool.name === PRESENT_OPTIONS_TOOL_NAME)).toBe(false);
   });
 });

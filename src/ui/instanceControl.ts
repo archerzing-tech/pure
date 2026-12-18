@@ -10,6 +10,8 @@ export interface PureInstanceState {
   sessionId: string;
   streaming: boolean;
   workspace: string;
+  /** 当前会话最近一条非空助手回复全文，供跨窗调用方读回结果。 */
+  lastAssistantMessage?: string;
 }
 
 export interface PureInstanceInfo {
@@ -26,8 +28,8 @@ export interface PureInstanceInfo {
 }
 
 export interface InstanceControlDeps {
-  /** 把一句用户消息交给本窗口的发送主链（不等待整轮结束）。 */
-  sendMessage(text: string): void;
+  /** 把一句用户消息交给本窗口的发送主链，返回 Promise 时在整轮结束后 resolve。 */
+  sendMessage(text: string): Promise<void> | void;
   /** 切到指定会话（同侧栏点击语义）。 */
   openSession(sessionId: string): void;
   /** 只把文本放进输入框，不发送。 */
@@ -40,16 +42,17 @@ export interface InstanceRequestEvent {
   fromLabel?: string;
   fromInstance?: number | null;
   toInstance?: number | null;
+  toLabel?: string;
   action?: string;
   payload?: unknown;
 }
 
 /** 纯函数：解析请求动作，返回给前端的执行结果。测试可用。 */
-export function describeInstanceRequest(
+export async function describeInstanceRequest(
   req: InstanceRequestEvent,
   deps: Pick<InstanceControlDeps, 'sendMessage' | 'openSession' | 'putDraft' | 'getState'>,
   self: { instance: number; label: string } | null,
-): { ok: boolean; result: unknown } {
+): Promise<{ ok: boolean; result: unknown }> {
   const payload = (req.payload && typeof req.payload === 'object' ? req.payload : {}) as Record<string, unknown>;
   try {
     switch (req.action) {
@@ -69,8 +72,16 @@ export function describeInstanceRequest(
           deps.putDraft(text);
           return { ok: true, result: { drafted: true } };
         }
-        deps.sendMessage(text);
-        return { ok: true, result: { accepted: true } };
+        await deps.sendMessage(text);
+        const state = deps.getState();
+        return {
+          ok: true,
+          result: {
+            accepted: true,
+            sessionId: state.sessionId,
+            reply: state.lastAssistantMessage ?? '',
+          },
+        };
       }
       case 'open_session': {
         const sessionId = String(payload.sessionId ?? '').trim();
@@ -119,9 +130,8 @@ function applyInstanceIdentity(instance: number, label: string): void {
 export async function setupInstanceControl(deps: InstanceControlDeps): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    const [{ invoke }, { listen }, { getCurrentWindow }] = await Promise.all([
+    const [{ invoke }, { getCurrentWindow }] = await Promise.all([
       import('@tauri-apps/api/core'),
-      import('@tauri-apps/api/event'),
       import('@tauri-apps/api/window'),
     ]);
     instanceInvoke = invoke as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -129,19 +139,24 @@ export async function setupInstanceControl(deps: InstanceControlDeps): Promise<v
     const label = win.label;
 
     // 先挂监听再注册：注册完成后别的窗口立刻就能发请求过来。
-    await listen('pure-instance-request', (event) => {
-      const req = (event as unknown as { payload?: unknown }).payload as InstanceRequestEvent;
+    // 必须用窗口级 listen（target = Window(label)），不能用全局 listen：
+    // 全局监听的目标是 Any，Rust 的 emit_to 白名单对 Any 恒放行，所有窗口都会
+    // 收到同一请求并抢答，发起窗口通常先答，get_state 就会报成自己。
+    await win.listen<InstanceRequestEvent>('pure-instance-request', (event) => {
+      const req = event.payload;
       if (!req || typeof req.requestId !== 'string') return;
-      const outcome = describeInstanceRequest(
+      if (req.toLabel && req.toLabel !== label) return;
+      void describeInstanceRequest(
         req,
         deps,
         selfInstance !== null && selfLabel !== null ? { instance: selfInstance, label: selfLabel } : null,
-      );
-      void invoke('respond_pure_instance_request', {
-        requestId: req.requestId,
-        ok: outcome.ok,
-        result: outcome.result,
-      }).catch(() => {});
+      ).then((outcome) => {
+        void invoke('respond_pure_instance_request', {
+          requestId: req.requestId,
+          ok: outcome.ok,
+          result: outcome.result,
+        }).catch(() => {});
+      });
     });
 
     const info = (await invoke('register_pure_instance', {

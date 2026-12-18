@@ -57,8 +57,8 @@ import { CodingAgent } from '../coding-agent/CodingAgent';
 import { MainThreadEngineHost } from './engineHost';
 import { buildTranscriptDelta } from './checkpointLog';
 import { REQUEST_PLAN_TOOL_DEF, REQUEST_PLAN_TOOL_NAME } from '../coding-agent/planControlTool';
-import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, type UserInteractionPort } from '../coding-agent/interactionTool';
-import { formatInteractionOutcome, normalizeInteractionRequest } from '../shared/interactionRequest';
+import { ASK_USER_TOOL_DEF, ASK_USER_TOOL_NAME, PRESENT_OPTIONS_TOOL_DEF, PRESENT_OPTIONS_TOOL_NAME, type UserInteractionPort } from '../coding-agent/interactionTool';
+import { formatInteractionOutcome, normalizeInteractionRequest, normalizePresentOptions } from '../shared/interactionRequest';
 import { askUserCard } from './interactionCard';
 import { failureHistoryFromMemories } from '../engine/FailurePolicy';
 import { ContextEngine, estimateTokens, type ContextCompactionResult, type ContextRehydrationConfig } from '../harness/ContextEngine';
@@ -6037,33 +6037,46 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         };
       };
 
-      // ── ask_user 交互卡（2026-11-30）──
+      // ── ask_user / present_options 交互卡（2026-11-30 / 2026-12-18）──
       // 清单面只在桌面端宿主注入；执行面在 ToolRegistry 按名转发到这里。
       // 卡片只活在当前回合的 DOM 里，提交后移除，随后上屏的是纯文字结果。
+      // present_options 是 ask_user 的方案决策特化：同一张卡，但要求模型给出
+      // 多方案 + 自己的推荐，用户选定前工具不返回，回合就停在这里等。
       const userInteraction: UserInteractionPort = {
-        defs: () => [ASK_USER_TOOL_DEF],
+        defs: () => [ASK_USER_TOOL_DEF, PRESENT_OPTIONS_TOOL_DEF],
         execute: async (toolCall, signal): Promise<ToolResult> => {
           const started = Date.now();
-          const base = { id: toolCall.id, toolName: ASK_USER_TOOL_NAME };
+          const isPresentOptions = toolCall.function.name === PRESENT_OPTIONS_TOOL_NAME;
+          const toolName = isPresentOptions ? PRESENT_OPTIONS_TOOL_NAME : ASK_USER_TOOL_NAME;
+          const base = { id: toolCall.id, toolName };
           let parsed: unknown;
           try {
             parsed = JSON.parse(toolCall.function.arguments || '{}');
           } catch {
-            return { ...base, success: false, error: 'ask_user 参数不是合法 JSON。', duration: Date.now() - started };
+            return { ...base, success: false, error: `${toolName} 参数不是合法 JSON。`, duration: Date.now() - started };
           }
-          const request = normalizeInteractionRequest(parsed);
-          if (!request) {
-            return {
-              ...base,
-              success: false,
-              error: 'ask_user 参数不合法：至少需要一道带 label 的题；single/multi 至少要 2 个选项。',
-              duration: Date.now() - started,
-            };
+          let request;
+          if (isPresentOptions) {
+            const normalized = normalizePresentOptions(parsed);
+            if ('error' in normalized) {
+              return { ...base, success: false, error: normalized.error, duration: Date.now() - started };
+            }
+            request = normalized.request;
+          } else {
+            request = normalizeInteractionRequest(parsed);
+            if (!request) {
+              return {
+                ...base,
+                success: false,
+                error: 'ask_user 参数不合法：至少需要一道带 label 的题；single/multi 至少要 2 个选项。',
+                duration: Date.now() - started,
+              };
+            }
           }
           // 卡片占对话的一整行，插在本轮工具行前面；工具行在卡片存活期隐藏，
           // 收场后由 finalizeToolRow 在同一行落答案文字。
-          const askRows = document.querySelectorAll<HTMLElement>('.tool-row-row[data-tool-name="ask_user"]');
-          const anchor = askRows[askRows.length - 1] ?? null;
+          const rows = document.querySelectorAll<HTMLElement>(`.tool-row-row[data-tool-name="${toolName}"]`);
+          const anchor = rows[rows.length - 1] ?? null;
           const outcome = await askUserCard(request, { host: chatEl, anchor, signal });
           return {
             ...base,
@@ -6191,8 +6204,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           ...SYS_INFO_DEFS,
           ...DYNAMIC_CAPABILITY_TOOL_DEFS,
           ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
-          // 纯聊天（无工作区）也保留交互卡：提问与文件系统无关。
+          // 纯聊天（无工作区）也保留交互卡：提问与方案选择跟文件系统无关。
           ASK_USER_TOOL_DEF,
+          PRESENT_OPTIONS_TOOL_DEF,
         ],
         budget: DEFAULT_BUDGET,
         // P3-3 — 同一执行池内在飞读上限（Settings 尚无输入行，

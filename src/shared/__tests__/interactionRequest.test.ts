@@ -8,6 +8,7 @@ import {
   formatInteractionOutcome,
   missingRequiredQuestions,
   normalizeInteractionRequest,
+  normalizePresentOptions,
 } from '../interactionRequest';
 
 describe('normalizeInteractionRequest', () => {
@@ -177,5 +178,41 @@ describe('interaction outcome', () => {
     expect(formatInteractionOutcome(request, { kind: 'defaults' })).toContain('按卡片默认值继续');
     expect(formatInteractionOutcome(request, { kind: 'defaults' })).toContain('macOS');
     expect(formatInteractionOutcome(request, { kind: 'closed' })).toContain('不需要这些配置');
+  });
+});
+
+describe('normalizePresentOptions', () => {
+  const options = [
+    { label: '方案 A', description: '改动小', recommended: true },
+    { label: '方案 B', description: '扩展性好' },
+  ];
+
+  test('turns options, recommendation and context into one required single-choice card', () => {
+    const result = normalizePresentOptions({
+      title: '落地方案',
+      context: '两种可行做法',
+      recommendation: '先小步上线',
+      options,
+    });
+    expect('request' in result).toBe(true);
+    if (!('request' in result)) return;
+    expect(result.request.title).toBe('落地方案');
+    expect(result.request.description).toContain('两种可行做法');
+    expect(result.request.description).toContain('我的推荐：先小步上线');
+    expect(result.request.questions).toHaveLength(1);
+    expect(result.request.questions[0].type).toBe('single');
+    expect(result.request.questions[0].required).toBe(true);
+    expect(result.request.questions[0].options).toEqual([
+      { label: '方案 A', description: '改动小', recommended: true },
+      { label: '方案 B', description: '扩展性好' },
+    ]);
+  });
+
+  test('requires at least two options and exactly one recommendation', () => {
+    expect('error' in normalizePresentOptions({ options: [{ label: '只有一个', recommended: true }] })).toBe(true);
+    expect('error' in normalizePresentOptions({ options: [{ label: 'A' }, { label: 'B' }] })).toBe(true);
+    expect('error' in normalizePresentOptions({
+      options: [{ label: 'A', recommended: true }, { label: 'B', recommended: true }],
+    })).toBe(true);
   });
 });

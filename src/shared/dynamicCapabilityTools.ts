@@ -116,7 +116,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
       type: 'object',
       properties: {
         target: { type: 'string', description: 'Target window: instance number from list_pure_instances (e.g. "2", "#2", "pure #2") or window label' },
-        action: { type: 'string', enum: ['focus', 'send_message', 'open_session', 'get_state', 'minimize', 'maximize', 'restore', 'close'], description: 'What to do to the target window' },
+        action: { type: 'string', enum: ['focus', 'send_message', 'open_session', 'get_state', 'minimize', 'maximize', 'restore', 'close'], description: 'What to do to the target window. send_message waits for the target agent to finish its turn and returns its reply text in result.reply' },
         text: { type: 'string', description: 'Message text for action send_message' },
         submit: { type: 'boolean', description: 'For send_message: true (default) sends the text as a user message; false only places it in the input box' },
         sessionId: { type: 'string', description: 'For action open_session: the session id to open in the target window' },

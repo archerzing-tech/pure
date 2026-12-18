@@ -11,6 +11,8 @@ export type InteractionQuestionType = 'single' | 'multi' | 'text' | 'date';
 export interface InteractionOption {
   label: string;
   description?: string;
+  /** 模型自荐选项：卡片上加「推荐」徽标，用户仍可改选其他项。 */
+  recommended?: boolean;
 }
 
 export interface InteractionQuestion {
@@ -62,7 +64,9 @@ function normalizeOptions(raw: unknown): InteractionOption[] {
     const label = text(row.label, MAX_LABEL_CHARS);
     if (!label) continue;
     const description = text(row.description, MAX_LABEL_CHARS);
-    options.push(description ? { label, description } : { label });
+    const option: InteractionOption = description ? { label, description } : { label };
+    if (row.recommended === true) option.recommended = true;
+    options.push(option);
   }
   return options;
 }
@@ -128,6 +132,48 @@ export function normalizeInteractionRequest(raw: unknown): InteractionRequest | 
     ...(description ? { description } : {}),
     questions,
     submitLabel: submitLabel || '提交',
+  };
+}
+
+/**
+ * present_options 的入参 → 统一的单选卡请求。
+ * 模型必须列出至少两个方案，并把恰好一个标为 recommended（自己的推荐）；
+ * 缺推荐或标了多个都拒掉，让模型重新组织，而不是把没有倾向的清单丢给用户。
+ */
+export function normalizePresentOptions(
+  raw: unknown,
+): { request: InteractionRequest } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'present_options 参数必须是 JSON 对象。' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const options = normalizeOptions(obj.options);
+  if (options.length < 2) {
+    return { error: 'present_options 至少需要 2 个带 label 的选项。' };
+  }
+  const recommendedCount = options.filter((option) => option.recommended).length;
+  if (recommendedCount !== 1) {
+    return { error: 'present_options 必须且只能把 1 个选项标为 recommended: true（你的推荐）。' };
+  }
+  const title = text(obj.title, MAX_TITLE_CHARS) || '请选择方案';
+  const context = text(obj.context ?? obj.description, MAX_DESCRIPTION_CHARS);
+  const recommendation = text(obj.recommendation, MAX_DESCRIPTION_CHARS);
+  const questionLabel = text(obj.question, MAX_LABEL_CHARS) || '选择落地方案';
+  const submitLabel = text(obj.submitLabel, 20) || '按所选方案继续';
+  const parts = [context, recommendation ? `我的推荐：${recommendation}` : ''].filter(Boolean);
+  return {
+    request: {
+      title,
+      ...(parts.length ? { description: parts.join('\n\n') } : {}),
+      submitLabel,
+      questions: [{
+        id: 'choice',
+        label: questionLabel,
+        type: 'single',
+        options,
+        required: true,
+      }],
+    },
   };
 }
 

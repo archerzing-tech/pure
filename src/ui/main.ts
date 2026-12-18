@@ -1220,13 +1220,18 @@ function deferToIdle(fn: () => void): void {
   // 多实例：本窗注册实例编号（标题 pure #N + 标题栏徽标），并接收别的窗口
   // 发来的操作请求（发消息 / 切会话 / 读状态）。
   void setupInstanceControl({
-    getState: () => ({
-      sessionId: chat.getSessionId(),
-      streaming: chat.isStreaming(),
-      workspace: chat.getWorkspace(),
-    }),
+    getState: () => {
+      const messages = chat.getMessages();
+      const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant' && m.content.trim());
+      return {
+        sessionId: chat.getSessionId(),
+        streaming: chat.isStreaming(),
+        workspace: chat.getWorkspace(),
+        lastAssistantMessage: lastAssistant?.content.trim() ?? '',
+      };
+    },
     sendMessage: (text) => {
-      void doSend(text);
+      return doSend(text);
     },
     openSession: (sessionId) => {
       void sessionSidebar.load(sessionId);

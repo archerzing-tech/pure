@@ -5975,6 +5975,42 @@ fn list_pure_instances(app: tauri::AppHandle) -> Result<Vec<PureInstanceInfo>, S
     Ok(out)
 }
 
+/// 只接受明确的实例号写法：`2`、`#2`、`pure #2`、`pure 2`（大小写不敏感）。
+/// 不能从任意字符串里抽数字拼数——窗口 label 自带时间戳，`pure_xxx_m1b2` 这种
+/// 非精确 label 会被拼成别的编号，误命中其他窗口。
+fn parse_pure_instance_number(target: &str) -> Option<u32> {
+    let trimmed = target.trim();
+    let without_hash = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+    let rest = if without_hash.len() >= 4
+        && without_hash.as_bytes()[..4].eq_ignore_ascii_case(b"pure")
+    {
+        without_hash[4..].trim()
+    } else {
+        without_hash
+    };
+    let digits = rest.strip_prefix('#').unwrap_or(rest).trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+#[cfg(test)]
+mod pure_instance_target_tests {
+    use super::parse_pure_instance_number;
+
+    #[test]
+    fn parses_explicit_instance_numbers_only() {
+        assert_eq!(parse_pure_instance_number("2"), Some(2));
+        assert_eq!(parse_pure_instance_number(" #3 "), Some(3));
+        assert_eq!(parse_pure_instance_number("pure #4"), Some(4));
+        assert_eq!(parse_pure_instance_number("PURE 5"), Some(5));
+        assert_eq!(parse_pure_instance_number("pure_abc_m1b2"), None);
+        assert_eq!(parse_pure_instance_number("1 和 2"), None);
+        assert_eq!(parse_pure_instance_number("pure #"), None);
+    }
+}
+
 /// 把 target(实例号 "2" / "#2" / "pure #2" 或窗口 label)解析成窗口 label。
 fn resolve_pure_instance_label(app: &tauri::AppHandle, target: &str) -> Result<String, String> {
     let trimmed = target.trim();
@@ -5986,13 +6022,15 @@ fn resolve_pure_instance_label(app: &tauri::AppHandle, target: &str) -> Result<S
     if inner.by_label.contains_key(trimmed) && app.get_webview_window(trimmed).is_some() {
         return Ok(trimmed.to_string());
     }
-    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
-    if let Ok(wanted) = digits.parse::<u32>() {
+    if let Some(wanted) = parse_pure_instance_number(trimmed) {
         if let Some((label, _)) = inner.by_label.iter().find(|(_, e)| e.instance == wanted) {
             if app.get_webview_window(label).is_some() {
                 return Ok(label.clone());
             }
         }
+        return Err(format!(
+            "no open pure instance #{wanted}; call list_pure_instances first"
+        ));
     }
     Err(format!("no open pure instance matches \"{target}\"; call list_pure_instances first"))
 }
@@ -6075,6 +6113,7 @@ async fn send_pure_instance_request(
         "fromLabel": from_label,
         "fromInstance": from_instance,
         "toInstance": to_instance,
+        "toLabel": label,
         "action": action,
         "payload": payload.unwrap_or(serde_json::Value::Null),
     });
@@ -6085,7 +6124,10 @@ async fn send_pure_instance_request(
         }
         return Err(format!("cannot deliver request to {label}: {err}"));
     }
-    match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
+    // send_message 要等目标窗口把一整轮跑完再把回复带回来，不能用 15s：
+    // 长任务会直接被截成超时，调用方看不到结果。
+    let timeout_secs: u64 = if action == "send_message" { 900 } else { 15 };
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await {
         Ok(Ok((true, value))) => Ok(value),
         Ok(Ok((false, value))) => Err(value
             .as_str()
@@ -6096,7 +6138,7 @@ async fn send_pure_instance_request(
             if let Ok(mut pending) = requests.inner.lock() {
                 pending.remove(&request_id);
             }
-            Err(format!("instance {target} did not answer within 15s"))
+            Err(format!("instance {target} did not answer within {timeout_secs}s"))
         }
     }
 }

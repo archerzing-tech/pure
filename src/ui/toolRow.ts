@@ -54,6 +54,7 @@ const TOOL_META: Record<string, { name: string; icon: string }> = {
   sys_info:         { name: 'System Info',   icon: 'ℹ️' },
   generate_image:   { name: 'Generate Image', icon: '🎨' },
   ask_user:         { name: 'Ask',          icon: '💬' },
+  present_options:  { name: 'Options',      icon: '🧭' },
   // Subagent delegations (roster from SubagentOrchestrator): the SAME 🤖 icon
   // everywhere + a Chinese role label — tools keep their English verbs, so a
   // "colleague doing work" never typesets like a tool call (2026-09-17
@@ -830,9 +831,9 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
   inputLabel.textContent = 'Input';
   inputSection.appendChild(inputLabel);
   fillInputSection(inputSection, args);
-  // ask_user 的入参是给用户看的卡片，不是要被翻看的 JSON；历史回放只该
-  // 看到作答文字（Output），所以这张卡不渲染 Input 区。
-  if (toolName !== ASK_USER_TOOL_NAME) scroll.appendChild(inputSection);
+  // ask_user / present_options 的入参是给用户看的卡片，不是要被翻看的 JSON；
+  // 历史回放只该看到作答文字（Output），所以这类卡不渲染 Input 区。
+  if (toolName !== ASK_USER_TOOL_NAME && toolName !== 'present_options') scroll.appendChild(inputSection);
 
   // Output section
   const outputSection = document.createElement('div');
