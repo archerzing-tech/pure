@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.18
+
+**跨窗发消息会带回对方回复并在本窗显示；新增多方案选择卡，等用户拍板后再继续**
+
+`control_pure_instance` 的 `send_message` 现在等目标窗口整轮结束，并把最终回复作为 `result.reply` 返回，本窗对话直接显示对方回复原文；`get_state` 同时返回 `lastAssistantMessage`。窗口间请求改为窗口级监听并校验目标 label，修掉多个窗口同时抢答导致的 target 误判。
+
+新增 `present_options` 工具：模型在分析设计或落地方案时列出多个可行选项，用 `recommended: true` 标出且只标一个自己的推荐，卡片带「推荐」徽标和推荐理由；用户选择并提交前工具不返回，选完模型按所选方案继续。
+
+验证：`bun run typecheck`、`cargo check`、`bun run lint:conventions` 通过；Rust 实例号解析测试与交互工具相关单测通过；本机双窗口实测 `#1` 向 `#2` 发消息能读回并显示回复，方案卡选择后能继续。
+
 ## v4.13.17
 
 **多窗口支持实例互相识别与操作；修复多窗忙碌时拖动落点被误报为「没生效」**
