@@ -963,7 +963,8 @@ describe('subagent delegations read as agents, not tool calls (2026-09-17)', () 
       // The fake DOM has no tree-walking querySelectorAll — the summary is
       // details.children[0], and the badge is one of its direct children.
       const summary = details.children[0];
-      const badge = (summary.children as any[]).find(
+      const head = (summary.children as any[]).find((el) => el.className === 'tool-row-head');
+      const badge = (head.children as any[]).find(
         (el) => el.className === 'tool-row-agent-badge',
       );
       expect(badge?.textContent).toBe('子 Agent');
@@ -1025,7 +1026,8 @@ describe('subagent delegations read as agents, not tool calls (2026-09-17)', () 
       const row = createToolRow('read_file', { path: 'src/a.ts' });
       expect((row.details as any).classList.contains('subagent-row')).toBe(false);
       const summary = (row.details as any).children[0];
-      expect((summary.children as any[]).some(
+      const head = (summary.children as any[]).find((el) => el.className === 'tool-row-head');
+      expect((head.children as any[]).some(
         (el) => el.className === 'tool-row-agent-badge',
       )).toBe(false);
     } finally {
@@ -1269,8 +1271,14 @@ describe('subagent card readability', () => {
     // The minimums come from the measured header budget: ~165px of chrome for a
     // tool card (longest label `Generate Image` ≈ 95px) and ~250px for an agent
     // card, which also carries the 子 Agent chip.
-    expect(cssRuleBlock(css, '.bubble-row.tool-grid {', 'grid-template-columns')).toContain('minmax(264px');
-    expect(cssRuleBlock(css, '.bubble-row.tool-grid--agents')).toContain('minmax(280px');
+    const toolGrid = cssRuleBlock(css, '.bubble-row.tool-grid {', 'grid-template-columns');
+    expect(toolGrid).toContain('minmax(max(264px');
+    // Track minimum is at least one third of the row, so a wide window can
+    // never fit a fourth column — three columns is the ceiling at every width.
+    expect(toolGrid).toContain('/ 3)');
+    const agentGrid = cssRuleBlock(css, '.bubble-row.tool-grid--agents');
+    expect(agentGrid).toContain('minmax(max(280px');
+    expect(agentGrid).toContain('/ 3)');
     // Three agent cards still share one row at the regular transcript width
     // (940px #chat max-width minus 2 × 32px padding = 876px content).
     expect(3 * 280 + 2 * 10).toBeLessThanOrEqual(940 - 32 * 2);
@@ -1298,16 +1306,18 @@ describe('subagent card readability', () => {
     const name = cssRuleBlock(css, '.tool-row-name {');
     expect(name).toContain('white-space: nowrap');
     expect(name).toContain('text-overflow: ellipsis');
-    // `flex: 0 0 auto`: the name never yields at all, so no card width can turn
-    // it into a stack of single characters (measured before the fix: CJK names
-    // at 11.8px × 68px, i.e. one character per line). 12em caps a pathological
-    // name so it can never push the expand button off the card.
-    expect(name).toContain('flex: 0 0 auto');
+    // The name keeps its whole text as long as anything fits; only when the
+    // args are already at 0 does it shrink (with ellipsis), never wrapping.
+    expect(name).toContain('flex: 0 1 auto');
+    expect(name).toContain('min-width: 0');
     expect(name).toContain('max-width: 12em');
-    // The squeeze lands on the args instead — its auto basis lets the long args
-    // string shrink to zero. A `1 1 0%` basis did the opposite and rendered
-    // `Bash` itself as "…" in a 285px card.
-    expect(cssRuleBlock(css, '.tool-row-args {')).toContain('flex: 1 1 auto');
+    // The whole header row is nowrap inside its own flex line: window resizing
+    // can only shrink/ellipsize fields, never fold status/expand onto line 2.
+    const head = cssRuleBlock(css, '.tool-row-head {');
+    expect(head).toContain('flex-wrap: nowrap');
+    // The squeeze lands on the args first — a zero basis makes them take only
+    // the leftover width, so the name keeps its full text until args hit 0.
+    expect(cssRuleBlock(css, '.tool-row-args {')).toContain('flex: 1 1 0');
   });
 
   it('prints the delegation trace in the pale-blue surface ink, not the console ink', () => {

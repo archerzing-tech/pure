@@ -3229,6 +3229,9 @@ export function applyTranslations(): void {
       }
     });
   });
+
+  // 统一下拉（appSelect）的触发器标签取自 option 文本：翻译落地后通知它们重读。
+  document.dispatchEvent(new CustomEvent('pure:i18n-applied'));
 }
 
 /**

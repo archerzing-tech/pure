@@ -23,6 +23,7 @@ import { buildMemoryExportJson, buildMemoryExportMarkdown, parseMemoryImport } f
 import { showToastHtml } from '../shared/toast';
 import { showConfirmModal } from './modal';
 import { renderSchedulesSettings } from './scheduleSettings';
+import { enhanceAppSelects } from './appSelect';
 import { renderChannelSettings } from './channelSettings';
 import { renderGatewaySettings } from './gatewaySettings';
 import { buildEvolutionDashboard, DASHBOARD_WINDOW_DAYS, type DashboardRange } from '../shared/evolutionDashboard';
@@ -125,6 +126,7 @@ import {
   providerSecretKeyFor,
   modelListForProvider,
   providerHasKey,
+  providerKeyOptional,
   normalizeProviderModels,
   uniqueModels,
   type PureConfig,
@@ -242,6 +244,10 @@ export class SettingsPanel {
     this.onOpen = onOpen;
     this.onClose = onClose;
     this.getWorkspace = getWorkspace;
+
+    // 先把静态标记里的原生 <select> 升级为应用统一下拉（页内弹层），
+    // 再绑定事件、载入表单；动态渲染的设置下拉在各自渲染点再升级。
+    enhanceAppSelects(document);
 
     this.bindNav();
     this.bindActions();
@@ -876,6 +882,8 @@ export class SettingsPanel {
         return;
       }
       if (el.id === 'cfg-imagegen') this.autoSave();
+      // 接口协议下拉：选择即落盘（与模型行的推理强度下拉同款）。
+      if (el.id === 'cfg-protocol') { this.autoSave(); return; }
       // API Key 要求两段式选择：选中项即落盘语义（无需 Key → keyRequired=false）。
       if (el.name === 'cfg-keyreq') this.autoSave();
       // Default-model radio inside a row → commit the selection.
@@ -1820,6 +1828,7 @@ export class SettingsPanel {
     </button>`);
 
     grid.innerHTML = cards.join('');
+    enhanceAppSelects(grid);
     const count = document.getElementById('llm-provider-count');
     if (count) count.textContent = String(PROVIDERS.length + customs.length);
     if (editing) this.renderModelList(editing);
@@ -1970,9 +1979,13 @@ export class SettingsPanel {
       this.toast(t('llm.custom.needURL'));
       return;
     }
-    // Keyless 豁免：本地服务（local 标记或 loopback URL）不带 key 也放行，
-    // 对齐 isLocalEndpoint 读取时判定（预设标记 ∥ URL 判定，无快照失步）。
-    if (!apiKey && !(custom?.local || isLocalEndpoint(baseURL)) && !(custom?.hasApiKey || providerOverrideFor(cfg.providerOverrides, provider)?.hasApiKey)) {
+    // Keyless 豁免：判据与 providerKeyOptional 同源——本地服务、用户显式选的
+    //「无需 Key」（keyRequired=false，自定义与内置 override 都支持）、已存 key
+    // 都放行；表单里刚选还没落盘的「无需 Key」也算。
+    if (!apiKey
+      && !this.isKeyRequirementOptionalSelected()
+      && !providerKeyOptional(cfg, provider)
+      && !(custom?.hasApiKey || providerOverrideFor(cfg.providerOverrides, provider)?.hasApiKey)) {
       this.toast(t('llm.model.testNeedKey'));
       return;
     }
@@ -4342,11 +4355,16 @@ export class SettingsPanel {
       entry.models = rows.models;
       entry.modelNames = rows.names;
       entry.modelBudgets = rows.budgets;
+      // #cfg-model 是渲染时的旧值快照：重命名默认模型后它仍指向旧 ID，
+      // 不能再拿它覆盖行列表给出的默认值，否则旧 ID 会被当默认模型复活。
       entry.defaultModel = rows.defaultModel
-        || (entry.models.includes(entry.defaultModel) ? entry.defaultModel : entry.models[0] ?? '');
+        || (model && rows.models.includes(model) ? model : '')
+        || (rows.models.includes(entry.defaultModel) ? entry.defaultModel : '')
+        || rows.models[0] || '';
+    } else {
+      if (model) entry.defaultModel = model;
+      else if (!entry.models.includes(entry.defaultModel)) entry.defaultModel = entry.models[0] ?? '';
     }
-    if (model) entry.defaultModel = model;
-    else if (!entry.models.includes(entry.defaultModel)) entry.defaultModel = entry.models[0] ?? '';
     // 文生图开关 + 图片模型名（仅自定义供应商表单里存在这些字段）。
     const imageGenToggle = document.getElementById('cfg-imagegen') as HTMLInputElement | null;
     const imageGenModel = (document.getElementById('cfg-imagegen-model') as HTMLInputElement | null)?.value.trim();
@@ -4574,6 +4592,7 @@ export class SettingsPanel {
     if (hidden) hidden.value = defaultModel;
     list.hidden = false;
     list.innerHTML = rows.map((model, i) => this.modelRowHtml(model, i, defaultModel, models.length, names, budgets)).join('');
+    enhanceAppSelects(list);
     applyTranslations();
   }
 
@@ -4935,8 +4954,18 @@ export class SettingsPanel {
     const apiKey = editing
       ? ((document.getElementById('cfg-apikey') as HTMLInputElement | null)?.value.trim() ?? '')
       : '';
-    const model = editing
+    const hiddenModel = editing
       ? ((document.getElementById('cfg-model') as HTMLInputElement | null)?.value.trim() ?? '')
+      : '';
+    // 面板开着时行列表才是真源：默认模型被改名后隐藏输入仍是旧 ID，
+    // 直接落盘会让 modelListForProvider 把旧 ID 当当前模型并回来（出现两个模型）。
+    const editingRows = editing ? this.readModelRowsFromDom() : null;
+    const model = editing
+      ? (editingRows && editingRows.models.length > 0
+        ? (editingRows.defaultModel
+          || (hiddenModel && editingRows.models.includes(hiddenModel) ? hiddenModel : '')
+          || editingRows.models[0])
+        : hiddenModel)
       : '';
 
     return {

@@ -8,6 +8,7 @@
 import { defaults, invalidateConfigCache, loadConfig, persistConfig, type ScheduleDef } from './config';
 import { t } from '../shared/i18n';
 import { parseHhMm } from './scheduler';
+import { enhanceAppSelect } from './appSelect';
 
 let seq = 0;
 function nextScheduleId(): string {
@@ -119,6 +120,8 @@ export function renderSchedulesSettings(host: HTMLElement, onChange: () => void)
     });
 
     row.append(kind, trigger, text, enabled, del);
+    // 原生 <select> 的系统弹层与应用风格不一致，升级为统一的页内下拉。
+    enhanceAppSelect(kind, 'row');
     return row;
   };
 

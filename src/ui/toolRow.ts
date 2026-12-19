@@ -735,6 +735,11 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
 
   const summary = document.createElement('summary');
   summary.className = 'tool-row-summary';
+  // 头部字段放在单独的 nowrap 容器里：摘要行本身仍允许 note 换到第二行，
+  // 但工具/控制台/子 Agent 三种卡的 header 字段永远保持一行，窗口拉宽或
+  // 收窄只让参数/名称省略，不再把状态和展开按钮挤到下一行。
+  const head = document.createElement('span');
+  head.className = 'tool-row-head';
 
   const icon = document.createElement('span');
   icon.className = 'tool-row-icon';
@@ -794,7 +799,8 @@ export function createToolRow(toolName: string, args: Record<string, unknown>): 
   noteEl.className = 'tool-row-note';
   noteEl.hidden = true;
 
-  summary.append(...summaryItems, argsEl, statusEl, expandButton, noteEl);
+  head.append(...summaryItems, argsEl, statusEl, expandButton);
+  summary.append(head, noteEl);
 
   const body = document.createElement('div');
   body.className = 'tool-row-body';
