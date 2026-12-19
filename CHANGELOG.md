@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.19
+
+**统一下拉菜单样式；修复模型改名后出现两个模型、无需 Key 仍提示填 Key，以及卡片标题换行与宽屏超过 3 列**
+
+定时任务与设置页的全部下拉框改用统一的应用内弹层样式，保留原有取值与变更事件；默认模型菜单同步同一套视觉。
+
+LLM 配置选择「无需 Key」后，连通性验证不再提示先填 API Key。模型行改名保存时以行内输入为准，不再把旧模型名当默认模型补回来，避免出现新旧两个模型。
+
+工具、控制台与子 agent 卡片的标题不再换行，窗口再宽也最多显示 3 列。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 与相关单测通过；本机已编译替换验证。
+
 ## v4.13.18
 
 **跨窗发消息会带回对方回复并在本窗显示；新增多方案选择卡，等用户拍板后再继续**
