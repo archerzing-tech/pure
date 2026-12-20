@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.21
+
+**修复 CLI 布尔开关吞掉提问、工作区横幅显示当前目录，以及记忆模型下载卡住单次执行的问题**
+
+`pure --workspace <目录> --yes "问题"` 这类把布尔开关放在提问前的写法，之前会把提问当成 `--yes` 的值吃掉，结果进入空 REPL 既不报错也不执行。现在 `--yes`、`--auto-approve`、`--prompt-on-tool` 只置真，不再消费后面的位置参数。
+
+CLI 启动横幅里的工作区之前打印的是进程当前目录，不是 `--workspace` 实际生效的目录；one-shot 和 REPL 都已改为显示真实工作区路径。
+
+编译版 CLI 的记忆语义检索首次加载模型时，下载 `fetch` 没有超时；当 huggingface.co 或镜像跳转不可达时，回合已经显示完成，进程却会一直挂着不退出。现在资源下载带空闲超时（8 秒，收到字节会重置），超时后继续尝试下一个端点或退回关键词检索。
+
+验证：`bun run typecheck` 通过；`cliArgs`、`OrtWebEmbedder` 与 `WASMEmbeddingStore` 定向测试通过；本机真机复测 CLI 写文件、读文件、`--yes` 前置参数和进程退出均正常。
+
 ## v4.13.20
 
 **修复插话丢失粘贴文件与图片；记忆与失败教训不再混入上下文外壳；收紧机器级教训注入**
