@@ -928,7 +928,7 @@ async function runOneShot(args: CliArgs) {
 
   renderLogo();
   console.log(`  ${bold('pure')}  ${dim(CLI_VERSION)} ${dim('—')} ${cyan(label)}`);
-  if (hasTools) console.log(`  📁 ${dim('Workspace:')} ${process.cwd()} ${dim('(' + toolsDefs.length + ' tools)')}`);
+  if (hasTools) console.log(`  📁 ${dim('Workspace:')} ${projectPath} ${dim('(' + toolsDefs.length + ' tools)')}`);
   if (args.resume) console.log(`  💾 ${dim('Session:')} ${sessionId.slice(0, 12)}…`);
   console.log(`  📝 ${args.prompt}`);
   console.log(dim('─'.repeat(50)));
@@ -1056,7 +1056,7 @@ async function runRepl(args: CliArgs) {
 
   renderLogo();
   process.stdout.write(`  ${bold('pure')}  ${dim(CLI_VERSION)} ${dim('—')} ${cyan(label)}\n`);
-  if (hasTools) process.stdout.write(`  📁 ${dim(process.cwd())} ${dim(`| ${toolsDefs.length} tools`)}\n`);
+  if (hasTools) process.stdout.write(`  📁 ${dim(projectPath)} ${dim(`| ${toolsDefs.length} tools`)}\n`);
   process.stdout.write(`  💾 ${dim(sessionId.slice(0, 12))}…\n`);
   process.stdout.write(`  ${dim('/exit /quit — leave   /clear — reset context   /compact — compact context   /undo — restore last write   /prompts — list MCP prompts   Ctrl+C — cancel')}\n`);
   printToolCorrectionHints();

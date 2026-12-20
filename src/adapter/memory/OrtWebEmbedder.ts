@@ -52,6 +52,11 @@ export interface OrtWebEmbedderOptions {
   onProgress?: (message: string) => void;
   /** Fetch implementation override (tests). */
   fetchImpl?: FetchLike;
+  /** Abort an asset fetch when no response/body bytes arrive for this long.
+   *  Defaults to 8s: blocked networks (huggingface.co unreachable) used to
+   *  leave an open fetch keeping the CLI event loop alive forever after the
+   *  turn had already finished. */
+  fetchIdleTimeoutMs?: number;
 }
 
 export interface OrtEmbedder {
@@ -71,12 +76,13 @@ export function createOrtWebEmbedder(options: OrtWebEmbedderOptions = {}): OrtEm
     ?? join(homedir(), '.pure', 'cache');
   const progress = options.onProgress ?? (() => {});
   const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchIdleTimeoutMs = options.fetchIdleTimeoutMs ?? DEFAULT_FETCH_IDLE_TIMEOUT_MS;
   let initPromise: Promise<EmbedSession> | undefined;
 
   const embedBatch: EmbedBatchFunction = async (texts) => {
     if (texts.length === 0) return [];
     if (!initPromise) {
-      initPromise = init(cacheRoot, progress, fetchImpl).catch((err) => {
+      initPromise = init(cacheRoot, progress, fetchImpl, fetchIdleTimeoutMs).catch((err) => {
         // Drop the failed init so the next search retries the whole load
         // instead of staying dead for the process lifetime (the wrapper's
         // cooldown paces how often that retry happens).
@@ -106,13 +112,20 @@ interface EmbedSession {
   tokenizer: Tokenizer;
 }
 
-async function init(cacheRoot: string, progress: (m: string) => void, fetchImpl: FetchLike): Promise<EmbedSession> {
+const DEFAULT_FETCH_IDLE_TIMEOUT_MS = 8_000;
+
+async function init(
+  cacheRoot: string,
+  progress: (m: string) => void,
+  fetchImpl: FetchLike,
+  fetchIdleTimeoutMs: number,
+): Promise<EmbedSession> {
   const modelDir = join(cacheRoot, 'models', MODEL_REPO);
   const runtimeDir = join(cacheRoot, 'ort');
   await Promise.all([
-    fetchAsset(`${MODEL_REPO}/resolve/main/${TOKENIZER_FILE}`, join(modelDir, TOKENIZER_FILE), progress, fetchImpl),
-    fetchAsset(`${MODEL_REPO}/resolve/main/${TOKENIZER_CONFIG_FILE}`, join(modelDir, TOKENIZER_CONFIG_FILE), progress, fetchImpl),
-    fetchAsset(`${MODEL_REPO}/resolve/main/onnx/${MODEL_FILE}`, join(modelDir, MODEL_FILE), progress, fetchImpl),
+    fetchAsset(`${MODEL_REPO}/resolve/main/${TOKENIZER_FILE}`, join(modelDir, TOKENIZER_FILE), progress, fetchImpl, fetchIdleTimeoutMs),
+    fetchAsset(`${MODEL_REPO}/resolve/main/${TOKENIZER_CONFIG_FILE}`, join(modelDir, TOKENIZER_CONFIG_FILE), progress, fetchImpl, fetchIdleTimeoutMs),
+    fetchAsset(`${MODEL_REPO}/resolve/main/onnx/${MODEL_FILE}`, join(modelDir, MODEL_FILE), progress, fetchImpl, fetchIdleTimeoutMs),
   ]);
   extractEmbeddedRuntime(runtimeDir, progress);
   // Hand ORT the extracted runtime explicitly — without this it resolves the
@@ -159,15 +172,14 @@ async function fetchAsset(
   dest: string,
   progress: (m: string) => void,
   fetchImpl: FetchLike,
+  idleTimeoutMs: number,
 ): Promise<void> {
   if (existsSync(dest) && statSync(dest).size > 0) return;
   const endpoints = resolveEndpoints(process.env.HF_ENDPOINT);
   const errors: string[] = [];
   for (const base of endpoints) {
     try {
-      const res = await fetchImpl(`${base}/${remotePath}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = new Uint8Array(await res.arrayBuffer());
+      const body = await fetchBytes(`${base}/${remotePath}`, fetchImpl, idleTimeoutMs);
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, body);
       progress(`cached ${remotePath} (${Math.round(body.length / 1024 / 1024)}MB) -> ${dest}`);
@@ -177,6 +189,52 @@ async function fetchAsset(
     }
   }
   throw new Error(`embedding asset unavailable (${errors.join(' | ')})`);
+}
+
+/** Fetch one asset body with an idle timeout that resets whenever bytes arrive.
+ *  A blocked connect or stalled body aborts, so the caller can try the mirror
+ *  instead of leaving an open fetch that keeps the CLI alive forever. */
+async function fetchBytes(url: string, fetchImpl: FetchLike, idleTimeoutMs: number): Promise<Uint8Array> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      controller.abort(new Error(`fetch idle timeout after ${idleTimeoutMs}ms`));
+    }, idleTimeoutMs);
+  };
+  arm();
+  try {
+    const res = await fetchImpl(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body) return new Uint8Array(await res.arrayBuffer());
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      arm();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.length;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  } catch (err) {
+    // Use the abort reason when present — undici often reports a generic
+    // 'The operation was aborted' and hides the idle-timeout detail.
+    throw controller.signal.aborted && controller.signal.reason instanceof Error
+      ? controller.signal.reason
+      : err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function extractEmbeddedRuntime(runtimeDir: string, progress: (m: string) => void): void {

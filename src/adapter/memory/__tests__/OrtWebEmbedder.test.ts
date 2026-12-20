@@ -14,13 +14,18 @@ import { createOrtWebEmbedder } from '../OrtWebEmbedder';
 
 describe('OrtWebEmbedder init failures', () => {
   let cacheRoot: string;
+  const originalHfEndpoint = process.env.HF_ENDPOINT;
 
   beforeEach(() => {
     cacheRoot = mkdtempSync(join(tmpdir(), 'pure-ort-embedder-test-'));
+    // Endpoint-order assertions assume the default primary/mirror chain; an
+    // operator's HF_ENDPOINT override must not change what these tests cover.
+    delete process.env.HF_ENDPOINT;
   });
 
   afterEach(() => {
-    // Temp caches stay behind in /tmp; nothing to restore.
+    if (originalHfEndpoint === undefined) delete process.env.HF_ENDPOINT;
+    else process.env.HF_ENDPOINT = originalHfEndpoint;
   });
 
   it('rejects cleanly when every endpoint is unreachable, trying the mirror after the primary', async () => {
@@ -53,6 +58,27 @@ describe('OrtWebEmbedder init failures', () => {
     await expect(embedder.embed('first')).rejects.toThrow();
     await expect(embedder.embed('second')).rejects.toThrow();
     expect(calls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('aborts a hung fetch after the idle timeout and falls back to the mirror', async () => {
+    const requested: string[] = [];
+    const embedder = createOrtWebEmbedder({
+      cacheRoot,
+      fetchIdleTimeoutMs: 20,
+      fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.startsWith('https://huggingface.co/')) {
+          return await new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')));
+          });
+        }
+        throw new Error('mirror offline');
+      },
+    });
+
+    await expect(embedder.embed('hello')).rejects.toThrow(/embedding asset unavailable/);
+    expect(requested.some((url) => url.startsWith('https://hf-mirror.com/'))).toBe(true);
   });
 
   it('never touches the network when all assets are already cached', async () => {

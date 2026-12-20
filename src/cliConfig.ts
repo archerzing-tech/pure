@@ -155,6 +155,29 @@ export function resolveOverrideSecretKey(provider: string): string {
   }
 }
 
+// 布尔开关不接值：`pure --yes "问题"` 里紧跟的提问是位置参数，不是 --yes 的值。
+// 旧解析器统一吞下一个非 -- 开头的词，真机实测会进入空 REPL 且既不报错也不执行。
+const BOOLEAN_CLI_FLAGS = new Set(['yes', 'auto-approve', 'prompt-on-tool']);
+
+export function parseCliFlags(raw: string[]): { flags: Record<string, string>; positional: string[] } {
+  const flags: Record<string, string> = {};
+  const positional: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!raw[i].startsWith('--')) {
+      positional.push(raw[i]);
+      continue;
+    }
+    const key = raw[i].slice(2);
+    if (BOOLEAN_CLI_FLAGS.has(key)) {
+      flags[key] = 'true';
+      continue;
+    }
+    const val = raw[i + 1] && !raw[i + 1].startsWith('--') ? raw[++i] : 'true';
+    flags[key] = val;
+  }
+  return { flags, positional };
+}
+
 // ── Parsed CLI invocation ──
 // Lives here (not in cli.ts) because cliAdapter / cliHarness / cliRepl all
 // consume the parsed shape and none of them may import cli.ts (acyclic graph).

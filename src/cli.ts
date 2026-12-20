@@ -12,7 +12,7 @@ import { resolveCliAutoApprove } from './cliIntent';
 import { CUSTOM_PRESETS, customProviderFor, customProviderLabel, isCustomProviderId, nextCustomProviderId, providerOverrideFor } from './shared/providers';
 import { bold, cyan, dim, green, red } from './termcolors';
 import type { MCPServerConfig } from './adapter/mcp/MCPTransport';
-import { autoDetectProvider, defaultCliAutoApprove, envKeyForProvider, hasAnyApiKeyEnv, loadConfig, mergeWizardConfig, resolveDefaultModel, resolveOverrideSecretKey, saveConfig, resolveCharacterProfileId, CONFIG_PATH, PURE_DIR } from './cliConfig';
+import { autoDetectProvider, defaultCliAutoApprove, envKeyForProvider, hasAnyApiKeyEnv, loadConfig, mergeWizardConfig, parseCliFlags, resolveDefaultModel, resolveOverrideSecretKey, saveConfig, resolveCharacterProfileId, CONFIG_PATH, PURE_DIR } from './cliConfig';
 import { setActiveCharacterProfile } from './character';
 import { applySoulOverridesFromDisk } from './character/soulOverrideIO';
 import type { CliArgs } from './cliConfig';
@@ -68,18 +68,7 @@ export function resolveSessionEffort(
 
 function parseArgs(): { args: CliArgs; command: SubCommand } {
   const raw = Bun.argv.slice(2);
-  const flags: Record<string, string> = {};
-  const positional: string[] = [];
-
-  for (let i = 0; i < raw.length; i++) {
-    if (raw[i].startsWith('--')) {
-      const key = raw[i].slice(2);
-      const val = raw[i + 1] && !raw[i + 1].startsWith('--') ? raw[++i] : 'true';
-      flags[key] = val;
-    } else {
-      positional.push(raw[i]);
-    }
-  }
+  const { flags, positional } = parseCliFlags(raw);
 
   // Subcommand: `pure config` opens interactive setup. Only treat it as a
   // command when `config` is the SOLE positional (so `pure config my app` is
