@@ -28,6 +28,7 @@ import type {
   VerificationSummary,
 } from '../shared/types';
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
+import { stripUserTurnContext } from '../shared/promptLayers';
 
 /**
  * [2026-11-13 真机判例] continueTurn/run 的 messages 形状守卫。
@@ -60,6 +61,7 @@ import {
   REFLECTION_DEFAULTS,
   buildTurnEvidence,
   countReflectionsToday,
+  isMachineScopedContent,
   lessonDedupeKey,
   lessonToMemoryAdds,
   reflectTurn,
@@ -611,8 +613,11 @@ export class Harness {
     // (composeMemoryPrompt → injection), never into the system prompt —
     // §2.1 cache freeze 的一部分:检索漂移不再重写 system 前缀。
     // 落定核查判形要用用户原话：这里记一份，buildContext 随引擎上下文带下去。
-    this.currentUserRequest = userPrompt;
-    const composed = await this.composeMemoryPrompt(systemPrompt, userPrompt);
+    // 记忆/分类/教训路径同样只认壳外原话：<task_context> 是给模型的环境事实
+    // 与惯例，混进检索查询和 Symptom 只会稀释语义、污染跨会话记忆。
+    const memoryUserPrompt = stripUserTurnContext(userPrompt);
+    this.currentUserRequest = memoryUserPrompt;
+    const composed = await this.composeMemoryPrompt(systemPrompt, memoryUserPrompt);
     const effectiveSystemPrompt = composed.systemPrompt;
     // §2.1 cache freeze: this composed prompt is the session's system prompt
     // from now on — continueTurn reuses it instead of recomposing. The
@@ -701,14 +706,14 @@ export class Harness {
         finishTrace();
         // 会话死也要把死路教训带走（四问题②）：此前死路 flush 只挂在
         // Completed 分支，policy 之外的引擎死亡出口把 failedCalls 全丢。
-        await ledger.flushDeadEnds(userPrompt);
+        await ledger.flushDeadEnds(memoryUserPrompt);
       }
 
       // §12.3 — failure lessons (v0.12/v1.9.7/四问题② v2.0): one ledger call
       // replaces the hand-copied observation blocks. Immediate "勿重试" write
       // on the second identical failure, transient recovery scoped to the
       // SAME call, exploratory failures kept out of single-failure lessons.
-      await ledger.observe(event, userPrompt);
+      await ledger.observe(event, memoryUserPrompt);
 
       // Track messages for checkpoint saving
       if (event.type === 'Completed' && event.payload.messages) {
@@ -732,12 +737,12 @@ export class Harness {
         // the policy retried and that eventually succeeded become error_pattern
         // memories. Failures never block the session.
         if (this.config.memory) {
-          const drainedFailures = await ledger.flushDeadEnds(userPrompt);
+          const drainedFailures = await ledger.flushDeadEnds(memoryUserPrompt);
           if (event.payload.isComplete) {
             // E1.1 — reflection-triggered turns write their lesson through the
             // reflector (fire-and-forget); everything else keeps the template.
             await this.writeSessionLesson(
-              userPrompt,
+              memoryUserPrompt,
               event.payload.finalOutput,
               event.payload.messages,
               ledger.retriedFailures,
@@ -749,7 +754,7 @@ export class Harness {
           if (event.payload.isComplete) {
             const overcame = ledger.overcameFailures();
             if (overcame.length > 0) {
-              await this.writeRetriedErrorPatterns(overcame, userPrompt).catch(() => {});
+              await this.writeRetriedErrorPatterns(overcame, memoryUserPrompt).catch(() => {});
             }
           }
         }
@@ -811,6 +816,8 @@ export class Harness {
     // message exactly like run() does. Normal follow-ups never re-inject:
     // the session's memory block already lives in the first user message.
     let turnUserPrompt = newUserPrompt;
+    // continueTurn 的记忆/教训路径同样剥掉 <task_context> 壳（模型输入不变）。
+    const memoryTurnPrompt = stripUserTurnContext(newUserPrompt);
     if (this.sessionSystemPrompt === undefined) {
       // 真机判例（2026-11-06）：GUI 的 CodingAgent 在 send() 里每回合重建，
       // Harness 实例的冻结域只有一回合宽——「本实例未冻结」不代表「会话未
@@ -826,7 +833,7 @@ export class Harness {
         // 正确反映新 model_identity；同模型回合与历史前缀逐字节相同。
         this.sessionSystemPrompt = systemPrompt;
       } else {
-        const composed = await this.composeMemoryPrompt(systemPrompt, newUserPrompt);
+        const composed = await this.composeMemoryPrompt(systemPrompt, memoryTurnPrompt);
         this.sessionSystemPrompt = composed.systemPrompt;
         this.sessionMemoryInjection = composed.injection || undefined;
         if (composed.injection) turnUserPrompt = `${composed.injection}\n\n${newUserPrompt}`;
@@ -892,12 +899,12 @@ export class Harness {
       } else if (event.type === 'Error' && !event.payload.recoverable) {
         finishTrace();
         // Same dead-end flush on the error exit as run()（四问题②）。
-        await ledger.flushDeadEnds(newUserPrompt);
+        await ledger.flushDeadEnds(memoryTurnPrompt);
       }
 
       // §12.3 — failure lessons via the shared FailureLedger (same contract
       // as run(), including the degrade branch continueTurn used to miss).
-      await ledger.observe(event, newUserPrompt);
+      await ledger.observe(event, memoryTurnPrompt);
 
       if (event.type === 'Completed' && event.payload.messages) {
         this.updateVerificationSummary(event.payload.messages, event.payload.verification);
@@ -908,12 +915,12 @@ export class Harness {
       // §12.3 retried-error write — NOT gated on stateMgr: the GUI runs
       // continuation turns without a state store but with memory.
       if (event.type === 'Completed' && this.config.memory) {
-        const drainedFailures = await ledger.flushDeadEnds(newUserPrompt);
+        const drainedFailures = await ledger.flushDeadEnds(memoryTurnPrompt);
         if (event.payload.isComplete) {
           // E1.1 — same Completed seam as run(): reflector for triggered
           // turns (fire-and-forget), template write for the rest.
           await this.writeSessionLesson(
-            newUserPrompt,
+            memoryTurnPrompt,
             event.payload.finalOutput,
             event.payload.messages,
             ledger.retriedFailures,
@@ -923,7 +930,7 @@ export class Harness {
           this.observeCharacterDrift(event.payload.finalOutput);
           const overcame = ledger.overcameFailures();
           if (overcame.length > 0) {
-            await this.writeRetriedErrorPatterns(overcame, newUserPrompt).catch(() => {});
+            await this.writeRetriedErrorPatterns(overcame, memoryTurnPrompt).catch(() => {});
           }
         }
       }
@@ -1005,6 +1012,9 @@ export class Harness {
    * memory failure degrades to the plain system prompt.
    */
   private async composeMemoryPrompt(systemPrompt: string, userPrompt: string): Promise<{ systemPrompt: string; injection: string }> {
+    // 检索查询与策略分类只吃用户原话：调用方可能传入带 <task_context> 壳的
+    // 装配后 prompt，壳里的环境事实/惯例会稀释检索语义与策略判形。
+    const queryText = stripUserTurnContext(userPrompt);
     let memories = [] as Awaited<ReturnType<IMemoryStore['search']>>;
     try {
       if (this.config.memory) {
@@ -1015,7 +1025,7 @@ export class Harness {
         // (WASM + ~80MB model) must never delay the first LLM token — a slow
         // search degrades to the plain system prompt (same as a failure).
         memories = await withTimeout(
-          this.config.memory.search(userPrompt, {
+          this.config.memory.search(queryText, {
             k: 12,
             projectPath: this.projectPath(),
           }),
@@ -1073,6 +1083,9 @@ export class Harness {
           // 低置信条目借常驻通道绕过闸门直接进每个会话的 system prompt。
           // 模板条目不带 confidence 字段，照旧注入（与项目通道同口径）。
           .filter(m => m.confidence !== 'low')
+          // 存量清洗：旧版本误标的机器级任务教训（无环境/平台/工具链事实）
+          // 不再经无条件通道污染首轮注入，与写侧同一判据。
+          .filter(m => isMachineScopedContent(m.content))
           .sort((a, b) => b.timestamp - a.timestamp)
           .slice(0, 5);
       }
@@ -1109,7 +1122,7 @@ export class Harness {
       .filter(m => m.type === 'project_convention')
       .map(m => m.content);
     const strategy = this.adaptiveControl.select({
-      prompt: userPrompt,
+      prompt: queryText,
       environment: {
         now: Date.now(),
         timezone: typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined,

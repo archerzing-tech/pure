@@ -1,6 +1,6 @@
 // src/ui/pasteChip.ts
 // Paste handling for content the textarea should not swallow:
-//   • TEXT pastes ≥ PASTE_FILE_THRESHOLD chars → saved to the user-selected
+//   • TEXT pastes > PASTE_FILE_THRESHOLD chars → saved to the user-selected
 //     session workspace when one is already chosen, otherwise to the app
 //     workspace (~/.pure/workspace/<session-id>/), named pure-<timestamp>.txt,
 //     and shown as a file chip.
@@ -50,9 +50,9 @@ export interface DroppedFileRecord {
   isDirectory?: boolean;
 }
 
-/** Text pastes at or above this length become file chips instead of text
- * (0.5k characters — below that the textarea handles it inline). */
-export const PASTE_FILE_THRESHOLD = 500;
+/** Text longer than this becomes a file chip instead of text
+ * (800 characters — up to that the textarea handles it inline). */
+export const PASTE_FILE_THRESHOLD = 800;
 export const LONG_TEXT_MEMORY_FALLBACK_LIMIT = 4 * 1024 * 1024;
 
 /** Images larger than this are rejected (bounds memory + the base64 IPC). */

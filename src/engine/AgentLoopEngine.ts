@@ -359,6 +359,9 @@ function markDelegationSettled(messages: Message[], toolCallId: string): void {
 // 重试指引）放在 result——error 缺位时必须回退取它，否则文案在最后一米丢失：
 // 模型只见 "Error: undefined"、失败策略拿到 "Unknown" 无法分类、宿主通知降级
 // 成 "unknown error"——三层通知塌成同一个空缺（GUI 真机三案例实证）。
+/** 降级提示里错误摘要的字符上限；完整失败正文留在 tool 结果消息里。 */
+const DEGRADATION_ERROR_SUMMARY_CHARS = 300;
+
 function failedResultBareText(r: ToolResult): string {
   return r.error || (typeof r.result === 'string' ? r.result : '') || '';
 }
@@ -2715,7 +2718,14 @@ export class AgentLoopEngine {
    * the exact same call; adapt or switch; prefer what already worked.
    */
   private degradationNote(te: { toolName: string; result: ToolResult }): string {
-    return `Tool call ${te.toolName} failed: ${failedResultBareText(te.result) || 'unknown error'}. Degrade this approach — do NOT repeat the exact same call: either adapt it (different arguments) or use a different tool or strategy. Prefer approaches that have already proven successful this session.`;
+    // 失败原文可能长达数 K：tool 结果正文会被 L1 占位裁剪，这条 internal user
+    // 消息却不参与裁剪、会随历史一直重发到 L2 驱逐。只嵌一段摘要，完整内容
+    // 指向上方的 tool result（模型仍可回读）。
+    const raw = failedResultBareText(te.result).replace(/\s+/g, ' ').trim() || 'unknown error';
+    const summary = raw.length > DEGRADATION_ERROR_SUMMARY_CHARS
+      ? `${raw.slice(0, DEGRADATION_ERROR_SUMMARY_CHARS)}… (truncated; see the tool result above for full output)`
+      : raw;
+    return `Tool call ${te.toolName} failed: ${summary}. Degrade this approach — do NOT repeat the exact same call: either adapt it (different arguments) or use a different tool or strategy. Prefer approaches that have already proven successful this session.`;
   }
 
   /**

@@ -62,9 +62,9 @@ describe('classifyUploadFile (upload limits)', () => {
   });
 });
 describe('purePasteName', () => {
-  it('uses the 500 code-point boundary consistently (0.5k)', () => {
-    expect(PASTE_FILE_THRESHOLD).toBe(500);
-    expect([...('😀'.repeat(500))].length).toBe(500);
+  it('uses the 800 code-point boundary consistently', () => {
+    expect(PASTE_FILE_THRESHOLD).toBe(800);
+    expect([...('😀'.repeat(800))].length).toBe(800);
   });
 
   it('produces the pure-<timestamp>.txt naming scheme', () => {
@@ -221,7 +221,7 @@ describe('attachment presentation metadata', () => {
 });
 
 describe('paste threshold', () => {
-  it('exposes the 500 code-point cutoff the manager compares against', () => {
-    expect(PASTE_FILE_THRESHOLD).toBe(500);
+  it('exposes the 800 code-point cutoff the manager compares against', () => {
+    expect(PASTE_FILE_THRESHOLD).toBe(800);
   });
 });

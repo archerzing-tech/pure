@@ -121,7 +121,7 @@ Respond with STRICT JSON only — no markdown fences, no prose outside the JSON:
   "recovery": "how the turn recovered, or 'not needed'",
   "evidence": ["id1", "id2"],
   "procedure": "optional: for a SUCCESSFUL multi-step task, a compact step skeleton (intent -> steps -> how it was verified), under 600 chars; omit for trivial or failed turns",
-  "scope": "optional: 'machine' ONLY when the lesson is about this machine's environment, network, platform, or installed toolchain (it would hold in ANY project on this computer — e.g. GitHub is slow here, a tool is missing); omit for everything project-specific",
+  "scope": "optional: 'machine' ONLY when the lesson is about this machine's environment, network, platform, or installed toolchain (it would hold in ANY project on this computer — e.g. GitHub is slow here, a tool is missing); omit for everything project-specific. Task-specific successes or fixes (web apps, games, features, code patterns) are ALWAYS project-scoped even if another project could contain a similar task",
   "correction": "optional. Two forms. (a) The user explicitly corrected how the agent should work: {\"kind\": \"project_convention\" or \"user_preference\", \"statement\": \"the rule as the user stated it, under 200 chars\"}. (b) You OBSERVED in THIS turn that a name/path the user used does not exist and you then successfully used a different real one: {\"kind\": \"term_alias\", \"from\": \"the nonexistent token the user wrote\", \"to\": \"the real path you used instead\"}. Omit otherwise"
 }
 
@@ -198,6 +198,17 @@ function extractJsonObject(text: string): Record<string, unknown> | undefined {
 
 function asString(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+/**
+ * 机器级教训的确定性闸门：内容必须真的提到本机环境/网络/平台/工具链，才算
+ * 跨项目事实。模型误标 scope:'machine' 的任务型经验（学管 web app、HTML 游戏）
+ * 会经无条件通道进入每个会话，写侧与注入侧都用同一判据拦截。
+ */
+const MACHINE_SCOPE_MARKER = /(machin|computer|network|proxy|firewall|\bdns\b|platform|operating system|\bwindows\b|macos|linux|\bwsl\b|toolchain|install|package manager|shell|powershell|terminal|filesystem|file system|environment variable|\benv\b|sandbox|permission|registry|localhost|\bport\b|github|\bnpm\b|\bpnpm\b|\byarn\b|\bbun\b|\bnode\b|python|\bpip\b|\buv\b|cargo|docker|本机|当前(系统|平台|环境|机器)|机器|网络|代理|平台|操作系统|工具链|已安装|安装|环境变量|命令行|终端|权限|端口)/i;
+
+export function isMachineScopedContent(...parts: string[]): boolean {
+  return MACHINE_SCOPE_MARKER.test(parts.join('\n'));
 }
 
 const CORRECTION_KINDS = new Set(['project_convention', 'user_preference', 'term_alias']);
@@ -284,8 +295,11 @@ export function parseReflectedLesson(reply: string, turnEvidence: TurnEvidence[]
   const correction = parsedCorrection && isTermAliasGrounded(parsedCorrection, turnEvidence)
     ? parsedCorrection
     : undefined;
-  // 白名单校验：缺省/拼错一律 project（见 ReflectedLesson.scope 注）。
-  const scope = parsed.scope === 'machine' ? 'machine' : 'project';
+  // 白名单校验：缺省/拼错/无机器级事实标记一律 project（见 ReflectedLesson.scope 注）。
+  const scope = parsed.scope === 'machine'
+    && isMachineScopedContent(symptom, rootCause, prevention, recovery)
+    ? 'machine'
+    : 'project';
 
   return {
     symptom,

@@ -349,6 +349,9 @@ let appVersion = '';
 // Message typed while the assistant is generating — queued and auto-sent when
 // the current turn finishes (Claude Code behavior, so the input stays live).
 let queuedWhileStreaming: string | null = null;
+// 插话发送前的附件就绪窗口（prepareForSend 是异步的）：防止连续回车把同一批
+// 粘贴文件重复提交两次。
+let interjectPreparing = false;
 
 // ── Streaming state → update both send buttons ──
 
@@ -2050,16 +2053,31 @@ promptEl.addEventListener('keydown', (e) => {
       // re-plan) or UNRELATED (queue it, run after the task completes), instead
       // of the old behaviour of dumping it as a follow-up after the run.
       const text = promptEl.value.trim();
-      if (text) {
-        promptHistory.remember(text);
-        // 插话也可能自带时刻（"下午三点再跑一遍"）——在收走输入框之前先判断，
-        // 否则这条会被当成"插进当前轮的活"当场跑掉。
-        const held = holdIfScheduled(text, text);
-        if (!held) void chat.interject(text, [], text);
+      // 纯粘贴文件 chip（无输入文字）同样可以插话；没有文字也没有附件就忽略。
+      if ((text || pasteChips.hasAttachments()) && !interjectPreparing) {
+        if (text) promptHistory.remember(text);
         promptEl.value = '';
         composerDrafts.onSent();
         promptEl.style.height = 'auto';
         promptEl.placeholder = t('input.queued');
+        interjectPreparing = true;
+        void (async () => {
+          try {
+            // 插话与普通发送走同一条附件装配：大段粘贴转成的临时文件、图片 chip
+            // 都要带进插话消息（此前这里只读 textarea 文本，附件全部丢失）。
+            const payload = await prepareOutgoingMessage(text);
+            pasteChips.clear();
+            // 插话也可能自带时刻（"下午三点再跑一遍"）——在收走输入框之后、
+            // 真正入插话链之前判断，否则这条会被当成"插进当前轮的活"当场跑掉。
+            if (holdIfScheduled(payload.fullText, payload.attachmentDisplayText, payload.imagesWithThumbs)) return;
+            await chat.interject(payload.fullText, payload.imagesWithThumbs, payload.attachmentDisplayText);
+          } catch (err: any) {
+            showToast(`${t('toast.sendFailed')}: ${err?.message || err}`);
+            console.error('[pure] interject failed:', err);
+          } finally {
+            interjectPreparing = false;
+          }
+        })();
       }
       return;
     }
@@ -2322,19 +2340,11 @@ async function sendMessage(sourceEl: HTMLTextAreaElement) {
 }
 
 /**
- * Shared send core (also used by flushQueued so a queued message can be sent
- * even when the user has already started typing a new draft).
- *
- * `displayOverride` keeps an expanded `/mcp-prompt` command visible in the
- * transcript instead of the (long) template that actually reaches the engine.
+ * 发送/插话共用的附件装配：等粘贴文件落盘、把超长文字转成临时文件 chip、
+ * 拼出模型要看的正文（含附件绝对路径）与图片缩略图。普通发送与流式插话
+ * 必须共用这一份，否则插话会绕过临时文件、只发 textarea 里的裸文本。
  */
-async function doSend(text: string, displayOverride?: string, pathRepairs: import('./pathIndex').PathRepair[] = []) {
-  if (!hasConfiguredKey(loadConfig())) {
-    showToast(t('toast.setApiKey'));
-    void openSettings();
-    return;
-  }
-  await guardWorkspaceAlive();
+async function prepareOutgoingMessage(text: string) {
   // Snapshot attachments before sending. Images are awaited so the vision
   // payload is complete, then the composer is cleared before the request starts;
   // the submitted image lives in the transcript instead of remaining attached
@@ -2366,9 +2376,37 @@ async function doSend(text: string, displayOverride?: string, pathRepairs: impor
       return image;
     }
   }));
-  const displayText = displayOverride ?? (longTextAttachment || hasSameTextAttachment ? `已附加长文本文件：${outgoingAttachments.find((a) => a.kind === 'text' && a.content === text)?.name ?? '文本文件'}` : text);
+  const textAttachment = outgoingAttachments.find((a) => a.kind === 'text' && a.content === text);
+  const attachmentDisplayText = longTextAttachment || hasSameTextAttachment
+    ? `已附加长文本文件：${textAttachment?.name ?? '文本文件'}`
+    : text;
   const attachmentMetadata = outgoingAttachments.map((a) => ({ id: a.id, name: a.name, path: a.path, size: a.size, kind: a.kind, truncated: a.truncated }));
   const openAttachment = (attachment: import('../shared/types').MessageAttachment) => pasteChips.openStoredAttachment(attachment);
+  return { fullText, imagesWithThumbs, attachmentDisplayText, attachmentMetadata, openAttachment };
+}
+
+/**
+ * Shared send core (also used by flushQueued so a queued message can be sent
+ * even when the user has already started typing a new draft).
+ *
+ * `displayOverride` keeps an expanded `/mcp-prompt` command visible in the
+ * transcript instead of the (long) template that actually reaches the engine.
+ */
+async function doSend(text: string, displayOverride?: string, pathRepairs: import('./pathIndex').PathRepair[] = []) {
+  if (!hasConfiguredKey(loadConfig())) {
+    showToast(t('toast.setApiKey'));
+    void openSettings();
+    return;
+  }
+  await guardWorkspaceAlive();
+  const {
+    fullText,
+    imagesWithThumbs,
+    attachmentDisplayText,
+    attachmentMetadata,
+    openAttachment,
+  } = await prepareOutgoingMessage(text);
+  const displayText = displayOverride ?? attachmentDisplayText;
   pasteChips.clear();
   try {
     enterChatMode();
