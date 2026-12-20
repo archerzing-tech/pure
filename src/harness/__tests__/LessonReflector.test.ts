@@ -9,6 +9,7 @@ import type { LLMAdapter, MemoryEntry, Message } from '../../shared/types';
 import {
   REFLECT_DEDUPE_PREFIX,
   buildTurnEvidence,
+  canStartReflection,
   countReflectionsToday,
   lessonDedupeKey,
   lessonToMemoryAdds,
@@ -20,7 +21,7 @@ import {
   type TurnEvidence,
 } from '../LessonReflector';
 
-const REFLECTION_ON: Required<ReflectionConfig> = { enabled: true, dailyCap: 20, minToolCalls: 3 };
+const REFLECTION_ON: Required<ReflectionConfig> = { enabled: true, dailyCap: 20, sessionCap: 3, minToolCalls: 3 };
 
 function toolCallMessage(name: string, args: string, id = `${name}-1`): Message {
   return {
@@ -80,6 +81,31 @@ describe('shouldReflect', () => {
     expect(shouldReflect(1, 2, REFLECTION_ON)).toBe(true);
     expect(shouldReflect(2, 0, REFLECTION_ON)).toBe(false);
     expect(shouldReflect(3, 0, REFLECTION_ON)).toBe(true);
+  });
+});
+
+describe('canStartReflection', () => {
+  it('stops at the per-session cap even when the daily budget is open', () => {
+    expect(canStartReflection({
+      persistedToday: 0, startedToday: 2, startedThisSession: 2, config: REFLECTION_ON,
+    })).toBe(true);
+    expect(canStartReflection({
+      persistedToday: 0, startedToday: 3, startedThisSession: 3, config: REFLECTION_ON,
+    })).toBe(false);
+  });
+
+  it('counts already-started in-flight reflections against the daily cap', () => {
+    const tight = { ...REFLECTION_ON, dailyCap: 1, sessionCap: 10 };
+    // 库里还查不到（在飞）时，启动计数自己就能拦住下一次。
+    expect(canStartReflection({ persistedToday: 0, startedToday: 1, startedThisSession: 1, config: tight })).toBe(false);
+    // 库里有存量跨重启条目时，落库计数也能拦住。
+    expect(canStartReflection({ persistedToday: 1, startedToday: 0, startedThisSession: 0, config: tight })).toBe(false);
+  });
+
+  it('never starts when disabled', () => {
+    expect(canStartReflection({
+      persistedToday: 0, startedToday: 0, startedThisSession: 0, config: { ...REFLECTION_ON, enabled: false },
+    })).toBe(false);
   });
 });
 

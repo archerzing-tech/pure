@@ -24,6 +24,9 @@ export interface ReflectionConfig {
   enabled?: boolean;
   /** 每日（本地日）反思次数上限，防止失控烧钱。默认 20。 */
   dailyCap?: number;
+  /** 单会话反思次数上限：一个长会话每回合都可能过触发门，不设硬顶时
+   *  一整个会话就能吃光当日额度，还会往记忆库灌大量同会话 lesson。默认 3。 */
+  sessionCap?: number;
   /** 非平凡多步门槛：本轮工具调用 ≥ 该值才值得反思。默认 3。 */
   minToolCalls?: number;
 }
@@ -31,8 +34,26 @@ export interface ReflectionConfig {
 export const REFLECTION_DEFAULTS: Required<ReflectionConfig> = {
   enabled: true,
   dailyCap: 20,
+  sessionCap: 3,
   minToolCalls: 3,
 };
+
+/** 反思启动前的硬限制判据（Harness 与纯核测试共用）。
+ *  - 会话上限用进程内已启动计数：失败回落模板的反思同样花了一次 LLM 调用，
+ *    必须计入，不能只数落库成功的 reflect: 条目。
+ *  - 日上限取「落库数」与「进程内已启动数」的较大者：落库计数覆盖跨重启的
+ *    存量，启动计数覆盖还在飞的并发回合——否则同一天连发两回合会各自看到
+ *    旧计数而双双超额。 */
+export function canStartReflection(opts: {
+  persistedToday: number;
+  startedToday: number;
+  startedThisSession: number;
+  config: Required<ReflectionConfig>;
+}): boolean {
+  if (!opts.config.enabled) return false;
+  if (opts.startedThisSession >= opts.config.sessionCap) return false;
+  return Math.max(opts.persistedToday, opts.startedToday) < opts.config.dailyCap;
+}
 
 /** One tool call from the finished turn, in the evidence catalog format the
  *  model is allowed to cite. The id is a content hash so the lesson's evidence

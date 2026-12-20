@@ -60,6 +60,7 @@ export function guardMessagesShape(messages: Message[] | unknown, site: string):
 import {
   REFLECTION_DEFAULTS,
   buildTurnEvidence,
+  canStartReflection,
   countReflectionsToday,
   isMachineScopedContent,
   lessonDedupeKey,
@@ -446,6 +447,11 @@ export class Harness {
   private readonly inFlightDrift = new Set<Promise<unknown>>();
   private characterDriftTurn = 0;
   private readonly reflection: Required<ReflectionConfig>;
+  // 反思硬限制的进程内计数（见 canStartReflection）：本地日键 + 当日已启动数
+  // + 本会话已启动数。不落盘——落库侧仍由 countReflectionsToday 兜底存量。
+  private reflectionDayKey = '';
+  private reflectionsStartedToday = 0;
+  private reflectionsStartedThisSession = 0;
 
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
@@ -1317,12 +1323,28 @@ export class Harness {
       await this.writeSessionMemory(userPrompt, finalOutput, messages, retriedFailures).catch(() => {});
       return;
     }
-    // Daily cap counts today's already-written reflections straight from the
-    // store (the reflect: dedupe prefix marks them) — no second state file.
-    if (countReflectionsToday(this.config.memory, this.projectPath()) >= this.reflection.dailyCap) {
+    // 硬限制（canStartReflection）：日上限仍以库里当天 reflect: 条目计数为主，
+    // 再叠加进程内「已启动」计数——在飞的同会话并发回合与失败回落模板的那一
+    // 次调用都占额度，单会话另有 sessionCap 硬顶，避免一个长会话吃光当日额度。
+    const now = Date.now();
+    const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
+    const dayKey = String(dayStart.getTime());
+    if (this.reflectionDayKey !== dayKey) {
+      this.reflectionDayKey = dayKey;
+      this.reflectionsStartedToday = 0;
+    }
+    const persistedToday = countReflectionsToday(this.config.memory, this.projectPath(), now);
+    if (!canStartReflection({
+      persistedToday,
+      startedToday: this.reflectionsStartedToday,
+      startedThisSession: this.reflectionsStartedThisSession,
+      config: this.reflection,
+    })) {
       await this.writeSessionMemory(userPrompt, finalOutput, messages, retriedFailures).catch(() => {});
       return;
     }
+    this.reflectionsStartedToday += 1;
+    this.reflectionsStartedThisSession += 1;
     const task = this.reflectLesson({ userPrompt, finalOutput, messages, retriedFailures, failedCalls, evidence });
     this.inFlightReflections.add(task);
     void task.finally(() => { this.inFlightReflections.delete(task); });

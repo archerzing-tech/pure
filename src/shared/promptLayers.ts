@@ -623,7 +623,7 @@ export interface UserTurnContext {
  * 拆分权仍归模型：这里调的是**默认倾向**，不是宿主裁决。
  */
 export const PARALLEL_SCOPE_NOTE = `<parallel_scope>
-Independent work runs in parallel; dependent steps run in order. Keep work you can finish yourself in one pass — one or two files, or a single call chain — in the main thread: handing it to a worker means a fresh brief, the same files read again, and a receipt you still have to verify. Parallel is for work that genuinely decomposes, not a badge of effort.
+Independent work runs in parallel; dependent steps run in order. Keep work you can finish yourself in one pass — one or two files, or a single call chain — in the main thread: handing it to a worker means a fresh brief, the same files read again, and a receipt you still have to verify. Parallel is for work that genuinely decomposes, not a badge of effort. Before splitting edits across interdependent files, pin the shared interface first (types, signatures, exports), then issue the per-file edits or delegations in one batch — never let parallel edits invent their own contracts.
 </parallel_scope>`;
 
 export const MULTI_AGENT_MECHANICS_PROMPT = `<multi_agent_mechanics>

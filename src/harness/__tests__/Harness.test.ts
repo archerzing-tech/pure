@@ -1740,7 +1740,7 @@ describe('Harness lesson reflector (E1.1)', () => {
     memStore: FakeMemoryStore;
     llm: LLMAdapter;
     reflect?: LLMAdapter;
-    reflection?: { enabled?: boolean; dailyCap?: number };
+    reflection?: { enabled?: boolean; dailyCap?: number; sessionCap?: number };
     evolutionEnabled?: boolean;
   }): Harness {
     // A working read_file adapter so the engine actually executes the tool
@@ -1902,6 +1902,78 @@ describe('Harness lesson reflector (E1.1)', () => {
 
     expect(reflect.calls).toBe(0);
     expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(true);
+  });
+
+  it('caps reflections per session (sessionCap) and falls back to the template', async () => {
+    const memStore = new FakeMemoryStore();
+    // 每轮 3 次不同读调用后收尾，多轮可重复过触发门。
+    let call = 0;
+    const main: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        call++;
+        if (call % 4 !== 0) {
+          const tc = { id: `call_${call}`, index: 0, function: { name: 'read_file', arguments: `{"path":"f${call}.ts"}` } };
+          yield { type: 'tool_call', index: 0, id: tc.id, name: 'read_file', arguments: tc.function.arguments };
+          yield { type: 'done', content: '', toolCalls: [tc] };
+        } else {
+          yield { type: 'content', content: 'done' };
+          yield { type: 'done', content: 'done', toolCalls: [] };
+        }
+      },
+      complete: async () => ({ content: 'done', toolCalls: [] }),
+    };
+    let n = 0;
+    const reflect = reflectLLM(async () => ({
+      content: JSON.stringify({
+        symptom: `session cap task ${++n}`,
+        rootCause: 'r', prevention: 'p', recovery: 'not needed', evidence: [],
+      }),
+    }));
+    const harness = harnessWith({ memStore, llm: main, reflect, reflection: { sessionCap: 1 } });
+
+    await collect(harness.run('SYS', 'first task'));
+    await harness.settleReflections();
+    await collect(harness.run('SYS', 'second task'));
+    await harness.settleReflections();
+
+    expect(reflect.calls).toBe(1);
+    // 第二回合落到模板 lesson，不烧反思调用。
+    expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(true);
+  });
+
+  it('counts in-flight reflections against the daily cap (no concurrent overrun)', async () => {
+    const memStore = new FakeMemoryStore();
+    let call = 0;
+    const main: LLMAdapter = {
+      stream: async function* (): AsyncGenerator<LLMChunk, void, void> {
+        call++;
+        if (call % 4 !== 0) {
+          const tc = { id: `call_${call}`, index: 0, function: { name: 'read_file', arguments: `{"path":"f${call}.ts"}` } };
+          yield { type: 'tool_call', index: 0, id: tc.id, name: 'read_file', arguments: tc.function.arguments };
+          yield { type: 'done', content: '', toolCalls: [tc] };
+        } else {
+          yield { type: 'content', content: 'done' };
+          yield { type: 'done', content: 'done', toolCalls: [] };
+        }
+      },
+      complete: async () => ({ content: 'done', toolCalls: [] }),
+    };
+    let n = 0;
+    const reflect = reflectLLM(async () => ({
+      content: JSON.stringify({
+        symptom: `daily cap task ${++n}`,
+        rootCause: 'r', prevention: 'p', recovery: 'not needed', evidence: [],
+      }),
+    }));
+    const harness = harnessWith({ memStore, llm: main, reflect, reflection: { dailyCap: 1 } });
+
+    // 第一回合的反思还在飞（未 settle）时开第二回合：库里还数不到条目，
+    // 必须靠进程内启动计数拦住第二次调用。
+    await collect(harness.run('SYS', 'first task'));
+    await collect(harness.run('SYS', 'second task'));
+    await harness.settleReflections();
+
+    expect(reflect.calls).toBe(1);
   });
 
   it('never injects low-confidence lessons into the turn (default)', async () => {

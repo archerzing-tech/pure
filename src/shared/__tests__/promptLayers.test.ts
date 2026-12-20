@@ -502,6 +502,11 @@ describe('L1 behavior contracts', () => {
     // 改变这两段的取舍。
     expect(PARALLEL_SCOPE_NOTE).toContain('Keep work you can finish yourself in one pass');
     expect(PARALLEL_SCOPE_NOTE).toContain('a fresh brief, the same files read again');
+    // 优先级 4（2026-12-20）：并行改之前先定共享接口；独立改动用批量 edit_file 一发一次。
+    expect(PARALLEL_SCOPE_NOTE).toContain('pin the shared interface first');
+    const editFile = BUILT_IN_TOOL_DEFS.find((d) => d.name === 'edit_file')!;
+    expect(editFile.description).toContain('Batch independent edits');
+    expect(editFile.description).toContain('SAME assistant message');
     const layersSrc = readFileSync(new URL('../promptLayers.ts', import.meta.url), 'utf8');
     expect(layersSrc).not.toContain('wantsDelegationScale');
     expect(layersSrc).not.toContain('DELEGATION_SCALE_RE');

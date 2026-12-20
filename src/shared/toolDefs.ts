@@ -53,7 +53,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'edit_file',
-    description: 'Replace an exact string in a file. Read the current file first; if the target is not found, re-read it and use shorter exact context instead of repeating the same edit. Line-ending differences are handled safely; approximate or fuzzy replacement is never used. A `N→` line-number prefix copied from read_file is stripped when the whole block carries it. The result echoes a numbered window around the change — use it to confirm placement instead of re-reading the file. For changing a large file this beats write_file by default — emit the delta, not the whole file again.',
+    description: 'Replace an exact string in a file. Read the current file first; if the target is not found, re-read it and use shorter exact context instead of repeating the same edit. Line-ending differences are handled safely; approximate or fuzzy replacement is never used. A `N→` line-number prefix copied from read_file is stripped when the whole block carries it. The result echoes a numbered window around the change — use it to confirm placement instead of re-reading the file. For changing a large file this beats write_file by default — emit the delta, not the whole file again. Batch independent edits: when a change spans several files or non-overlapping regions of one file, emit one edit_file call per spot in the SAME assistant message — do not spend one round trip per edit. Overlapping edits to the same text go in sequence.',
     input_schema: {
       type: 'object',
       properties: {
