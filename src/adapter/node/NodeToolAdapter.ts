@@ -3100,19 +3100,26 @@ export class NodeToolAdapter implements ToolAdapter {
       ? (args.enabledTrustTiers.map(String).filter((t): t is TrustTier => t === 't0' || t === 't1' || t === 't2' || t === 't3'))
       : undefined;
     const scope = args.scope === 'file' ? 'file' : args.scope === 'session' ? 'session' : undefined;
+    // schema 声明的参数名是 dry_run（snake_case），旧调用方/测试传的是 dryRun——两个
+    // 拼法都认；只读 dryRun 会让按 schema 传 dry_run:false 的文件级换源永远被拒。
+    const dryRunRaw = args.dry_run ?? args.dryRun;
+    // 会话档不落盘：默认直接生效；只有显式 dry_run:true 才是只预览不注入。
+    // 文件档保持默认 true（写盘必须显式 dry_run:false + confirm:true）。
+    const previewOnly = dryRunRaw === true;
+    const dryRun = scope === 'file' ? dryRunRaw !== false : previewOnly;
     try {
       const result = await switchPackageSource({
         ecosystem: String(args.ecosystem ?? ''),
         ...(typeof args.source === 'string' ? { source: args.source } : {}),
         ...(scope ? { scope } : {}),
-        // 默认 true：只产出计划。模型要真写必须显式关掉它。
-        dryRun: args.dryRun !== false,
+        dryRun,
         confirm: args.confirm === true,
         ...(tiers ? { enabledTiers: tiers } : {}),
       });
       // 会话档换源直接写进适配器状态：之后本会话的 execute_command 自动带上
       // 这些变量，模型不必每次手拼 env 前缀（手拼漏一次就等于没换源）。
-      const appliedEnvKeys = result.ok && result.scope === 'session' && result.sessionEnv
+      // 显式预览（dry_run:true）不写入。
+      const appliedEnvKeys = result.ok && result.scope === 'session' && result.sessionEnv && !previewOnly
         ? Object.keys(result.sessionEnv)
         : [];
       if (appliedEnvKeys.length > 0 && result.sessionEnv) {

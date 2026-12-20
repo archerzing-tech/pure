@@ -85,6 +85,27 @@ const MEMORY_SEARCH_TIMEOUT_MS = 1500;
 // withTimeout 本体已提为共享实现（src/shared/timing.ts）——本文件的这版是
 // 审计批 3 认定的正确样板，七处漏清定时器的同型竞速全部收编到它上面。
 
+// 反思硬限制的进程内启动计数（见 canStartReflection）：本地日键 + 当日已启动
+// 数 + 本会话已启动数。用 WeakMap 按记忆库实例存，而不是存在 Harness 实例上
+// ——GUI 的 ChatController.send() 每次发送都新建 CodingAgent/Harness，实例字段
+// 会在第二回合归零，sessionCap 与并发日额度都会失效；同一个记忆库单例跨回合
+// 共享计数，store 释放即回收，测试彼此隔离。不落盘——落库侧仍由
+// countReflectionsToday 兜底存量。
+interface ReflectionStartCounters {
+  dayKey: string;
+  today: number;
+  bySession: Map<string, number>;
+}
+const reflectionStartCounters = new WeakMap<object, ReflectionStartCounters>();
+function reflectionStartCountersFor(store: object, dayKey: string): ReflectionStartCounters {
+  let counters = reflectionStartCounters.get(store);
+  if (!counters || counters.dayKey !== dayKey) {
+    counters = { dayKey, today: 0, bySession: new Map() };
+    reflectionStartCounters.set(store, counters);
+  }
+  return counters;
+}
+
 export interface HarnessConfig {
   sessionId: string;
   llm: LLMAdapter;
@@ -447,11 +468,6 @@ export class Harness {
   private readonly inFlightDrift = new Set<Promise<unknown>>();
   private characterDriftTurn = 0;
   private readonly reflection: Required<ReflectionConfig>;
-  // 反思硬限制的进程内计数（见 canStartReflection）：本地日键 + 当日已启动数
-  // + 本会话已启动数。不落盘——落库侧仍由 countReflectionsToday 兜底存量。
-  private reflectionDayKey = '';
-  private reflectionsStartedToday = 0;
-  private reflectionsStartedThisSession = 0;
 
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
@@ -1329,22 +1345,20 @@ export class Harness {
     const now = Date.now();
     const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
     const dayKey = String(dayStart.getTime());
-    if (this.reflectionDayKey !== dayKey) {
-      this.reflectionDayKey = dayKey;
-      this.reflectionsStartedToday = 0;
-    }
+    const counters = reflectionStartCountersFor(this.config.memory, dayKey);
+    const startedThisSession = counters.bySession.get(this.config.sessionId) ?? 0;
     const persistedToday = countReflectionsToday(this.config.memory, this.projectPath(), now);
     if (!canStartReflection({
       persistedToday,
-      startedToday: this.reflectionsStartedToday,
-      startedThisSession: this.reflectionsStartedThisSession,
+      startedToday: counters.today,
+      startedThisSession,
       config: this.reflection,
     })) {
       await this.writeSessionMemory(userPrompt, finalOutput, messages, retriedFailures).catch(() => {});
       return;
     }
-    this.reflectionsStartedToday += 1;
-    this.reflectionsStartedThisSession += 1;
+    counters.today += 1;
+    counters.bySession.set(this.config.sessionId, startedThisSession + 1);
     const task = this.reflectLesson({ userPrompt, finalOutput, messages, retriedFailures, failedCalls, evidence });
     this.inFlightReflections.add(task);
     void task.finally(() => { this.inFlightReflections.delete(task); });

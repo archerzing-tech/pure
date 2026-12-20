@@ -762,6 +762,10 @@ export class TauriToolAdapter implements ToolAdapter {
       : undefined;
     const enabledTiers = tiers ?? AUTO_TRUST_TIERS;
     const scope = args.scope === 'file' ? 'file' : 'session';
+    // schema 声明的是 dry_run（snake_case），旧调用方/测试传 dryRun——两个拼法都认。
+    const dryRunRaw = args.dry_run ?? args.dryRun;
+    // 会话档不落盘：默认直接生效；显式 dry_run:true 时只预览、不写入会话环境。
+    const previewOnly = dryRunRaw === true;
     const mirrors = MIRROR_SOURCES[ecosystem];
     const requested = String(args.source ?? 'auto').trim();
 
@@ -898,15 +902,23 @@ export class TauriToolAdapter implements ToolAdapter {
 
     if (scope === 'session') {
       if (hasEnvSwitch) {
-        // 直接记到适配器上：后续 execute_command 自动带上，模型不用手拼
-        // env 前缀（漏一次就等于没换源）。
-        Object.assign(this.sessionSourceEnv, envMap);
-        summary.push(
-          '会话级换源（不落盘、未写入任何文件、未 spawn 任何命令）：',
-          ...envLines,
-          '已自动应用到本会话后续 execute_command（进程退出即失效）。',
-          '未写入任何文件；未 spawn 任何命令。',
-        );
+        if (previewOnly) {
+          summary.push(
+            '会话级换源预览（dry_run:true，未应用）：',
+            ...envLines,
+            '未改动本会话后续 execute_command 的环境。',
+          );
+        } else {
+          // 直接记到适配器上：后续 execute_command 自动带上，模型不用手拼
+          // env 前缀（漏一次就等于没换源）。
+          Object.assign(this.sessionSourceEnv, envMap);
+          summary.push(
+            '会话级换源（不落盘、未写入任何文件、未 spawn 任何命令）：',
+            ...envLines,
+            '已自动应用到本会话后续 execute_command（进程退出即失效）。',
+            '未写入任何文件；未 spawn 任何命令。',
+          );
+        }
       } else {
         // 没有环境变量换法的生态（docker / maven / github）：说清「什么都没改」，
         // 而不是列一个空的「注入以下变量」——那会让模型以为注入成功过。
@@ -920,7 +932,7 @@ export class TauriToolAdapter implements ToolAdapter {
       // file 档：护栏与降级说明。绝不在这里「假装写成功了」。
       if (!fileScopeAllowed(ecosystem)) {
         summary.push(`file 级换源被拒绝：${mirrors.fileScopeBlockedReason ?? '该生态不支持 file 级写入'}。未做任何改动。`);
-      } else if (args.confirm !== true || args.dryRun !== false) {
+      } else if (args.confirm !== true || dryRunRaw !== false) {
         // dry_run 缺省为 true，所以「真要写」必须同时满足 confirm:true 且
         // dry_run:false。任一不满足就只给计划，绝不落盘。
         const gate = args.confirm !== true

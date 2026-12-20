@@ -2072,6 +2072,13 @@ promptEl.addEventListener('keydown', (e) => {
             if (holdIfScheduled(payload.fullText, payload.attachmentDisplayText, payload.imagesWithThumbs)) return;
             await chat.interject(payload.fullText, payload.imagesWithThumbs, payload.attachmentDisplayText);
           } catch (err: any) {
+            // 装配失败时输入框已清空：把文字放回去（用户这段时间没新打字的话），
+            // 否则一次失败的插话会把用户刚写的消息吃掉。粘贴 chip 在装配成功后才清，
+            // 失败路径本来就会保留。
+            if (text && !promptEl.value.trim()) {
+              promptEl.value = text;
+              promptEl.style.height = 'auto';
+            }
             showToast(`${t('toast.sendFailed')}: ${err?.message || err}`);
             console.error('[pure] interject failed:', err);
           } finally {

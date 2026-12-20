@@ -1096,7 +1096,7 @@ describe('GUI 侧 switch_package_source 工具执行', () => {
 
   it('file 档缺 confirm 或仍 dry-run 时被拒，且不做任何改动', async () => {
     // dry_run 缺省为 true：要真写必须 confirm:true 且 dry_run:false。
-    for (const args of [{ confirm: true }, { dryRun: false }, {}, { confirm: true, dryRun: true }]) {
+    for (const args of [{ confirm: true }, { dryRun: false }, {}, { confirm: true, dryRun: true }, { confirm: true, dry_run: true }]) {
       const result = await new TauriToolAdapter('/ws', '', '', '', noNet).execute(toolCall('switch_package_source', { ecosystem: 'npm', scope: 'file', ...args }));
       expect(result.success).toBe(true);
       const text = String(result.result);
@@ -1108,14 +1108,28 @@ describe('GUI 侧 switch_package_source 工具执行', () => {
 
   it('file 档即使 confirm + 非 dry-run 也不在 GUI 落盘，给出确切 CLI 命令', async () => {
     // 绝不做的事：改 /etc/hosts、装 CA、改系统 DNS、动 /etc/docker。
-    const result = await new TauriToolAdapter('/ws', '', '', '', noNet).execute(toolCall('switch_package_source', { ecosystem: 'npm', scope: 'file', confirm: true, dryRun: false }));
-    expect(result.success).toBe(true);
-    const text = String(result.result);
-    expect(text).toContain('CLI');
-    expect(text).toContain('--scope file --confirm');
-    expect(text).toContain('未做任何改动');
-    expect(text).not.toContain('/etc/hosts');
-    expect(text).not.toContain('安装 CA');
+    for (const dryRunFlag of [{ dryRun: false }, { dry_run: false }]) {
+      const result = await new TauriToolAdapter('/ws', '', '', '', noNet).execute(toolCall('switch_package_source', { ecosystem: 'npm', scope: 'file', confirm: true, ...dryRunFlag }));
+      expect(result.success).toBe(true);
+      const text = String(result.result);
+      expect(text).toContain('CLI');
+      expect(text).toContain('--scope file --confirm');
+      expect(text).toContain('未做任何改动');
+      expect(text).not.toContain('/etc/hosts');
+      expect(text).not.toContain('安装 CA');
+    }
+  });
+
+  it('session 档显式 dry_run:true 只预览，不写入本会话环境', async () => {
+    const adapter = new TauriToolAdapter('/ws', '', '', '', noNet);
+    const preview = await adapter.execute(toolCall('switch_package_source', { ecosystem: 'npm', source: 'https://registry.npmmirror.com', dry_run: true }));
+    expect(preview.success).toBe(true);
+    const text = String(preview.result);
+    expect(text).toContain('预览');
+    expect(text).not.toContain('已自动应用到本会话后续 execute_command');
+    // 默认（不传 dry_run）仍按描述自动应用。
+    const applied = await adapter.execute(toolCall('switch_package_source', { ecosystem: 'npm', source: 'https://registry.npmmirror.com' }));
+    expect(String(applied.result)).toContain('已自动应用到本会话后续 execute_command');
   });
 
   it('docker 档在 GUI 下同样被 file scope 挡住并说明原因', async () => {

@@ -431,7 +431,7 @@ export const BUILT_IN_TOOL_DEFS = [
         ecosystem: { type: 'string', enum: ['npm', 'pip', 'cargo', 'go', 'docker', 'maven', 'composer', 'rubygems', 'huggingface', 'github'], description: 'Which ecosystem to re-source.' },
         source: { type: 'string', description: '"auto" (benchmark the candidate mirrors and pick the fastest that actually answers — the default), "default" (the ecosystem\'s first choice), or an exact registry/index URL. A URL outside the vetted list is treated as T3 user-supplied: allowed at session scope, refused at file scope.' },
         scope: { type: 'string', enum: ['session', 'file'], description: 'session (default) = return environment variables only, nothing persisted. file = really write the config file; requires confirm:true and dry_run:false.' },
-        dry_run: { type: 'boolean', description: 'Produce the plan without applying it. Default: true.' },
+        dry_run: { type: 'boolean', description: 'Produce the plan without applying it. scope:"file" defaults to true (must be false, with confirm:true, to write); scope:"session" defaults to false (env applied to later execute_command calls); pass true there to preview without injecting.' },
         confirm: { type: 'boolean', description: 'The user has explicitly approved a file-level change. Required for scope:"file"; without it nothing is written.' },
         enabledTrustTiers: { type: 'array', items: { type: 'string', enum: ['t0', 't1', 't2', 't3'] }, description: 'Trust tiers to unlock. Defaults to ["t0","t1"]; T2 (third-party charity proxies) and T3 (user-supplied) are off unless listed here.' },
       },

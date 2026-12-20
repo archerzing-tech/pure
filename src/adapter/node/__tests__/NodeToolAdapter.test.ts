@@ -1234,4 +1234,31 @@ describe('NodeToolAdapter 会话级换源环境注入', () => {
       safeRm(workspace);
     }
   });
+
+  it('explicit dry_run:true previews without injecting session env', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'pure-node-source-env-preview-'));
+    const adapter = new NodeToolAdapter({ workspace, commandTimeout: 10000 });
+    try {
+      const sw = await adapter.execute({
+        id: 'call-switch-preview',
+        index: 0,
+        function: {
+          name: 'switch_package_source',
+          arguments: JSON.stringify({ ecosystem: 'npm', source: 'https://registry.npmmirror.com', dry_run: true }),
+        },
+      });
+      expect(sw.success).toBe(true);
+      expect(String(sw.result)).toContain('[dry-run]');
+      expect(String(sw.result)).not.toContain('已自动应用到本会话后续 execute_command');
+
+      const probe = process.platform === 'win32'
+        ? 'Write-Output "ENV=$env:npm_config_registry"'
+        : 'printf "ENV=%s" "$npm_config_registry"';
+      const r = await adapter.execute(makeCall(probe));
+      expect(r.success).toBe(true);
+      expect(resultOf(r).stdout).not.toContain('https://registry.npmmirror.com');
+    } finally {
+      safeRm(workspace);
+    }
+  });
 });

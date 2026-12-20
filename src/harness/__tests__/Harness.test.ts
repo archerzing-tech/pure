@@ -1941,6 +1941,28 @@ describe('Harness lesson reflector (E1.1)', () => {
     expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(true);
   });
 
+  it('keeps the session cap across Harness instances sharing one memory store (GUI rebuilds per send)', async () => {
+    const memStore = new FakeMemoryStore();
+    const oneTurn = (): LLMAdapter => multiStepLLM(3, 'done');
+    let n = 0;
+    const reflect = reflectLLM(async () => ({
+      content: JSON.stringify({
+        symptom: `per-send harness task ${++n}`,
+        rootCause: 'r', prevention: 'p', recovery: 'not needed', evidence: [],
+      }),
+    }));
+
+    const first = harnessWith({ memStore, llm: oneTurn(), reflect, reflection: { sessionCap: 1 } });
+    await collect(first.run('SYS', 'first task'));
+    await first.settleReflections();
+    // 第二回合新建 Harness（与 GUI 每回合新建 CodingAgent 同形）：计数靠 store 共享。
+    const second = harnessWith({ memStore, llm: oneTurn(), reflect, reflection: { sessionCap: 1 } });
+    await collect(second.run('SYS', 'second task'));
+    await second.settleReflections();
+
+    expect(reflect.calls).toBe(1);
+  });
+
   it('counts in-flight reflections against the daily cap (no concurrent overrun)', async () => {
     const memStore = new FakeMemoryStore();
     let call = 0;

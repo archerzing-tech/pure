@@ -1899,7 +1899,13 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
       };
     } catch (err: unknown) {
       machine.apply('fail', { failCause: 'error' });
-      const errMessage = err instanceof Error ? err.message : String(err);
+      // 非 Error 但带 message 字段的抛出对象（子代理/传输层常见）保留原文，
+      // 不然会退化成 "[object Object]"。
+      const errMessage = err instanceof Error
+        ? err.message
+        : typeof (err as { message?: unknown } | null)?.message === 'string'
+          ? (err as { message: string }).message
+          : String(err);
       emit(progress?.onError, { error: errMessage, ...machine.describe(), durationMs: done(0), tokensUsed: 0, toolTrace: [...toolTrace.values()] });
       return {
         id: toolCall.id,
