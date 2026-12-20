@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.20
+
+**修复插话丢失粘贴文件与图片；记忆与失败教训不再混入上下文外壳；收紧机器级教训注入**
+
+流式生成时按回车插话现在走与普通发送同一套附件装配：大段粘贴转成的临时文件、粘贴图片和其他附件都会随插话提交，不再只发输入框里的裸文本；纯附件无文字也能插话。长文本自动转临时文件的阈值从 500 字符调到 800 字符。
+
+记忆检索、策略分类与失败教训 Symptom 改用剥掉 `<task_context>` 外壳后的用户原话，发给模型的输入保持不变；工具失败降级提示只保留前 300 字符错误摘要，完整内容留在工具结果里。机器级教训只接受明确提到本机环境、网络、平台或工具链的条目，任务型经验留在项目作用域，存量误标条目也不再进入无条件注入通道。
+
+验证：`bun run typecheck` 通过；`AgentLoopEngine.test.ts`、`Harness.test.ts`、`LessonReflector.test.ts`、`sleepTimeOrchestrator.test.ts`、`chat.test.ts` 与粘贴相关单测通过。
+
 ## v4.13.19
 
 **统一下拉菜单样式；修复模型改名后出现两个模型、无需 Key 仍提示填 Key，以及卡片标题换行与宽屏超过 3 列**
