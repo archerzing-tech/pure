@@ -1207,3 +1207,31 @@ describe('NodeToolAdapter write_file 页面底线自检（2026-11-24 对拍落�
     expect(String(r.result)).not.toContain('页面底线自检');
   });
 });
+
+describe('NodeToolAdapter 会话级换源环境注入', () => {
+  it('applies switch_package_source session env to later execute_command calls', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'pure-node-source-env-'));
+    const adapter = new NodeToolAdapter({ workspace, commandTimeout: 10000 });
+    try {
+      const sw = await adapter.execute({
+        id: 'call-switch',
+        index: 0,
+        function: {
+          name: 'switch_package_source',
+          arguments: JSON.stringify({ ecosystem: 'npm', source: 'https://registry.npmmirror.com' }),
+        },
+      });
+      expect(sw.success).toBe(true);
+      expect(String(sw.result)).toContain('已自动应用到本会话后续 execute_command');
+
+      const probe = process.platform === 'win32'
+        ? 'Write-Output "ENV=$env:npm_config_registry"'
+        : 'printf "ENV=%s" "$npm_config_registry"';
+      const r = await adapter.execute(makeCall(probe));
+      expect(r.success).toBe(true);
+      expect(resultOf(r).stdout).toContain('ENV=https://registry.npmmirror.com');
+    } finally {
+      safeRm(workspace);
+    }
+  });
+});

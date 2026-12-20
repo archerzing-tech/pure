@@ -22,9 +22,10 @@ import { renderLogo, runOneShot, runRepl } from './cliRepl';
 import { runGateway, runChannelsCommand } from './cliChannels';
 import { runErrorLogCommand } from './cliErrorLog';
 import { runSalvageCommand } from './cliSalvage';
+import { runSourceCommand } from './cliSource';
 import { reapCliMcp } from './cliHarness';
 
-type SubCommand = 'config' | 'gateway' | 'channels' | 'errors' | 'salvage' | '';
+type SubCommand = 'config' | 'gateway' | 'channels' | 'errors' | 'salvage' | 'source' | '';
 
 // ── Arg parsing ──
 // Precedence for provider/apiKey/model: --flag > env var > ~/.pure/config.json > defaults.
@@ -94,6 +95,11 @@ function parseArgs(): { args: CliArgs; command: SubCommand } {
     command = 'salvage';
     // 与 errors 同一判例：`--out <file>` / `--keep-thinking` 是子命令自己的开关，
     // 走位置参数会被全局 flag 解析吃掉，runSalvageCommand 只会拿到 sessionId。
+    promptParts = raw.slice(raw.indexOf(positional[0]) + 1);
+  } else if (positional[0] === 'source') {
+    // 换源子命令自带 --source/--scope/--confirm，全部从原始 argv 重解析，
+    // 避免全局 flag 解析吃掉这些开关后子命令拿不到。
+    command = 'source';
     promptParts = raw.slice(raw.indexOf(positional[0]) + 1);
   }
 
@@ -441,6 +447,11 @@ async function main() {
     // 崩溃打捞（~/.pure/sessions/<id>/turn.journal.jsonl）：
     // pure salvage <sessionId> [--out <file>] [--keep-thinking]
     process.exit(runSalvageCommand((args.prompt ?? '').split(/\s+/).filter(Boolean)));
+  }
+
+  if (command === 'source') {
+    // CLI 换源入口：GUI 的 file 级降级提示指向这里。
+    process.exit(await runSourceCommand((args.prompt ?? '').split(/\s+/).filter(Boolean)));
   }
 
   if (args.prompt) {

@@ -1177,6 +1177,33 @@ describe('GUI 侧 switch_package_source 工具执行', () => {
       expect(text).not.toContain('换源完成');
     }
   });
+
+  it('session 换源 env 自动带入后续 execute_command，file 档给出有效的 pure source 命令', async () => {
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const invoke = async (command: string, args?: Record<string, unknown>) => {
+      calls.push({ command, args });
+      if (command === 'execute_command') return { exitCode: 0, stdout: 'ok', stderr: '' };
+      return '';
+    };
+    const gui = new TauriToolAdapter('/ws', '', '', '', invoke);
+    const sw = await gui.execute(toolCall('switch_package_source', {
+      ecosystem: 'npm', source: 'https://registry.npmmirror.com',
+    }));
+    expect(sw.success).toBe(true);
+    expect(String(sw.result)).toContain('已自动应用到本会话后续 execute_command');
+
+    const exec = await gui.execute(toolCall('execute_command', { command: 'npm --version' }));
+    expect(exec.success).toBe(true);
+    const execCall = calls.find((c) => c.command === 'execute_command');
+    expect(execCall?.args?.env).toEqual({ npm_config_registry: 'https://registry.npmmirror.com' });
+
+    const file = await gui.execute(toolCall('switch_package_source', {
+      ecosystem: 'npm', scope: 'file', confirm: true, dryRun: false,
+      source: 'https://registry.npmmirror.com',
+    }));
+    expect(String(file.result)).toContain('pure source npm --source https://registry.npmmirror.com --scope file --confirm');
+    expect(String(file.result)).not.toContain('--print 换源');
+  });
 });
 
 describe('benchmarkUrlFor（GUI 与 CLI 共用 shared/mirrorSources 的同一份拼接规则）', () => {

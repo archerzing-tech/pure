@@ -1,7 +1,7 @@
 // src-tauri/src/lib.rs
 // v0.7 — Full IPC backend with file tools, git, session, LLM streaming, MCP, secrets, file watching.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -5200,6 +5200,7 @@ async fn execute_command(
     sandbox: Option<bool>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
+    env: Option<HashMap<String, String>>,
 ) -> Result<serde_json::Value, String> {
     // Per-call cwd (电脑端操作能力 P1，2026-11-08)：解析统一收口到
     // resolve_command_work_dir（与流式路径共用同一口径）。
@@ -5248,6 +5249,14 @@ async fn execute_command(
                 .env("HTTPS_PROXY", &resolved)
                 .env("ALL_PROXY", &resolved)
                 .env("NO_PROXY", "localhost,127.0.0.1,::1");
+        }
+        // Session-level source switching (switch_package_source) hands its
+        // env mapping down here; it applies only to commands run in this
+        // session and disappears when the process exits.
+        if let Some(env) = env.as_ref() {
+            for (key, value) in env {
+                cmd.env(key, value);
+            }
         }
         // Same bound as the streaming variant: a hung command (daemon, waiter
         // for input) must not leave this future — and its child — alive
@@ -6358,7 +6367,14 @@ struct DownloadCancelRegistry(CancelMap);
 /// Spawn `sh -c <command>` in its own process group (Unix) so a cancellation
 /// can kill the whole command tree. process_group(0) makes the child its own
 /// group leader (pgid == pid), which is what kill_process_group targets.
-fn spawn_shell_command(workspace: &str, command: &str, proxy_url: Option<&str>, sandbox: Option<bool>, cwd: Option<&str>) -> std::io::Result<Child> {
+fn spawn_shell_command(
+    workspace: &str,
+    command: &str,
+    proxy_url: Option<&str>,
+    sandbox: Option<bool>,
+    cwd: Option<&str>,
+    env: Option<&HashMap<String, String>>,
+) -> std::io::Result<Child> {
     // 解析口径与 execute_command 同源（resolve_command_work_dir）；非法 cwd
     // 直接以 io::Error 上抛，调用方翻译成命令失败 —— 流式路径没有 Result
     // 可返回的余地，这是唯一不撒谎的报错面。
@@ -6427,6 +6443,11 @@ fn spawn_shell_command(workspace: &str, command: &str, proxy_url: Option<&str>, 
             .env("HTTPS_PROXY", &resolved)
             .env("ALL_PROXY", &resolved)
             .env("NO_PROXY", "localhost,127.0.0.1,::1");
+    }
+    if let Some(env) = env {
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
     }
     cmd.spawn()
 }
@@ -7065,8 +7086,9 @@ async fn execute_command_stream_inner(
     sandbox: Option<bool>,
     timeout_ms: Option<u64>,
     cwd: Option<&str>,
+    env: Option<&HashMap<String, String>>,
 ) -> Result<i32, String> {
-    let mut child = spawn_shell_command(workspace, command, proxy_url, sandbox, cwd).map_err(|e| format!("spawn: {}", e))?;
+    let mut child = spawn_shell_command(workspace, command, proxy_url, sandbox, cwd, env).map_err(|e| format!("spawn: {}", e))?;
 
     // Take the pipes BEFORE registering so an early return on a missing pipe
     // (practically impossible with Stdio::piped, but the API allows it) can't
@@ -7181,6 +7203,7 @@ mod execute_command_timeout_tests {
             // 产出前就撞超时（2026-12-09 判例：stdout 恒空、假红）。给 6s 既
             // 留出冷启动余量，又远小于 30s 的 sleep，超时语义不变。
             Some(6_000),
+            None,
         )
         .await
         .unwrap();
@@ -7204,8 +7227,9 @@ async fn execute_command_stream(
     sandbox: Option<bool>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
+    env: Option<HashMap<String, String>>,
 ) -> Result<i32, String> {
-    execute_command_stream_inner(&state, &id, &workspace, &command, &on_output, proxy_url.as_deref(), sandbox, timeout_ms, cwd.as_deref()).await
+    execute_command_stream_inner(&state, &id, &workspace, &command, &on_output, proxy_url.as_deref(), sandbox, timeout_ms, cwd.as_deref(), env.as_ref()).await
 }
 
 /// Expand the downloader's path spec into a concrete absolute file path.
@@ -8590,7 +8614,7 @@ mod execute_command_tests {
 
     #[tokio::test]
     async fn reports_success_with_zero_exit() {
-        let out = execute_command(".".to_string(), "echo hello".to_string(), None, None, None, None)
+        let out = execute_command(".".to_string(), "echo hello".to_string(), None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(out["exitCode"], 0);
@@ -8600,7 +8624,7 @@ mod execute_command_tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn reports_failure_with_nonzero_exit_and_stderr() {
-        let out = execute_command(".".to_string(), "echo boom >&2; exit 3".to_string(), None, None, None, None)
+        let out = execute_command(".".to_string(), "echo boom >&2; exit 3".to_string(), None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(out["exitCode"], 3);
@@ -8609,11 +8633,34 @@ mod execute_command_tests {
 
     #[tokio::test]
     async fn keeps_stdout_even_when_command_fails() {
-        let out = execute_command(".".to_string(), "echo partial; exit 2".to_string(), None, None, None, None)
+        let out = execute_command(".".to_string(), "echo partial; exit 2".to_string(), None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(out["exitCode"], 2);
         assert!(out["stdout"].as_str().unwrap().contains("partial"));
+    }
+
+    #[tokio::test]
+    async fn passes_session_env_to_child() {
+        let mut env = HashMap::new();
+        env.insert("PURE_SESSION_TEST".to_string(), "mirror-ok".to_string());
+        #[cfg(windows)]
+        let command = "Write-Output $env:PURE_SESSION_TEST";
+        #[cfg(not(windows))]
+        let command = "printf '%s' \"$PURE_SESSION_TEST\"";
+        let out = execute_command(
+            ".".to_string(),
+            command.to_string(),
+            None,
+            None,
+            None,
+            None,
+            Some(env),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["exitCode"], 0);
+        assert!(out["stdout"].as_str().unwrap().contains("mirror-ok"));
     }
 }
 
@@ -8660,6 +8707,7 @@ mod command_cancel_tests {
             None,
             None,
             None,
+            None,
         )
         .await
             .unwrap();
@@ -8683,7 +8731,7 @@ mod command_cancel_tests {
         let started = std::time::Instant::now();
         let code = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            execute_command_stream_inner(&registry, "background-pipe", ".", &command, &ch, None, None, None, None),
+            execute_command_stream_inner(&registry, "background-pipe", ".", &command, &ch, None, None, None, None, None),
         )
         .await
         .expect("a shell that exits must not be held open by a background child")
@@ -8707,7 +8755,7 @@ mod command_cancel_tests {
         let ch_for_task = ch.clone();
         let id_for_task = id.clone();
         let task = tokio::spawn(async move {
-            execute_command_stream_inner(&reg_for_task, &id_for_task, ".", "sleep 30", &ch_for_task, None, None, None, None)
+            execute_command_stream_inner(&reg_for_task, &id_for_task, ".", "sleep 30", &ch_for_task, None, None, None, None, None)
                 .await
                 .unwrap_or(-1)
         });

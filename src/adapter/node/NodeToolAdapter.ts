@@ -314,6 +314,9 @@ export class NodeToolAdapter implements ToolAdapter {
   private snapshotSequence = 0;
   /** 本会话成功读过的绝对路径——write_file 读前门的凭据（2026-11-22）。 */
   private readPaths = new Set<string>();
+  /** 会话级换源（switch_package_source）注入的环境变量：只随本会话后续命令
+   *  生效，不落盘，进程退出即消失。 */
+  private sessionSourceEnv: Record<string, string> = {};
   /** 写后即时诊断（2026-12-01）：tsserver 按工作区常驻，编辑后直接拿增量
    *  诊断，模型不必再跑一遍 typecheck 才知道改坏了什么。 */
   private typeDiagnostics: TypeDiagnosticsService;
@@ -1236,6 +1239,17 @@ export class NodeToolAdapter implements ToolAdapter {
     };
   }
 
+  /** 子进程环境：系统环境 + 本会话换源映射；Unix 仍补 probe PATH。 */
+  private commandEnv(): NodeJS.ProcessEnv | undefined {
+    const hasSourceEnv = Object.keys(this.sessionSourceEnv).length > 0;
+    if (!hasSourceEnv && IS_WINDOWS) return undefined;
+    return {
+      ...process.env,
+      ...(IS_WINDOWS ? {} : { PATH: extendedProbePath() }),
+      ...this.sessionSourceEnv,
+    };
+  }
+
   private async handleExecuteCommand(args: Record<string, unknown>, signal: AbortSignal | undefined, start: number): Promise<ToolResult> {
     const command = String(args.command);
     // Per-call cwd (absolute, or relative to the workspace) and timeout —
@@ -1278,7 +1292,7 @@ export class NodeToolAdapter implements ToolAdapter {
       // Homebrew commands resolve even when this process inherited a minimal
       // PATH (IDE integrated terminal, GUI-spawned launcher) — mirrors Rust
       // execute_command. Windows inherits the full system PATH.
-      const spawnEnv = IS_WINDOWS ? undefined : { ...process.env, PATH: extendedProbePath() };
+      const spawnEnv = this.commandEnv();
       // node:child_process 而不是 Bun.spawn：后者在 Windows 不做 PATH 搜索、
       // 不补 .exe，连系统目录绝对路径都报 ENOENT（2026-10-14 CI 两轮实锤，
       // bun 的 spawn 层自身问题）；node 这条路在本仓库有 Windows CI 在跑的
@@ -1452,7 +1466,7 @@ export class NodeToolAdapter implements ToolAdapter {
     try {
       const child = spawn(shellArgs[0]!, shellArgs.slice(1), {
         cwd,
-        env: IS_WINDOWS ? undefined : { ...process.env, PATH: extendedProbePath() },
+        env: this.commandEnv(),
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -3096,12 +3110,23 @@ export class NodeToolAdapter implements ToolAdapter {
         confirm: args.confirm === true,
         ...(tiers ? { enabledTiers: tiers } : {}),
       });
+      // 会话档换源直接写进适配器状态：之后本会话的 execute_command 自动带上
+      // 这些变量，模型不必每次手拼 env 前缀（手拼漏一次就等于没换源）。
+      const appliedEnvKeys = result.ok && result.scope === 'session' && result.sessionEnv
+        ? Object.keys(result.sessionEnv)
+        : [];
+      if (appliedEnvKeys.length > 0 && result.sessionEnv) {
+        Object.assign(this.sessionSourceEnv, result.sessionEnv);
+      }
       // 报告给人，也给模型：先结论，再 warnings，再细节。
       const lines = [
         result.summary ?? (result.ok ? `${result.ecosystem} → ${result.source?.url}` : '换源未成功'),
         ...(result.warnings.length > 0 ? ['', '注意：', ...result.warnings.map((w) => `- ${w}`)] : []),
         ...(result.sessionEnv && Object.keys(result.sessionEnv).length > 0
           ? ['', '要生效，请把这些变量注入子进程（进程退出即失效）：', ...Object.entries(result.sessionEnv).map(([k, v]) => `  ${k}=${v}`)]
+          : []),
+        ...(appliedEnvKeys.length > 0
+          ? ['', `已自动应用到本会话后续 execute_command：${appliedEnvKeys.join(', ')}（未落盘，进程退出即失效）`]
           : []),
         ...(result.benchmark && result.benchmark.length > 0
           ? ['', '测速明细：', ...result.benchmark.map((b) => `  ${b.ok ? 'OK  ' : b.skipped ? 'SKIP' : 'FAIL'} ${String(b.status ?? '-').padEnd(4)} ${String(b.ms).padStart(5)}ms  ${b.url}${b.skipped ? `  （${b.skipped}）` : ''}`)]

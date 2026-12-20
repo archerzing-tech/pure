@@ -492,6 +492,9 @@ export class TauriToolAdapter implements ToolAdapter {
   private snapshotSequence = 0;
   /** 本会话成功读过的文件——write_file 读前门的凭据（2026-11-22）。 */
   private readPaths = new Set<string>();
+  /** 会话级换源（switch_package_source）注入的环境变量：只随本会话后续
+   *  execute_command 生效，不落盘，进程退出即消失。 */
+  private sessionSourceEnv: Record<string, string> = {};
   private readonly maxSnapshotBytes = 8 * 1024 * 1024;
   private readonly imageGen?: ImageGenContext;
   private readonly capabilityHooks?: DynamicCapabilityHooks;
@@ -549,6 +552,11 @@ export class TauriToolAdapter implements ToolAdapter {
     const invoke = this.invokeFn ?? tauriInvoke;
     if (!invoke) return Promise.reject(new Error('Tauri runtime not available — tools disabled'));
     return invoke(command, args);
+  }
+
+  /** 有会话级换源环境时才传 env，避免给每条命令都塞一个空对象。 */
+  private sourceEnvCallArg(): { env?: Record<string, string> } {
+    return Object.keys(this.sessionSourceEnv).length > 0 ? { env: this.sessionSourceEnv } : {};
   }
 
   /** The five git tools share the single-source implementation (W3/D1=A);
@@ -872,14 +880,17 @@ export class TauriToolAdapter implements ToolAdapter {
     }
     if (ecosystem === 'docker' && mirrors.fileScopeBlockedReason) warnings.push(mirrors.fileScopeBlockedReason);
 
+    const envMap: Record<string, string> = {};
+    if (hasEnvSwitch) {
+      for (const key of mirrors.sessionEnvKeys) {
+        envMap[key] = key === 'npm_config_registry' ? selected!.url
+          : key === 'GOPROXY' ? (selected!.url.includes(',') ? selected!.url : `${selected!.url},direct`)
+            : key === 'CARGO_REGISTRIES_CRATES_IO_INDEX' ? (selected!.url.startsWith('sparse+') ? selected!.url : `sparse+${selected!.url}`)
+              : selected!.url;
+      }
+    }
     const envLines = hasEnvSwitch
-      ? mirrors.sessionEnvKeys.map((key) => {
-          const value = key === 'npm_config_registry' ? selected!.url
-            : key === 'GOPROXY' ? (selected!.url.includes(',') ? selected!.url : `${selected!.url},direct`)
-              : key === 'CARGO_REGISTRIES_CRATES_IO_INDEX' ? (selected!.url.startsWith('sparse+') ? selected!.url : `sparse+${selected!.url}`)
-                : selected!.url;
-          return `  ${key}=${value}`;
-        })
+      ? Object.entries(envMap).map(([key, value]) => `  ${key}=${value}`)
       : ['  （无）'];
 
     const summary: string[] = [];
@@ -887,10 +898,13 @@ export class TauriToolAdapter implements ToolAdapter {
 
     if (scope === 'session') {
       if (hasEnvSwitch) {
+        // 直接记到适配器上：后续 execute_command 自动带上，模型不用手拼
+        // env 前缀（漏一次就等于没换源）。
+        Object.assign(this.sessionSourceEnv, envMap);
         summary.push(
           '会话级换源（不落盘、未写入任何文件、未 spawn 任何命令）：',
           ...envLines,
-          '要生效，请把这些变量注入子进程（进程退出即失效）。',
+          '已自动应用到本会话后续 execute_command（进程退出即失效）。',
           '未写入任何文件；未 spawn 任何命令。',
         );
       } else {
@@ -918,7 +932,7 @@ export class TauriToolAdapter implements ToolAdapter {
           `file 级换源在 GUI（桌面版）下不可执行，需要在 CLI 环境执行。未做任何改动。`,
           '',
           '确切命令：',
-          `  pure --print 换源 ${ecosystem} --source ${selected.url} --scope file --confirm`,
+          `  pure source ${ecosystem} --source ${selected.url} --scope file --confirm${selected.trust === 't2' || selected.trust === 't3' ? ` --enabled-tier ${selected.trust}` : ''}`,
           '',
           '或直接手改配置文件（键名见下）：',
           `  ${ecosystem === 'npm' ? '~/.npmrc' : ecosystem === 'pip' ? '~/.config/pip/pip.conf' : ecosystem === 'cargo' ? '~/.cargo/config.toml' : ecosystem === 'go' ? '~/.config/go/env' : ecosystem === 'composer' ? '~/.config/composer/config.json' : ecosystem === 'rubygems' ? '~/.gemrc' : '~/.huggingface/mirror.env'}`,
@@ -1867,6 +1881,7 @@ export class TauriToolAdapter implements ToolAdapter {
               proxyUrl: this.shellProxy(),
               sandbox: this.sandbox,
               cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined,
+              ...this.sourceEnvCallArg(),
             }) as { exitCode: number; stdout: string; stderr: string };
             const pid = parseBackgroundPid(launch.stdout ?? '');
             // 会话任务登记：task_list/task_kill 的数据源（CLI 侧同表结构）。
@@ -1935,6 +1950,7 @@ export class TauriToolAdapter implements ToolAdapter {
                 proxyUrl: this.shellProxy(),
                 sandbox: this.sandbox,
                 timeoutMs: typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0 ? Math.round(args.timeoutMs) : undefined,
+                ...this.sourceEnvCallArg(),
                 onOutput: channel,
               }) as number;
               if (cancelled) {
@@ -1964,6 +1980,7 @@ export class TauriToolAdapter implements ToolAdapter {
             sandbox: this.sandbox,
             cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined,
             timeoutMs: typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0 ? Math.round(args.timeoutMs) : undefined,
+            ...this.sourceEnvCallArg(),
           }) as { exitCode: number; stdout: string; stderr: string };
           const execLines: Array<{ kind: 'stdout' | 'stderr'; line: string }> = [
             ...(exec.stdout ? [{ kind: 'stdout' as const, line: exec.stdout }] : []),

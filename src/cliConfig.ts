@@ -157,7 +157,7 @@ export function resolveOverrideSecretKey(provider: string): string {
 
 // 布尔开关不接值：`pure --yes "问题"` 里紧跟的提问是位置参数，不是 --yes 的值。
 // 旧解析器统一吞下一个非 -- 开头的词，真机实测会进入空 REPL 且既不报错也不执行。
-const BOOLEAN_CLI_FLAGS = new Set(['yes', 'auto-approve', 'prompt-on-tool']);
+const BOOLEAN_CLI_FLAGS = new Set(['yes', 'auto-approve', 'prompt-on-tool', 'confirm', 'dry-run', 'json', 'help', 'version']);
 
 export function parseCliFlags(raw: string[]): { flags: Record<string, string>; positional: string[] } {
   const flags: Record<string, string> = {};
