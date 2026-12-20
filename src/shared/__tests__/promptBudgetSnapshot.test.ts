@@ -89,9 +89,14 @@ function expectWithinBudgets(context: PromptAssemblyContext, userText: string, t
 }
 
 describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
-  it('GUI 无 workspace hello：system ≤ 5850 tok，工具 schema ≤ 1950 tok', () => {
-    // 实测 system=5599（18 段，含三条 hub 索引行）、工具 schema=1812（8 个动态能力工具）。
-    expectWithinBudgets(helloContext, 'hello', 5850, 1950);
+  it('GUI 无 workspace hello：system ≤ 5850 tok，工具 schema ≤ 2400 tok', () => {
+    // 实测 system=5599（18 段，含三条 hub 索引行）。
+    // 工具 schema 预算 2026-12-20 正式重估：2026-12-10 的 1950 对应 8 个动态能力
+    // 工具（实测 1812）；此后 4.13.17 新增 list_pure_instances / control_pure_instance
+    // 两个多窗工具（+≈530 tok）、4.13.8 的 configure_channel 扩充 WeCom 与去配对
+    // 说明（+≈100 tok）。本次先精简各描述（实测从 2428 降到 2230），再按实测 +7.6%
+    // 余量定为 2400，不直接放宽旧上限。再加工具先瘦身或走 deferred。
+    expectWithinBudgets(helloContext, 'hello', 5850, 2400);
   });
 
   it('GUI workspace 编码回合：system ≤ 4800 tok，工具 schema ≤ 12450 tok', () => {

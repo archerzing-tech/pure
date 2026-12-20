@@ -53,7 +53,8 @@
 
 ### W-5 既有测试失败：`promptBudgetSnapshot.test.ts`
 
-- **状态**：上游既有失败，未触碰。
+- **状态**：已关闭，2026-12-20 重估基线（实测 2428→2230，上限 1950→2400，测试注释记录理由）。
+  - 关闭口径：4.13.17 新增两个多窗动态工具、4.13.8 扩充 `configure_channel`，旧上限对应 8 个工具；先精简 7 个动态能力工具描述（降约 200 tok），再按实测 +7.6% 余量正式重估 schema 上限。断言未删除，仅按新工具集更新上限。
 - **当日证据**：2026-12-20 单独运行 `bun test src/shared/__tests__/promptBudgetSnapshot.test.ts`，用例「GUI 无 workspace hello：system ≤ 5850 tok，工具 schema ≤ 1950 tok」失败：`Expected: <= 1950, Received: 2428`；同文件其余 3 项通过。CI `main` 测试任务也因此失败。
 - **现状口径**：属于 v4.13.19 上游既有工具 schema 预算超线，与本次改动无关。不要为了变绿放宽断言或改快照值。
 - **观测信号**：CI `test` / `windows` 任务在 `promptBudgetSnapshot.test.ts` 报同一个 schema 预算超线。

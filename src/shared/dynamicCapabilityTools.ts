@@ -14,7 +14,7 @@ export interface DynamicCapabilityHooks {
 export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   {
     name: 'search_agent_skills',
-    description: 'Search community Agent Skills for the current business need. Returns matching skill names, descriptions, sources, and install ids. Use this when the current skills do not cover a required capability — a capability gap is a signal to ACQUIRE, not a limitation to report: this applies mid-task too, whenever you discover the gap yourself (a stalled parser, converter, CLI, service), go fetch the piece and keep the task moving; report "做不到 / 没有工具" only after the acquisition routes themselves have failed.',
+    description: 'Search community Agent Skills for the current business need. Returns matching skill names, descriptions, sources, and install ids. When current skills do not cover a required capability, a capability gap is a signal to ACQUIRE, not a limitation to report — this applies mid-task too; report "做不到 / 没有工具" only after the acquisition routes themselves have failed.',
     input_schema: {
       type: 'object',
       properties: {
@@ -26,7 +26,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'read_agent_skill',
-    description: 'Load the full instructions of an installed Hub skill by name. Use it when the task clearly calls for one of the skills shown as source="hub" index lines; read only the one that best matches, never pre-read. Hub bodies live in the app config rather than on disk, so read_file cannot reach them. A skill installed with install_agent_skill this turn already returned its instructions — do not re-read it.',
+    description: 'Load the full instructions of an installed Hub skill by name. Use when the task clearly calls for a source="hub" index line; read only the best match, never pre-read. Hub bodies live in app config, not on disk (read_file cannot reach them). A skill installed this turn already returned its instructions — do not re-read it.',
     input_schema: {
       type: 'object',
       properties: {
@@ -37,7 +37,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'install_agent_skill',
-    description: 'Download and install an Agent Skill into the application skill directory (~/.pure/skills/); it becomes available to the current turn right after installation. `source` accepts a repo returned by search_agent_skills OR a GitHub repo the user provided ("owner/repo" or a github.com URL) — a search hit is NOT required when the user names the repo. The fetch tries several routes automatically (raw CDN → GitHub API → repo zip); if all fail, switch transport: download the repo zip via download_file and extract the <skill>/SKILL.md directory into ~/.pure/skills/ instead of retrying.',
+    description: 'Download and install an Agent Skill into ~/.pure/skills/; it is available to the current turn right after installation. `source` accepts a repo from search_agent_skills OR a GitHub repo the user named ("owner/repo" or a github.com URL) — a search hit is NOT required when the user names the repo. The fetch tries several routes (raw CDN → GitHub API → repo zip); if all fail, download the repo zip via download_file and extract <skill>/SKILL.md into ~/.pure/skills/ instead of retrying.',
     input_schema: {
       type: 'object',
       properties: {
@@ -72,7 +72,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'configure_channel',
-    description: 'Configure a chat channel (Feishu / DingTalk / QQ / Telegram / WeCom) so the user can chat with this agent from that messaging app. Pass the credentials EXACTLY as the user pasted or typed them — the tool parses AppID/AppSecret forms (JSON, key:value lines, or bare values), Telegram bot tokens (from @BotFather, a single value containing a colon), and WeCom BotID + long-connection Secret. The tool verifies the credentials against the platform BEFORE saving where an HTTP verify endpoint exists (rejected vs network failure are reported differently; WeCom has none, so it saves directly and the gateway log is the signal), writes the config, and the running gateway hot-reloads it within seconds — no restart needed. No pairing approval step: the user messages the bot once and can chat directly (channels only pair when dmPolicy is explicitly set to pairing/allowlist). Use this whenever the user wants to connect/set up/enable a channel, replace its credentials, or asks what is needed for it.',
+    description: 'Configure a chat channel (Feishu / DingTalk / QQ / Telegram / WeCom) so the user can chat with this agent from that app. Pass credentials EXACTLY as the user pasted them — the tool parses AppID/AppSecret forms (JSON, key:value, bare values), Telegram bot tokens, and WeCom BotID + long-connection Secret. It verifies credentials against the platform before saving where an HTTP verify endpoint exists (rejected vs network failure are reported differently; WeCom has none, so the gateway log is the signal), writes config, and the running gateway hot-reloads within seconds — no restart needed. No pairing approval step: the user messages the bot once and chats directly (channels only pair when dmPolicy is explicitly pairing/allowlist). Use when the user wants to connect/enable a channel, replace credentials, or asks what is needed.',
     input_schema: {
       type: 'object',
       properties: {
@@ -85,7 +85,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'register_mcp_server',
-    description: 'Register a custom MCP server by name and connection details (a user-named repo, a command, or a URL), persist it to configuration, and connect it in the same step — its tools become available immediately. Use this when the user names a specific MCP project that search_mcp_servers does not return (new or niche projects are often absent from the directories; a search hit is NOT required): web_fetch that project\'s docs for its documented launch command instead of guessing one. This launches a third-party process or opens a remote service; the user must approve before it runs.',
+    description: 'Register a custom MCP server by name and connection details, persist it to configuration, and connect it in the same step — its tools become available immediately. Use when the user names a specific MCP project search_mcp_servers does not return (niche projects are often absent; a search hit is NOT required): web_fetch that project\'s docs for its launch command instead of guessing. Launches a third-party process or opens a remote service; the user must approve before it runs.',
     input_schema: {
       type: 'object',
       properties: {
@@ -102,7 +102,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   INSTALL_DESKTOP_CONTROL_DEF,
   {
     name: 'list_pure_instances',
-    description: 'List every open pure desktop window (instance) on this computer. Each window is an independent pure app with a stable number: main window is #1, newly opened windows are #2, #3, … (the number is also shown in the window title and the titlebar badge). Returns each instance\'s number, label, current session id, position/size, visibility and minimized state. Use this before control_pure_instance so you operate the right window. Desktop app only.',
+    description: 'List every open pure desktop window (instance) on this computer. Each window is an independent pure app with a stable number: main window #1, newly opened windows #2, #3, … (also shown in the window title and titlebar badge). Returns number, label, current session id, position/size, visibility and minimized state. Use before control_pure_instance. Desktop app only.',
     input_schema: {
       type: 'object',
       properties: {},
@@ -111,7 +111,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'control_pure_instance',
-    description: 'Operate another open pure desktop window (instance), in either direction — any pure window can control any other pure window. Actions: focus (bring that window to front), send_message (send a prompt into that window\'s current conversation and let its own agent work on it; pass text and optionally submit:false to only put the text in its input box), open_session (switch that window to a session id from the shared session list), get_state (read its current session id, streaming state and workspace), minimize, maximize, restore, close. Target by instance number from list_pure_instances (e.g. "2", "#2", "pure #2") or by window label. Does not need screen coordinates or accessibility permissions. Desktop app only.',
+    description: 'Operate another open pure desktop window (instance), in either direction — any window can control any other. Actions: focus (bring to front), send_message (send a prompt into that window\'s conversation and let its agent work on it; pass text, optionally submit:false to only fill its input box), open_session (switch to a session id), get_state (session id, streaming state, workspace), minimize, maximize, restore, close. Target by instance number from list_pure_instances (e.g. "2", "#2") or window label. No screen coordinates or accessibility permissions needed. Desktop app only.',
     input_schema: {
       type: 'object',
       properties: {
