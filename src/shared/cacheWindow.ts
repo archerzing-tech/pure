@@ -26,10 +26,12 @@ export interface CacheWindowSample {
   provider: string;
   model: string;
   promptTokens: number;
-  /** 命中缓存的 prompt token（provider 未给 cache 字段时记 0）。 */
+  /** 命中的 prompt token（provider 未给 cache 字段时记 0，仅用于判冷）。 */
   hitTokens: number;
   /** 未命中的 prompt token（provider 未给 cache 字段时按整段 prompt 记 miss）。 */
   missTokens: number;
+  /** provider 这次是否真的报了 cache 字段；false 时披露写 no hit data 而不是 0% hit。 */
+  cacheReported: boolean;
   /** 压缩代次：每次压缩 +1；同代次的命中才说明前缀还在。 */
   prefixGen: number;
 }
@@ -175,6 +177,7 @@ export function observeRequestUsage(
 ): CacheWindowState {
   const promptTokens = finite(usage.promptTokens);
   const hitTokens = finite(usage.cacheHitTokens);
+  const cacheReported = usage.cacheHitTokens !== undefined || usage.cacheMissTokens !== undefined;
   const missTokens = usage.cacheMissTokens !== undefined
     ? finite(usage.cacheMissTokens)
     : (usage.cacheHitTokens === undefined ? promptTokens : 0);
@@ -185,6 +188,7 @@ export function observeRequestUsage(
     promptTokens,
     hitTokens,
     missTokens,
+    cacheReported,
     prefixGen: state.prefixGen,
   };
   const max = Math.max(1, Math.floor(cfg.maxSamples));
@@ -222,6 +226,8 @@ export function noteCompaction(state: CacheWindowState, at: number): CacheWindow
 function hitRate(samples: readonly CacheWindowSample[]): number | null {
   for (let i = samples.length - 1; i >= 0; i--) {
     const sample = samples[i];
+    // 最新一发 provider 根本没报缓存字段：读数未知，不写成 0% 命中。
+    if (!sample.cacheReported) return null;
     const total = sample.hitTokens + sample.missTokens;
     if (total > 0) return sample.hitTokens / total;
   }
@@ -316,10 +322,18 @@ export function planCompaction(
 
   // 4. 冷却期内：刚压过一代前缀，立刻再改是纯浪费；把触发线抬高，
   //    只给「真到 95%」留一条出路（硬线已在 #1 处理）。
-  //    prefixGen 是前提：新会话的 sendsSinceCompaction === 0 表示「从未压
+  //    前提是有真实命中增长（warmStreak > 0）：prefixGen 只说明「压过」，
+  //    不说明「有缓存可保」；provider 从不报命中或最近全 miss 时，把触发线
+  //    抬到 95% 只会让上下文多膨胀 10% 后再做一次更重的压缩（2026-12-19
+  //    判例：0% hit 的会话 29 次压缩后仍每次 defer 到 95%）。
+  //    prefixGen 也是前提：新会话的 sendsSinceCompaction === 0 表示「从未压
   //    过」，不是「刚压完」——不区分的话每个会话的第一次软线压缩都会被
   //    无缘无故推后三发，而那时根本没有可保的缓存。
-  if (state.prefixGen > 0 && state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends)) {
+  if (
+    state.prefixGen > 0 &&
+    state.sendsSinceCompaction < Math.max(0, cfg.cooldownSends) &&
+    state.warmStreak > 0
+  ) {
     if (deferAllowed) return emit('defer', deferredTrigger, softTarget, 'cooldown');
     return emit('compact-now', softTrigger, softTarget, 'defer-disabled');
   }

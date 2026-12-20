@@ -52,6 +52,25 @@ describe('WorldStateRenderer (framework-reform phase 4b)', () => {
     expect(r.renderTurn({ envFacts: ENV }).envFacts).toBe(ENV);
   });
 
+  it('diffs static conventions/environment independently from volatile envFacts', () => {
+    // 时间行每回合都变 → envFacts 永远全量；静态分区必须各自保持指针。
+    const r = new WorldStateRenderer();
+    const projectConventions = '<project_conventions>\nuse bun, use rtk\n</project_conventions>';
+    const environmentFacts = 'Environment runtimes (installed on this machine): bun 1.4.3';
+    r.renderTurn({ envFacts: 'Current date: day 1', projectConventions, environmentFacts });
+    const p2 = r.renderTurn({ envFacts: 'Current date: day 2', projectConventions, environmentFacts });
+    expect(p2.envFacts).toBe('Current date: day 2');
+    expect(p2.projectConventions).toContain('[projectConventions]');
+    expect(p2.projectConventions).toContain('unchanged since the previous task_context');
+    expect(p2.environmentFacts).toContain('[environmentFacts]');
+    expect(p2.environmentFacts).toContain('unchanged since the previous task_context');
+    // 指针期限到后重新全量，静态分区一样遵守。
+    r.renderTurn({ envFacts: 'Current date: day 3', projectConventions, environmentFacts });
+    const full = r.renderTurn({ envFacts: 'Current date: day 4', projectConventions, environmentFacts });
+    expect(full.projectConventions).toBe(projectConventions);
+    expect(full.environmentFacts).toBe(environmentFacts);
+  });
+
   it('passes through only the partitions it was given, values verbatim when full', () => {
     const r = new WorldStateRenderer();
     const out = r.renderTurn({ plan: 'step one', ledgerFacts: undefined });

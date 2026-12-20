@@ -318,11 +318,28 @@ export function estimateTokens(messages: Message[]): number {
   return sum;
 }
 
+/** 占位前留一小段原结果开头（路径/首行/结论），避免清空后只剩「重新跑」：
+ *  模型至少记得这次读到了什么，减少为确认内容而整段重读（2026-12-19 判例）。
+ *  只对长结果加预览：短结果（几百字符）本身省不了多少 token，加了预览
+ *  可能让占位符反而比原文还大，破坏 L1 的节省判据。 */
+const MICROCOMPACTED_PREVIEW_MIN_CHARS = 800;
+const MICROCOMPACTED_PREVIEW_CHARS = 120;
+function resultPreview(text: string): string {
+  if (text.length < MICROCOMPACTED_PREVIEW_MIN_CHARS) return '';
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  return flat.length > MICROCOMPACTED_PREVIEW_CHARS
+    ? `${flat.slice(0, MICROCOMPACTED_PREVIEW_CHARS)}…`
+    : flat;
+}
+
 /** The placeholder that replaces a cleared tool result. It keeps the message's
  *  role/toolCallId/toolName untouched — the wire protocol stays valid — and
  *  tells the model both what was dropped and how to get it back. */
-function microcompactedPlaceholder(toolName: string | undefined, chars: number): string {
-  return `${MICROCOMPACTED_PREFIX}${toolName ?? 'tool'} result cleared after compaction — ${chars} chars omitted. Re-run the tool if you still need this content.]`;
+function microcompactedPlaceholder(toolName: string | undefined, chars: number, text = ''): string {
+  const preview = resultPreview(text);
+  const previewText = preview ? ` Preview: ${preview}` : '';
+  return `${MICROCOMPACTED_PREFIX}${toolName ?? 'tool'} result cleared after compaction — ${chars} chars omitted.${previewText} Re-run the tool if you still need this content.]`;
 }
 
 /** Window-relative protected-tail budget: recent tool context is worth about
@@ -400,7 +417,7 @@ export function microcompactToolResults(
     if (message.role !== 'tool') return false;
     const text = message.content ?? '';
     if (text.length < minChars) return false;
-    const placeholder = microcompactedPlaceholder(message.toolName, text.length);
+    const placeholder = microcompactedPlaceholder(message.toolName, text.length, text);
     const saving = estimateTextTokens(text) - estimateTextTokens(placeholder);
     if (saving <= 0) return false;
     output[index] = { ...message, content: placeholder };
@@ -435,7 +452,7 @@ export function microcompactToolResults(
       .map(index => ({
         index,
         saving: estimateTextTokens(output[index].content ?? '') -
-          estimateTextTokens(microcompactedPlaceholder(output[index].toolName, (output[index].content ?? '').length)),
+          estimateTextTokens(microcompactedPlaceholder(output[index].toolName, (output[index].content ?? '').length, output[index].content ?? '')),
       }))
       .filter(candidate => candidate.saving > 0)
       .sort((a, b) => b.saving - a.saving);
@@ -1317,7 +1334,7 @@ export class ContextEngine {
     if (!options.skipSummary && this.config.llm && evictedRetainableMessages > 0) {
       try {
         const summaryInput = priorSummary ? [priorSummary, ...evicted] : evicted;
-        const summaryPrompt = `Summarize the key information from this conversation. Include decisions made, code patterns discussed, file paths mentioned, user preferences, and unresolved work. Do not invent facts. Quote exact file paths and identifiers verbatim.\\n\\n${summaryInput.map(message => `${message.role}: ${summarizeExcerpt(message)}`).join('\\n')}`;
+        const summaryPrompt = `Summarize the key information from this conversation. Include decisions made, code patterns discussed, file paths mentioned, user preferences, and unresolved work. Also record actions that already completed successfully — files written, commits made, branches/tags pushed, releases published, and tests/commands that passed — with exact identifiers (commit SHA, tag, release URL, command) so they are not repeated. Do not invent facts. Quote exact file paths and identifiers verbatim.\\n\\n${summaryInput.map(message => `${message.role}: ${summarizeExcerpt(message)}`).join('\\n')}`;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const summaryPromise = this.config.llm.complete([{ role: 'user', content: summaryPrompt }], [], controller.signal);

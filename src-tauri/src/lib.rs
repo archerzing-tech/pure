@@ -9628,6 +9628,11 @@ fn list_app_skills_impl(workspace: String) -> Vec<serde_json::Value> {
     for (dir, source) in dirs {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
+            // 点开头目录是备份/临时/元数据目录（如 `.backup-<skill>-<date>`）：
+            // 与 TS 侧 loadAppSkills、skillHub 同规跳过，避免同名备份重复进技能索引。
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(ft) = entry.file_type() else { continue };
             if !ft.is_dir() {
                 continue;
@@ -10504,6 +10509,12 @@ mod app_skills_tests {
         let bad = skills_dir.join("not-a-skill").join("SKILL.md");
         std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
         std::fs::write(&bad, "no frontmatter here").unwrap();
+        // 备份目录里可能是完整可解析的 SKILL.md，但点开头目录不进索引。
+        let backup = skills_dir
+            .join(".backup-ocr-20261101-102800")
+            .join("SKILL.md");
+        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        std::fs::write(&backup, "---\nname: ocr\ndescription: Old OCR backup\n---\nOld backup body.\n").unwrap();
 
         let prev = std::env::var("PURE_SKILLS_DIR").ok();
         std::env::set_var("PURE_SKILLS_DIR", &base);

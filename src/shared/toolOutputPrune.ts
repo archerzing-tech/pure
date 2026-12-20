@@ -30,6 +30,21 @@ export const TOOL_PRUNE_TAIL_CHARS = 800;
 /** 最近这么多条消息里的工具输出不动：它们大概率就是模型下一步要用的。 */
 export const TOOL_PRUNE_KEEP_RECENT_MESSAGES = 6;
 
+/** 读取/检索类工具不参与头尾裁剪：它们的中段是源码行与匹配结果本身，裁掉后
+ *  模型只能整文件重读；这类结果交给 ContextEngine 的 L1 占位 + 大纲回填，比
+ *  「留头尾、丢中间」更可逆（2026-12-19 判例：14 条被裁的旧输出里 10 条
+ *  read_file、2 条 code_searcher，随后 web/app.js 读了 9 次、lib.rs 读了 7 次）。 */
+export const TOOL_PRUNE_SKIP_TOOLS = new Set([
+  'read_file', 'diff_files', 'code_searcher', 'list_files', 'search_files',
+  'find_files', 'glob_files',
+]);
+
+function isPruneSkippedTool(name: string | undefined): boolean {
+  if (!name) return false;
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
+  return TOOL_PRUNE_SKIP_TOOLS.has(base);
+}
+
 /** 回退开关：`PURE_TOOL_PRUNE=0`（同款同码 A/B）。 */
 export function toolPruneEnabled(): boolean {
   return typeof process === 'undefined' || process.env?.PURE_TOOL_PRUNE !== '0';
@@ -67,7 +82,7 @@ export function pruneOldToolOutputs(messages: Message[], windowTokens: number): 
   let prunedCount = 0;
   let reclaimedChars = 0;
   const next = messages.map((m, index) => {
-    if (m.role !== 'tool' || index >= cutoff) return m;
+    if (m.role !== 'tool' || index >= cutoff || isPruneSkippedTool(m.toolName)) return m;
     const body = typeof m.content === 'string' ? m.content : '';
     if (body.length <= TOOL_PRUNE_MIN_CHARS) return m;
     const head = body.slice(0, TOOL_PRUNE_HEAD_CHARS);

@@ -82,6 +82,21 @@ describe('planCompaction（A-P1 判定顺序）', () => {
     expect(schedule.trigger).toBe(0.95);
   });
 
+  it('压过但缓存仍冷（warmStreak===0）：冷却期不推迟，85% 立即压', () => {
+    const coldAfterCompaction = { ...emptyCacheWindowState(), prefixGen: 1, sendsSinceCompaction: 1 };
+    const schedule = planCompaction(coldAfterCompaction, budget(90_000), {}, CFG);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+    expect(schedule.trigger).toBe(0.85);
+  });
+
+  it('provider 不报 cache 字段：披露 no hit data，不写 0% hit', () => {
+    const state = observeRequestUsage(emptyCacheWindowState(), { promptTokens: 5_000 }, 1, CFG);
+    const schedule = planCompaction(state, budget(90_000), {}, CFG);
+    expect(schedule.disclosure).toContain('no hit data');
+    expect(schedule.disclosure).not.toContain('0% hit');
+  });
+
   it('从未压过的会话没有冷却：第一次到软线就压', () => {
     const cold = { ...emptyCacheWindowState(), sendsSinceCompaction: 0 };
     const schedule = planCompaction(cold, budget(90_000), {}, CFG);

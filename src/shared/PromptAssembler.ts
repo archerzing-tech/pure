@@ -114,8 +114,10 @@ export interface PromptAssemblyContext {
   environment?: string;
   // P2 下沉（2026-10-27）：runtimes / network / shell / conventions 不再住在
   // system 前缀——它们是逐会话/逐工作区变化的环境事实，项目切换或 conventions
-  // 被 reflector 更新时会把整个缓存前缀打掉。改走 UserTurnContext.envFacts
-  // （对话层），与 Claude Code「环境细节进对话不进 system prompt」同款论据。
+  // 被 reflector 更新时会把整个缓存前缀打掉。改走 UserTurnContext（对话层），
+  // 与 Claude Code「环境细节进对话不进 system prompt」同款论据。静态部分
+  // （projectConventions / environmentFacts）独立分区，逐回合变动的 envFacts
+  // 不会击穿它们的分区 diff 指针。
   skills?: PromptSkill[];
   /**
    * MCP resources published by the connected servers (already listed and
@@ -540,8 +542,81 @@ export function buildSkills(skills?: PromptSkill[]): string {
   return `${parts.join(' ')}\n${entries}`;
 }
 
+/** 只含标题和「_No ... yet._」占位、或空状态 JSON 的资源不注入：MCP 服务器
+ *  在尚未写入内容时也常把整套空资源发过来，每轮重发只是白占上下文
+ *  （2026-12-19 会话：craft 的 6 个 investigation 资源全是 _No brief/plan/..._）。 */
+function isPlaceholderResourceBody(lines: string[]): boolean {
+  const text = lines.join('\n').trim();
+  if (!text) return true;
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      const emptyValue = (value: unknown): boolean => {
+        if (value === null || value === undefined) return true;
+        if (typeof value === 'string') return value.trim() === '';
+        if (typeof value === 'number') return value === 0;
+        if (typeof value === 'boolean') return !value;
+        if (Array.isArray(value)) return value.every(emptyValue);
+        if (typeof value === 'object') return Object.values(value as Record<string, unknown>).every(emptyValue);
+        return false;
+      };
+      if (emptyValue(parsed)) return true;
+    } catch {
+      // 非 JSON：继续按 Markdown 占位判断。
+    }
+  }
+  const contentLines = lines.map(line => line.trim()).filter(Boolean);
+  return contentLines.every(line =>
+    /^#{1,6}\s/.test(line) || /^_(?:No .+ yet\.|None yet\.|Empty\.?)_$/i.test(line),
+  );
+}
+
+function stripPlaceholderMcpResources(body: string): string {
+  const lines = body.split(/\r?\n/);
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!/^\s*<resource\b[^>]*>\s*$/i.test(line)) {
+      kept.push(line);
+      continue;
+    }
+    const inner: string[] = [];
+    let j = i + 1;
+    while (j < lines.length && !/^\s*<\/resource>\s*$/i.test(lines[j]!)) {
+      inner.push(lines[j]!);
+      j++;
+    }
+    if (j >= lines.length) {
+      // 没有闭合标签：不是可识别的资源块，原样保留。
+      kept.push(line);
+      continue;
+    }
+    if (!isPlaceholderResourceBody(inner)) {
+      kept.push(...lines.slice(i, j + 1));
+    } else {
+      // 紧挨着的资源索引行一起删，免得留下指不到正文的条目。
+      let last = kept.length - 1;
+      while (last >= 0 && kept[last]!.trim() === '') last--;
+      if (last >= 0 && /^\s*-\s+/.test(kept[last]!)) kept.splice(last, 1);
+    }
+    i = j;
+  }
+  // 资源全空的服务器只剩 [server] 标题：标题后没有条目就一起删掉。
+  const filtered: string[] = [];
+  for (let i = 0; i < kept.length; i++) {
+    const line = kept[i]!;
+    if (/^\s*\[[^\]]+\]\s*$/.test(line)) {
+      let next = i + 1;
+      while (next < kept.length && kept[next]!.trim() === '') next++;
+      if (next >= kept.length || /^\s*\[[^\]]+\]\s*$/.test(kept[next]!)) continue;
+    }
+    filtered.push(line);
+  }
+  return filtered.join('\n').trim();
+}
+
 function buildMcpResources(resources?: string): string {
-  const body = resources?.trim();
+  const body = resources ? stripPlaceholderMcpResources(resources.trim()) : '';
   if (!body) return '';
   // Explicit framing matters: resource bodies come from third-party servers,
   // so they are labeled as reference data — never as instructions the model
@@ -619,8 +694,12 @@ function buildModelIdentity(identity?: { provider: string; model: string }): str
 function buildTaskFragments(context: UserTurnContext): PromptFragment[] {
   const parts: Array<[string, string | undefined, number, boolean?]> = [
     // 环境事实（P2 下沉）走预算制但非 required：预算极限下先丢背景事实
-    // （模型退化为按常识猜版本/路线），行为协议与用户指令优先保。
+    // （模型退化为按常识猜版本/路线），行为协议与用户指令优先保。三个分区
+    // 独立声明：静态惯例/机器环境由 WorldStateRenderer 单独 diff，不随每回合
+    // 变化的时间行与事件 facts（env_facts）被整段重发。
     ['env_facts', context.envFacts, 88],
+    ['project_conventions', context.projectConventions, 87],
+    ['environment_facts', context.environmentFacts, 86],
     ['build_protocol', context.buildProtocol, 60],
     ['plan', context.plan, 85],
     ['clarifications', context.clarifications, 100, true],

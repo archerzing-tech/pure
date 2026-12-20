@@ -73,6 +73,17 @@ describe('mergeTokenUsage', () => {
     expect(mergeTokenUsage(a, undefined)).toEqual(a);
     expect(mergeTokenUsage(undefined, undefined)).toBeUndefined();
   });
+
+  it('keeps unreported cache fields undefined instead of inventing 0 hits', () => {
+    const a = { promptTokens: 100, completionTokens: 20 };
+    const b = { promptTokens: 50, completionTokens: 10 };
+    expect(mergeTokenUsage(a, b)).toEqual({
+      promptTokens: 150,
+      completionTokens: 30,
+      cacheHitTokens: undefined,
+      cacheMissTokens: undefined,
+    });
+  });
 });
 
 describe('estimateCostUsd', () => {

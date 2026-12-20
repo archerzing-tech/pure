@@ -16,6 +16,8 @@ const MAX_POINTER_AGE = 2;
 
 export type WorldStatePartition =
   | 'envFacts'
+  | 'projectConventions'
+  | 'environmentFacts'
   | 'buildProtocol'
   | 'plan'
   | 'clarifications'

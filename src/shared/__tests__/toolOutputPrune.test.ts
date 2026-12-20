@@ -11,8 +11,8 @@ import {
 } from '../toolOutputPrune';
 import type { Message } from '../types';
 
-function toolMsg(content: string): Message {
-  return { role: 'tool', content, toolName: 'execute_command', toolCallId: `t_${Math.random()}` };
+function toolMsg(content: string, toolName = 'execute_command'): Message {
+  return { role: 'tool', content, toolName, toolCallId: `t_${Math.random()}` };
 }
 
 function transcriptWithBigOutputs(): Message[] {
@@ -66,6 +66,24 @@ describe('pruneOldToolOutputs — 过半窗口的旧大输出裁剪', () => {
     ];
     const out = pruneOldToolOutputs(messages, 100);
     expect(out.prunedCount).toBe(0);
+  });
+
+  it('读取/检索类工具的旧大输出不做头尾裁剪（留给 L1 占位 + 大纲回填）', () => {
+    const readMsg = toolMsg('R'.repeat(10_000), 'read_file');
+    const searchMsg = toolMsg('{"matches":[' + 'S'.repeat(6_000) + ']}', 'code_searcher');
+    const cmdMsg = toolMsg('C'.repeat(10_000), 'execute_command');
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      readMsg,
+      searchMsg,
+      cmdMsg,
+      ...Array.from({ length: TOOL_PRUNE_KEEP_RECENT_MESSAGES }, () => ({ role: 'assistant' as const, content: 'step' })),
+    ];
+    const out = pruneOldToolOutputs(messages, 100);
+    expect(out.prunedCount).toBe(1);
+    expect(out.messages[1]).toBe(readMsg);
+    expect(out.messages[2]).toBe(searchMsg);
+    expect(String(out.messages[3].content)).toContain('were pruned from the middle');
   });
 
   it('窗口未知/为零时不动', () => {

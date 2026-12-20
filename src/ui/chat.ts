@@ -47,7 +47,7 @@ import {
   type MergeInput,
 } from '../shared/conventions';
 import { DEFAULT_AGENTS_MD } from '../shared/defaultAgentsMd';
-import { stripUserTurnContext, wantsHandsOnWorkflow } from '../shared/promptLayers';
+import { formatProjectConventionsBlock, stripUserTurnContext, wantsHandsOnWorkflow } from '../shared/promptLayers';
 import { renderBranchLedger } from '../shared/branchLedger';
 import { repoMapBubbleText } from '../shared/repoMap';
 import { collectRepoMap } from '../shared/repoMapSource';
@@ -923,28 +923,37 @@ function buildSystemPrompt(hasWorkspace: boolean, temporaryWorkspace = false, co
   });
 }
 
-/** P2 下沉（2026-10-27）：惯例 + 运行时 + 网络 + shell 拼成 user-turn 环境事实。
- * 住对话层不住 system 前缀——项目切换/reflector 更新不再击穿缓存。
- * 缓存地基刀A（2026-11-06）吞并两件回合级事实：时间基准行（每回合现算现注入,
- * timeContext 设计意图在此真正落地——冻进 system 时首回合日期会被用到会话结束）
- * 与本会话网络熔断注（随熔断发生逐轮出现,不再让跨会话前缀互不一致）。 */
-function buildEnvFacts(conventions?: string, formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string, failureStatusFacts?: string): string {
+/** 静态机器环境事实（runtimes / network / shell）：探针缓存后同会话跨回合稳定。
+ *  独立成 user-turn 分区走 WorldStateRenderer diff，避免每回合变化的时间行/
+ *  事件 facts 把整个 envFacts hash 击穿、惯例与机器环境被逐回合整段重发
+ *  （2026-12-19 会话实测 envFacts ≈11K/回合，其中惯例 ≈6K、机器环境 ≈4.4K）。 */
+function buildEnvironmentFacts(): string {
   const parts: string[] = [];
-  // 时间基准行常驻：时间是每回合都要校准的参考点（timeContext.ts 顶部定调）。
-  const time = formatTimeContextLine(currentTimeContext()).trim();
-  if (time) parts.push(time);
-  if (conventions?.trim()) parts.push(`<project_conventions>\n${conventions.trim()}\n</project_conventions>`);
   const runtimes = buildRuntimesContext().trim();
   const network = buildNetworkContext().trim();
   const shell = buildShellContextLine().trim();
   if (runtimes) parts.push(runtimes);
   if (network) parts.push(network);
+  if (shell) parts.push(shell);
+  return parts.join('\n\n');
+}
+
+/** P2 下沉（2026-10-27）：逐回合环境事实拼装（时间基准行、熔断注、事件回流、
+ *  工具面采集的账本事实）。惯例与静态机器环境各自独立分区（见 buildEnvironmentFacts
+ *  与 renderTurn 传参），不住 system 前缀——项目切换/reflector 更新不再击穿缓存。
+ *  缓存地基刀A（2026-11-06）吞并两件回合级事实：时间基准行（每回合现算现注入,
+ *  timeContext 设计意图在此真正落地——冻进 system 时首回合日期会被用到会话结束）
+ *  与本会话网络熔断注（随熔断发生逐轮出现,不再让跨会话前缀互不一致）。 */
+function buildEnvFacts(formFeedback?: string, capabilityFacts?: string, providerHealFacts?: string, schemaQuarantineFacts?: string, parallelNudge?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string, failureStatusFacts?: string): string {
+  const parts: string[] = [];
+  // 时间基准行常驻：时间是每回合都要校准的参考点（timeContext.ts 顶部定调）。
+  const time = formatTimeContextLine(currentTimeContext()).trim();
+  if (time) parts.push(time);
   // Capability brief (planner + executor both read this): hosts that tripped
   // the network circuit breaker this session must not appear in any plan
   // step that depends on reaching them. 有熔断才出现——与 feedback/heal 同款。
   const blocked = blockedHosts();
   if (blocked.length) parts.push(`Known-unreachable hosts this session (circuit-broken): ${blocked.join(', ')} — do not plan or attempt downloads/fetches from them; use inline/local alternatives instead.`);
-  if (shell) parts.push(shell);
   // 刀 6 校验真话回流（2026-11-03）：渲染层（错误卡/自动修复）对模型全盲，
   // 同样的围栏语法错下次照犯。有事件才出现——没出错零注入，不常驻刷屏。
   const feedback = formFeedback?.trim();
@@ -7531,9 +7540,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 只发一行指针（近零 token），变了自然全量重发。buildProtocol/plan/
         // assessment 随请求预分析变化，hash 不同则照旧全量。
         ...this.worldState.renderTurn({
-          // P2 下沉：惯例 + 运行时 + 网络 + shell 走 user turn（envFacts），
-          // `conventions` is in scope from the pre-analysis build above.
-          envFacts: buildEnvFacts(conventions, takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId)),
+          // P2 下沉：逐回合 facts 走 envFacts；惯例/静态机器环境各自独立分区，
+          // 不随每回合变化的时间行与事件 facts 被整段重发。
+          envFacts: buildEnvFacts(takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId)),
+          projectConventions: formatProjectConventionsBlock(conventions),
+          environmentFacts: buildEnvironmentFacts(),
           buildProtocol: userBuildProtocol,
           plan: userPlan,
           contract: taskContract ? formatTaskContract(taskContract) : undefined,

@@ -488,6 +488,40 @@ describe('PromptAssembler', () => {
     expect(withoutResources).not.toContain('<mcp_resources>');
   });
 
+  it('drops placeholder-only MCP resources and keeps real ones', () => {
+    const prompt = assembler.buildSystemPrompt({
+      surface: 'gui',
+      capabilities: 'test',
+      mcpResources: [
+        '[craft]',
+        '- investigation://brief (text/markdown)',
+        '<resource uri="investigation://brief">',
+        '# Brief',
+        '',
+        '_No brief yet._',
+        '</resource>',
+        '',
+        '[state]',
+        '- investigation://state (application/json)',
+        '<resource uri="investigation://state">',
+        '{ "revision": 0, "brief": null, "plan": [], "findings": [] }',
+        '</resource>',
+        '',
+        '[other]',
+        '- file:///notes.md (text/markdown)',
+        '<resource uri="file:///notes.md">',
+        'Real notes body',
+        '</resource>',
+      ].join('\n'),
+    });
+    expect(prompt).toContain('Real notes body');
+    expect(prompt).toContain('[other]');
+    expect(prompt).not.toContain('No brief yet');
+    expect(prompt).not.toContain('investigation://brief');
+    expect(prompt).not.toContain('[craft]');
+    expect(prompt).not.toContain('"revision": 0');
+  });
+
   it('injects runtime state, skills, and task mode at assembly time', () => {
     // P2 下沉（2026-10-27）：runtimes/network 住 user turn（envFacts），
     // system 段不再携带——断言两侧各归其位。
@@ -515,6 +549,26 @@ describe('PromptAssembler', () => {
     expect(userPrompt).toContain('Environment runtimes: bun 1.x');
     expect(userPrompt).toContain('domestic ok, international blocked');
     expect(userPrompt.indexOf('Environment runtimes')).toBeLessThan(userPrompt.indexOf('问题本体'));
+  });
+
+  it('declares project conventions and static environment as separate user-turn partitions', () => {
+    // 三个分区同走 user turn，但各自独立：静态分区不随 envFacts 的时间行每回合重发。
+    const assembly = assembler.assemble(
+      { surface: 'cli', capabilities: 'capabilities' },
+      '问题本体',
+      {
+        envFacts: 'TIME_MARKER',
+        projectConventions: '<project_conventions>\nRULE_MARKER\n</project_conventions>',
+        environmentFacts: 'ENV_MARKER',
+      },
+    );
+    const prompt = assembly.userPrompt ?? '';
+    expect(prompt).toContain('<task_context>');
+    expect(assembly.budget.includedFragmentIds).toContain('env_facts');
+    expect(assembly.budget.includedFragmentIds).toContain('project_conventions');
+    expect(assembly.budget.includedFragmentIds).toContain('environment_facts');
+    expect(prompt.indexOf('TIME_MARKER')).toBeLessThan(prompt.indexOf('RULE_MARKER'));
+    expect(prompt.indexOf('RULE_MARKER')).toBeLessThan(prompt.indexOf('ENV_MARKER'));
   });
 
   it('sits the environment fragment at the volatile tail, after skills and before capabilities', () => {

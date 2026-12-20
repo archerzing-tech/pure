@@ -81,15 +81,22 @@ export function normalizeTokenUsage(raw: unknown): TokenUsage | undefined {
   return { promptTokens, completionTokens, cacheHitTokens, cacheMissTokens };
 }
 
-/** Sum two usage objects field-by-field (undefined-safe). */
+function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined && b === undefined) return undefined;
+  return (a ?? 0) + (b ?? 0);
+}
+
+/** Sum two usage objects field-by-field (undefined-safe, 未知≠0). */
 export function mergeTokenUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {
   if (!a) return b;
   if (!b) return a;
+  // 未上报的字段保持 undefined：若把「没报缓存」累加成 0，端点从不报
+  // cached_tokens 时总账会变成「0 命中」，缓存质量与排期会把未知当全 miss。
   return {
-    promptTokens: (a.promptTokens ?? 0) + (b.promptTokens ?? 0),
-    completionTokens: (a.completionTokens ?? 0) + (b.completionTokens ?? 0),
-    cacheHitTokens: (a.cacheHitTokens ?? 0) + (b.cacheHitTokens ?? 0),
-    cacheMissTokens: (a.cacheMissTokens ?? 0) + (b.cacheMissTokens ?? 0),
+    promptTokens: sumOptional(a.promptTokens, b.promptTokens),
+    completionTokens: sumOptional(a.completionTokens, b.completionTokens),
+    cacheHitTokens: sumOptional(a.cacheHitTokens, b.cacheHitTokens),
+    cacheMissTokens: sumOptional(a.cacheMissTokens, b.cacheMissTokens),
   };
 }
 

@@ -179,11 +179,15 @@ describe('ContextEngine', () => {
   // ═══ LLM summary fallback (G-3 fix) ═══
 
   it('summarizes evicted messages when llm is provided', async () => {
+    let seenPrompt = '';
     const llm = {
       stream: async function* () {
         yield { type: 'done' as const, content: '', toolCalls: [] };
       },
-      complete: async () => ({ content: 'KEY DECISIONS: used TypeScript, refactored core loop' }),
+      complete: async (messages: Array<{ content?: string }>) => {
+        seenPrompt = String(messages[0]?.content ?? '');
+        return { content: 'KEY DECISIONS: used TypeScript, refactored core loop' };
+      },
     };
     const engine = new ContextEngine({ maxMessages: 3, llm });
     const msgs: Message[] = [...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4')];
@@ -194,6 +198,8 @@ describe('ContextEngine', () => {
     // internal：适配器据此把缓存断点留在基础 system 段末尾，压缩不改写它。
     expect(summary).toMatchObject({ role: 'system', internal: true });
     expect(summary!.content).toContain('KEY DECISIONS: used TypeScript');
+    // 摘要必须记下已完成的动作，否则下一回合会重做已经推过/验证过的事。
+    expect(seenPrompt).toContain('already completed successfully');
     // Summary is inserted before the kept recent window
     expect(result.at(-1)?.content).toBe('p4 result');
   });
@@ -476,6 +482,8 @@ describe('ContextEngine', () => {
     expect(result.messages.at(-1)?.content).toBe('x'.repeat(4000));
     const cleared = result.messages.find(m => m.role === 'tool' && m.content.startsWith('[old read_file result cleared'));
     expect(cleared).toMatchObject({ toolName: 'read_file', toolCallId: 'a' });
+    // 占位符保留原结果开头，让模型至少记得这次读到了什么。
+    expect(String(cleared?.content)).toContain('Preview: x');
     // Input untouched.
     expect(msgs[1].content).toBe('x'.repeat(4000));
   });
@@ -1222,11 +1230,11 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(state.prefixGen).toBe(1);
     expect(state.sendsSinceCompaction).toBe(0);
 
-    // 刚压过一代：即使没有命中数据也不再立刻改一遍，退到冷却期的 0.95 线。
+    // 刚压过一代但没有命中证据：冷却不保护不存在的缓存，仍按 85% 立即压。
     const schedule = engine.suggestCompaction(msgs);
-    expect(schedule.action).toBe('defer');
-    expect(schedule.reason).toBe('cooldown');
-    expect(schedule.trigger).toBe(0.95);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+    expect(schedule.trigger).toBe(0.85);
   });
 
   it('stale write bodies still compact now when the saving is worth a cache break', () => {

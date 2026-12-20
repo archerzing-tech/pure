@@ -3,6 +3,7 @@
 // 因为那条依赖边会反过来（shared 不该知道通道层）。这里生成 capabilities 文本，
 // 交给 PromptAssembler 的 `capabilities` 片段。
 import { promptAssembler, type PromptAssembly } from '../shared/PromptAssembler';
+import { formatProjectConventionsBlock } from '../shared/promptLayers';
 import { resolvePromptBudget, type PromptBudgetConfig } from '../shared/providers';
 import type { ToolDefinition } from '../shared/types';
 import type { ChannelCapabilities } from './types';
@@ -46,11 +47,9 @@ export interface ChannelPromptInput {
 }
 
 export function assembleChannelPrompt(input: ChannelPromptInput): PromptAssembly {
-  // P2 下沉：conventions 住 user turn（envFacts），不再进 system 前缀。
-  // 通道面没有本机 runtimes/network/shell 探针，envFacts 只拼惯例。
-  const envFacts = input.conventions?.trim()
-    ? `<project_conventions>\n${input.conventions.trim()}\n</project_conventions>`
-    : undefined;
+  // P2 下沉：conventions 住 user turn，不再进 system 前缀。
+  // 通道面没有本机 runtimes/network/shell 探针，只传惯例分区。
+  const projectConventions = formatProjectConventionsBlock(input.conventions);
   return promptAssembler.assemble({
     surface: 'channel',
     capabilities: buildChannelCapabilities(input.capabilities),
@@ -60,7 +59,7 @@ export function assembleChannelPrompt(input: ChannelPromptInput): PromptAssembly
     hasSubagents: input.hasSubagents,
     mode: input.mode,
     sessionId: input.sessionId,
-  }, input.userText, { envFacts });
+  }, input.userText, { projectConventions });
 }
 
 export function channelOutputReserve(budget: PromptBudgetConfig): number {

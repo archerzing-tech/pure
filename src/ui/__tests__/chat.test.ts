@@ -100,6 +100,10 @@ describe('BASE_SYSTEM_PROMPT structure', () => {
     );
     expect(envFacts).toContain('formatTimeContextLine(currentTimeContext())');
     expect(envFacts).toContain('blockedHosts()');
+    expect(envFacts).not.toContain('buildRuntimesContext');
+    expect(envFacts).not.toContain('project_conventions');
+    expect(src).toContain('projectConventions: formatProjectConventionsBlock(conventions)');
+    expect(src).toContain('environmentFacts: buildEnvironmentFacts()');
   });
   // Smart typo tolerance / Logical traps headers left with framework-reform
   // phase 2 (blocks retired; absence locked in promptLayers.test.ts).

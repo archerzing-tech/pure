@@ -57,7 +57,7 @@ import { estimateTextTokens } from './shared/tokenEstimate';
 import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } from './shared/types';
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
-import { wantsHandsOnWorkflow } from './shared/promptLayers';
+import { formatProjectConventionsBlock, wantsHandsOnWorkflow } from './shared/promptLayers';
 import { renderBranchLedger, type BranchLedgerEntry } from './shared/branchLedger';
 import { collectRepoMap } from './shared/repoMapSource';
 import { collectVerificationEntry } from './shared/verificationEntrySource';
@@ -289,7 +289,9 @@ export function loadAppSkills(): PromptSkill[] {
       continue;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      // 点开头目录是备份/临时/元数据目录（与 list_app_skills / skillHub 同规）：
+      // 不参与技能索引，避免同名备份条目重复注入。
+      if (entry.name.startsWith('.') || !entry.isDirectory()) continue;
       const file = `${dir}/${entry.name}/SKILL.md`;
       if (!existsSync(file)) continue;
       try {
@@ -380,6 +382,15 @@ async function assembleCliPrompt(
   // toolsDefs and must not be told to delegate.
   const subagentNames = new Set([...BUILT_IN_SUBAGENTS, ...CODING_AGENT_ROLES].map((d) => d.name));
   const hasSubagents = toolsDefs.some((t) => subagentNames.has(t.name));
+  const projectConventions = formatProjectConventionsBlock(conventions);
+  const environmentFacts = buildCliEnvironmentFacts();
+  const envFacts = buildCliEnvFacts(repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId), takeFailureStatusFacts(sessionId));
+  // 四期 4b 分区化：REPL 传入了渲染器就走 diff（同内容回合只发指针）；
+  // 一次性 -p 模式不传，保持逐字全量。惯例与静态环境独立分区，逐回合变化的
+  // 时间行/事件 facts 不会把它们的 hash 一起击穿。
+  const renderedEnv = worldState
+    ? worldState.renderTurn({ envFacts, projectConventions, environmentFacts })
+    : { envFacts, projectConventions, environmentFacts };
   return promptAssembler.assemble({
     surface: 'cli',
     capabilities: buildCliCapabilities(),
@@ -407,11 +418,7 @@ async function assembleCliPrompt(
     hasDelegationActivity: delegation?.hasDelegated ?? false,
   }, userText, {
     ...context,
-    // 四期 4b 分区化：REPL 传入了渲染器就走 diff（同内容回合只发指针）；
-    // 一次性 -p 模式不传，保持逐字全量。
-    envFacts: worldState
-      ? worldState.renderTurn({ envFacts: buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId), takeFailureStatusFacts(sessionId)) }).envFacts
-      : buildCliEnvFacts(conventions, repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId), takeFailureStatusFacts(sessionId)),
+    ...renderedEnv,
   });
 }
 
@@ -431,16 +438,11 @@ function cliProviderHealContext(args: CliArgs): { provider: string; model: strin
   return { provider: args.provider, model: args.model, models };
 }
 
-/** P2 下沉（2026-10-27）：CLI 侧环境事实拼装，与 GUI 的 buildEnvFacts 同构。
- *  刀 6 CLI 面回流（2026-11-03）：围栏块在文本投影/线框渲染失败时 cliDiagram
- *  记了事件——每回合装配读走（读即清）注入 envFacts 区，模型看到自己上一
- *  回合哪些块没渲染出来。无事件=空串，零注入。 */
-function buildCliEnvFacts(conventions?: string, repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string, failureStatusFacts?: string): string {
+/** CLI 侧静态机器环境事实（非交互模式 / runtimes / network / shell）：进程内
+ *  探测一次后内容稳定，独立成 user-turn 分区走 WorldStateRenderer diff，
+ *  不被每回合变化的时间行/事件 facts 拖着整段重发。 */
+function buildCliEnvironmentFacts(): string {
   const parts: string[] = [];
-  // 时间基准行常驻（刀A，2026-11-06）：每回合现算现注入，timeContext 设计
-  // 意图落地；不再冻进 system 首回合前缀。
-  const time = formatTimeContextLine(currentTimeContext()).trim();
-  if (time) parts.push(time);
   // 非交互能力边界先说清（2026-11-23 大屏 A/B）：stdin 不是 TTY 时，需要确认的
   // 操作（执行命令是 high risk → danger，非 TTY 永不自动批准）直接失败，交付闸
   // 的 review 也拿不到确认。这条事实过去只在第一个 ✗ 里出现，模型于是把整轮
@@ -457,18 +459,32 @@ function buildCliEnvFacts(conventions?: string, repoMap?: string, verificationEn
       '</non_interactive_mode>',
     ].join('\n'));
   }
-  if (conventions?.trim()) parts.push(`<project_conventions>\n${conventions.trim()}\n</project_conventions>`);
   const runtimes = buildRuntimesContext().trim();
   const network = buildNetworkContext().trim();
   const shell = buildShellContextLine().trim();
   if (runtimes) parts.push(runtimes);
   if (network) parts.push(network);
+  if (shell) parts.push(shell);
+  return parts.join('\n\n');
+}
+
+/** P2 下沉（2026-10-27）：CLI 侧逐回合环境事实拼装，与 GUI 的 buildEnvFacts 同构；
+ *  惯例与静态机器环境各自独立分区（见 assembleCliPrompt），这里只拼每回合可能
+ *  变化的部分：时间基准行、熔断注、事件回流与工具面采集的账本事实。
+ *  刀 6 CLI 面回流（2026-11-03）：围栏块在文本投影/线框渲染失败时 cliDiagram
+ *  记了事件——每回合装配读走（读即清）注入 envFacts 区，模型看到自己上一
+ *  回合哪些块没渲染出来。无事件=空串，零注入。 */
+function buildCliEnvFacts(repoMap?: string, verificationEntry?: string, branchLedger?: string, cacheWindowFacts?: string, failureStatusFacts?: string): string {
+  const parts: string[] = [];
+  // 时间基准行常驻（刀A，2026-11-06）：每回合现算现注入，timeContext 设计
+  // 意图落地；不再冻进 system 首回合前缀。
+  const time = formatTimeContextLine(currentTimeContext()).trim();
+  if (time) parts.push(time);
   // Capability brief (planner reads this): hosts that tripped the network
   // circuit breaker this session must not appear in any plan step that
   // depends on reaching them. 有熔断才出现。
   const blocked = blockedHosts();
   if (blocked.length) parts.push(`Known-unreachable hosts this session (circuit-broken): ${blocked.join(', ')} — do not plan or attempt downloads/fetches from them; use inline/local alternatives instead.`);
-  if (shell) parts.push(shell);
   const formFeedback = takeFormValidationFeedback();
   if (formFeedback) parts.push(formFeedback);
   // 刀一 自愈处方回流（2026-11-04）：与 GUI 面同构，模型失效中断的处方

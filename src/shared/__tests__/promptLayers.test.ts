@@ -25,6 +25,7 @@ import {
   MULTI_AGENT_MECHANICS_PROMPT,
   PARALLEL_SCOPE_NOTE,
   composeUserTurn,
+  formatProjectConventionsBlock,
   stripUserTurnContext,
   wantsCapabilityLadder,
   wantsHandsOnWorkflow,
@@ -611,6 +612,26 @@ describe('composeUserTurn (L2)', () => {
 
   it('ignores empty fragments', () => {
     expect(composeUserTurn('x', { envFacts: '', buildProtocol: undefined, plan: '' })).toBe('x');
+  });
+
+  it('places project conventions and static environment partitions after envFacts, before request-scoped blocks', () => {
+    const out = composeUserTurn('继续', {
+      envFacts: 'TIME_LINE',
+      projectConventions: '<project_conventions>\nRULE_MARKER\n</project_conventions>',
+      environmentFacts: 'ENV_MARKER',
+      buildProtocol: '<build>PROTOCOL_MARKER</build>',
+      plan: 'PLAN_MARKER',
+    });
+    const order = ['TIME_LINE', 'RULE_MARKER', 'ENV_MARKER', 'PROTOCOL_MARKER', 'PLAN_MARKER', '继续'];
+    const positions = order.map((m) => out.indexOf(m));
+    expect(positions.every((p) => p >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  });
+
+  it('formatProjectConventionsBlock wraps trimmed text and returns empty for blank input', () => {
+    expect(formatProjectConventionsBlock('  body text  ')).toBe('<project_conventions>\nbody text\n</project_conventions>');
+    expect(formatProjectConventionsBlock('   \n  ')).toBe('');
+    expect(formatProjectConventionsBlock(undefined)).toBe('');
   });
 });
 

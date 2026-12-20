@@ -543,11 +543,19 @@ The host keeps a session ledger of what the user has already answered, what has 
 // every turn of a long session.
 
 export interface UserTurnContext {
-  /** 环境事实（P2 下沉，2026-10-27）：项目惯例（<project_conventions>）+
-   * 运行时版本 + 网络状态 + shell 环境，由调用面拼好传入。住 user turn 不住
-   * system 前缀——Claude Code 同款论据：环境细节进对话不进 system prompt，
-   * 项目切换/conventions 被 reflector 更新不再击穿 system 缓存。 */
+  /** 逐回合环境事实（P2 下沉，2026-10-27）：时间基准行 + 逐回合事件/宿主
+   *  facts（校验回流、自愈处方、并行提醒、仓库地图等），由调用面拼好传入。
+   *  住 user turn 不住 system 前缀——Claude Code 同款论据：环境细节进对话不进
+   *  system prompt，项目切换/conventions 被 reflector 更新不再击穿 system 缓存。 */
   envFacts?: string;
+  /** 项目惯例块（`<project_conventions>…</project_conventions>`）。独立于
+   *  envFacts 分区：惯例一段会话内稳定，时间行/事件 facts 每回合变——混在
+   *  一起会让整个 envFacts 的 hash 每回合变化，惯例与机器环境被逐回合重发
+   *  （2026-12-19 会话实测 11K/回合）。 */
+  projectConventions?: string;
+  /** 静态机器环境事实（运行时版本 / 网络 / shell）：进程内探针缓存，同会话
+   *  跨回合稳定，与 projectConventions 同理独立分区走 diff 指针。 */
+  environmentFacts?: string;
   /** formatArtifactPrompt() + INCREMENTAL_BUILD_PROMPT — build-to-disk protocol. */
   buildProtocol?: string;
   /** formatPlanForPrompt() output — an approved execution plan for THIS request. */
@@ -643,12 +651,21 @@ Scale caps: at most 4 workers running at once. A failed gate goes back to the pr
 export const TASK_CONTEXT_OPEN = '<task_context>';
 export const TASK_CONTEXT_CLOSE = '</task_context>';
 
+/** 项目惯例块的单一形状出典：GUI / CLI / channels 三面同构，空/空白返回空串
+ *  （composeUserTurn 对空串不产块，缺省零注入）。 */
+export function formatProjectConventionsBlock(conventions?: string): string {
+  const trimmed = conventions?.trim();
+  return trimmed ? `<project_conventions>\n${trimmed}\n</project_conventions>` : '';
+}
+
 /** Prefix per-request context fragments to the user's text. Returns the text
  * unchanged when there is nothing to add (the common case). */
 export function composeUserTurn(text: string, ctx: UserTurnContext = {}): string {
   const parts: string[] = [];
   // 环境事实是背景层，排在逐请求指令之前。
   if (ctx.envFacts) parts.push(ctx.envFacts);
+  if (ctx.projectConventions) parts.push(ctx.projectConventions);
+  if (ctx.environmentFacts) parts.push(ctx.environmentFacts);
   if (ctx.buildProtocol) parts.push(ctx.buildProtocol);
   if (ctx.plan) parts.push(ctx.plan);
   if (ctx.clarifications) parts.push(ctx.clarifications);
