@@ -63,6 +63,7 @@ describe('SYSTEM_CORE_PROMPT (L0)', () => {
     expect(SYSTEM_CORE_PROMPT).toContain('Stop thinking when the next action');
     expect(SYSTEM_CORE_PROMPT).toContain('PIPESTATUS');
     expect(SYSTEM_CORE_PROMPT).toContain('smallest boundary that can fail');
+    expect(SYSTEM_CORE_PROMPT).toContain('Never wait for a background job by polling');
     expect(SYSTEM_CORE_PROMPT).toContain('<permission_modes>');
     expect(SYSTEM_CORE_PROMPT).toContain('<response_format>');
   });
@@ -489,6 +490,8 @@ describe('L1 behavior contracts', () => {
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('Say the parallel plan out loud once');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('not a status template');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('fake "meanwhile" sentence is worse than silence');
+    expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('never dispatch a no-op placeholder task');
+    expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('never poll it with sleep/status loops');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('what you are doing with the time they buy you');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('Produce fan-out');
     expect(MULTI_AGENT_MECHANICS_PROMPT).toContain('one code_editor delegation per independent module in the SAME batch');

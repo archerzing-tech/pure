@@ -138,6 +138,8 @@ describe('委派后台执行（detach）', () => {
     // 后带产出重派。真机 2026-12-03 就是卡在这里才没跑到队。
     expect((receipt.result as { output?: string }).output).toContain(`call_id=${toolCall.id}`);
     expect((receipt.result as { output?: string }).output).toContain('relay.depends_on');
+    expect((receipt.result as { output?: string }).output).toContain('空占位任务');
+    expect((receipt.result as { output?: string }).output).toContain('不要用 sleep 或重复查询轮询');
     expect((receipt.result as { output?: string }).output).toContain('别套固定句式');
     expect(orch.pendingCount()).toBe(1);
     // 在飞账本还在：stop_branch 对后台支仍可见（能停）。

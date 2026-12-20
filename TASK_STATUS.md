@@ -1,0 +1,1 @@
+已完成：优先级1（app-wall drop 回归测试已在 ddd0069），优先级2（禁止后台轮询与 echo 占位任务，已改 src/shared/promptLayers.ts、src/coding-agent/SubagentOrchestrator.ts、templates/default-agents.md 并已更新相关测试），已提交纯仓库换源改动；未完成：运行 agents:sync 同步模板生成物、优先级3 复盘硬限制、优先级4 批量编辑/先定接口、优先级5 排查 cache hit 与 compaction。

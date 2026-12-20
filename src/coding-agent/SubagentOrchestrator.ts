@@ -1084,7 +1084,7 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     const budgetNote = opts.budgetNotes?.length ? `\nbudget: ${opts.budgetNotes.join('；')}` : '';
     const output = (opts.liveCallId
       ? `同一个任务已经在后台跑了（call_id=${opts.liveCallId}），没有重复派工——它的真实产出会作为一条内部消息出现，不必轮询，也不要换个参数再派一次。`
-      : `已受理，正在后台跑（agent ${opts.agentId}，call_id=${toolCall.id}）。这一条只是受理收执，不是产出：它的真实结果会在后面的步骤里以一条内部消息送到你面前。不要用相同参数再派一次，也不要轮询——继续做你手上的事（或把当前能定的部分做定、给出能给的答复），引擎会在收尾前等它回来。趁这段空档，用你自己的话跟用户说一句你接下来做什么（别套固定句式；真没别的活就直说在等它）。要派一支依赖它的活、而且这一支还没回来，就在新委派的 relay.depends_on 里写上面的 call_id，那一跳会排队等它结算；不急的话也可以先干别的。`) + budgetNote;
+      : `已受理，正在后台跑（agent ${opts.agentId}，call_id=${toolCall.id}）。这一条只是受理收执，不是产出：它的真实结果会在后面的步骤里以一条内部消息送到你面前。不要用相同参数再派一次，也不要轮询——继续做你手上的事（或把当前能定的部分做定、给出能给的答复），引擎会在收尾前等它回来。趁这段空档，用你自己的话跟用户说一句你接下来做什么（别套固定句式；真没别的活就直说在等它）。只有新任务本身有真实工作、且需要等这一支产出时，才在新委派的 relay.depends_on 里写上面的 call_id，那一跳会排队等它结算；不要为了等待而派 echo / sleep / 空占位任务，也不要用 sleep 或重复查询轮询——引擎会在收尾前自动等它回来。`) + budgetNote;
     return {
       id: toolCall.id,
       toolName: def.name,
@@ -1897,13 +1897,14 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
         success: true,
         duration: done(0),
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       machine.apply('fail', { failCause: 'error' });
-      emit(progress?.onError, { error: err?.message ?? String(err), ...machine.describe(), durationMs: done(0), tokensUsed: 0, toolTrace: [...toolTrace.values()] });
+      const errMessage = err instanceof Error ? err.message : String(err);
+      emit(progress?.onError, { error: errMessage, ...machine.describe(), durationMs: done(0), tokensUsed: 0, toolTrace: [...toolTrace.values()] });
       return {
         id: toolCall.id,
         toolName: def.name,
-        error: err?.message ?? String(err),
+        error: errMessage,
         // 部分产出随结算体走（四问题①）：finalOutput 的声明在 try 外，此处
         // 是它最后还够得着的出口——不带走就就地蒸发。
         result: { agentId, ...(finalOutput ? { finalOutput } : {}) },
