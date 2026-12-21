@@ -56,6 +56,33 @@ describe('MemoryOutbox', () => {
     outbox.enqueue('b', target, message);
     expect(outbox.pendingCount).toBe(2);
   });
+
+  it('drains messages enqueued while a drain is already in flight', async () => {
+    let release!: () => void;
+    const sent: string[] = [];
+    let first = true;
+    const sender: ChannelSender = {
+      id: 'fake',
+      async send(_t, m) {
+        sent.push(m.text);
+        if (first) {
+          first = false;
+          await new Promise<void>((resolve) => { release = resolve; });
+        }
+        return { messageId: 'm' };
+      },
+    };
+    const outbox = new MemoryOutbox(() => sender, { sleep: async () => {}, log: () => {} });
+    outbox.enqueue('fake', target, { ...message, text: 'first' });
+    const draining = outbox.drain();
+    outbox.enqueue('fake', target, { ...message, text: 'second' });
+    // 并发第二次 drain() 因 draining 提前返回，新条目必须由在飞的那次带走。
+    void outbox.drain();
+    release();
+    await draining;
+    expect(sent).toEqual(['first', 'second']);
+    expect(outbox.pendingCount).toBe(0);
+  });
 });
 
 describe('MemoryOutbox persistence and replay', () => {

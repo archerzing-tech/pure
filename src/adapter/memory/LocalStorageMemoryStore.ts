@@ -326,6 +326,6 @@ export class LocalStorageMemoryStore implements IMemoryStore {
     if (changed) this.write(kept);
     // 记录运行信息（无论是否有变化——decay 本身执行了，供诊断区显示
     // 上次运行时间与处理结果）。
-    writeMeta({ lastDecayAt: now, lastDeleted: deleted, lastUpdated: updated });
+    writeMeta({ ...readMeta(), lastDecayAt: now, lastDeleted: deleted, lastUpdated: updated });
   }
 }

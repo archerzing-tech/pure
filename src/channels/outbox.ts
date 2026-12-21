@@ -145,34 +145,38 @@ export class MemoryOutbox {
     this.draining = true;
     const result: DrainResult = { delivered: 0, failed: 0 };
     try {
-      for (const entry of [...this.entries.values()]) {
-        if (!this.entries.has(entry.seq)) continue;
-        const sender = this.resolveSender(entry.channelId);
-        if (!sender) {
-          this.log(`no adapter for channel "${entry.channelId}" — dropping message`);
+      // 投递过程中新入队的条目也要在本轮带走：并发 drain() 会因 draining 提前
+      // 返回，若只扫开头快照，新条目会滞留到下一次失败或进程重启。
+      while (this.entries.size > 0) {
+        for (const entry of [...this.entries.values()]) {
+          if (!this.entries.has(entry.seq)) continue;
+          const sender = this.resolveSender(entry.channelId);
+          if (!sender) {
+            this.log(`no adapter for channel "${entry.channelId}" — dropping message`);
+            this.entries.delete(entry.seq);
+            this.persist();
+            result.failed += 1;
+            continue;
+          }
+          let ok = false;
+          while (entry.attempts < this.maxAttempts) {
+            entry.attempts += 1;
+            try {
+              await sender.send(entry.target, entry.message, { edit: !!entry.message.messageId });
+              ok = true;
+              break;
+            } catch {
+              if (entry.attempts >= this.maxAttempts) break;
+              await this.sleep(this.backoffMs * entry.attempts);
+            }
+          }
           this.entries.delete(entry.seq);
           this.persist();
-          result.failed += 1;
-          continue;
-        }
-        let ok = false;
-        while (entry.attempts < this.maxAttempts) {
-          entry.attempts += 1;
-          try {
-            await sender.send(entry.target, entry.message, { edit: !!entry.message.messageId });
-            ok = true;
-            break;
-          } catch {
-            if (entry.attempts >= this.maxAttempts) break;
-            await this.sleep(this.backoffMs * entry.attempts);
+          if (ok) result.delivered += 1;
+          else {
+            result.failed += 1;
+            this.log(`message ${entry.seq} abandoned after ${entry.attempts} attempts`);
           }
-        }
-        this.entries.delete(entry.seq);
-        this.persist();
-        if (ok) result.delivered += 1;
-        else {
-          result.failed += 1;
-          this.log(`message ${entry.seq} abandoned after ${entry.attempts} attempts`);
         }
       }
     } finally {

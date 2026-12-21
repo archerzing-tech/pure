@@ -9,7 +9,13 @@ import { describe, it, expect, afterAll } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { extractSuggestedFollowups, appendFollowupChips } from '../markdown';
 
-GlobalRegistrator.register();
+try {
+  GlobalRegistrator.register();
+} catch {
+  // A prior test file already registered a global DOM — take it over.
+  GlobalRegistrator.unregister();
+  GlobalRegistrator.register();
+}
 afterAll(() => {
   GlobalRegistrator.unregister();
 });

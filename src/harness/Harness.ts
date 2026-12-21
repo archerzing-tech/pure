@@ -106,6 +106,10 @@ function reflectionStartCountersFor(store: object, dayKey: string): ReflectionSt
   return counters;
 }
 
+// 衰减节流时刻也按记忆库实例记：GUI 每条消息新建 Harness，存在实例字段上
+// 会让「每小时一次」退化成每回合一次（decay 扫描全部项目记忆文件）。
+const memoryDecayLastAt = new WeakMap<object, number>();
+
 export interface HarnessConfig {
   sessionId: string;
   llm: LLMAdapter;
@@ -433,7 +437,6 @@ export class Harness {
   private config: HarnessConfig;
   private stateMgr?: StateManager;
   private writtenLessonKeys = new Set<string>();
-  private lastDecayAt = 0;
   private verificationSummary = 'No project-level verification evidence was recorded.';
   private verificationPassed = false;
   private readonly promptAssembler: PromptAssembler;
@@ -991,8 +994,9 @@ export class Harness {
   private scheduleMemoryDecay(): void {
     if (!this.config.memory) return;
     const now = Date.now();
-    if (now - this.lastDecayAt < Harness.MEMORY_DECAY_INTERVAL_MS) return;
-    this.lastDecayAt = now;
+    const last = memoryDecayLastAt.get(this.config.memory) ?? 0;
+    if (now - last < Harness.MEMORY_DECAY_INTERVAL_MS) return;
+    memoryDecayLastAt.set(this.config.memory, now);
     void this.config.memory.decay(Harness.MEMORY_DECAY_MS).catch(() => {});
   }
 

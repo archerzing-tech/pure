@@ -3,7 +3,7 @@
 // persistence + keyword search + session forget + time decay.
 
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FSMemoryStore } from '../FSMemoryStore';
@@ -329,5 +329,24 @@ describe('legacy tool_preference migration', () => {
     const migrated = new FSMemoryStore(root);
     expect(migrated.getLastDecayInfo().migratedToolPrefsAt).toBeUndefined();
     expect(migrated.list('/proj/a')).toHaveLength(1);
+  });
+
+  it('keeps decay stats on migration and the migration marker after decay', async () => {
+    await store.add(base({
+      projectPath: '/proj/a',
+      type: 'tool_preference',
+      content: 'Verified on darwin: the pnpm tool works on this machine',
+      platform: 'darwin',
+      dedupeKey: 'tool:darwin:pnpm',
+    }));
+    writeFileSync(join(root, 'meta.json'), JSON.stringify({ lastDecayAt: 123, lastDeleted: 4, lastUpdated: 5 }));
+    const migrated = new FSMemoryStore(root);
+    const info = migrated.getLastDecayInfo();
+    expect(info.lastDecayAt).toBe(123);
+    expect(info.lastDeleted).toBe(4);
+    expect(info.lastUpdated).toBe(5);
+    expect(info.migratedToolPrefsAt).toBeGreaterThan(0);
+    await migrated.decay(0);
+    expect(migrated.getLastDecayInfo().migratedToolPrefsAt).toBeGreaterThan(0);
   });
 });

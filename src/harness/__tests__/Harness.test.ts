@@ -675,6 +675,24 @@ describe('Harness system-prompt cache freeze (E0.2 §2.1)', () => {
     expect(memStore.decayCalls).toBe(1);
   });
 
+  it('shares the memory decay throttle across Harness instances on one store (GUI per-send rebuild)', async () => {
+    const memStore = new FakeMemoryStore();
+    const llm = recordingLLM('answer');
+    const make = () => new Harness({
+      sessionId: 'sess-decay-shared',
+      llm,
+      toolsDefs: [],
+      budget: STD_BUDGET,
+      memory: memStore,
+      projectPath: '/ws',
+    });
+
+    await collect(make().run('BASE SYSTEM', 'first turn'));
+    await collect(make().run('BASE SYSTEM', 'second turn'));
+
+    expect(memStore.decayCalls).toBe(1);
+  });
+
   it('writes an error_pattern when the failure policy stops the session (§12.3)', async () => {
     const memStore = new FakeMemoryStore();
     const failingLLM: LLMAdapter = {

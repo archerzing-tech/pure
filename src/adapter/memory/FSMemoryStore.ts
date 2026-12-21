@@ -104,7 +104,10 @@ export class FSMemoryStore implements IMemoryStore {
       if (dir === 'meta.json') continue;
       const file = join(this.rootPath, dir, 'memories.jsonl');
       if (!existsSync(file)) continue;
-      all.push(...this.loadFromFile(file));
+      // 命中的桶用内存缓存：CLI 启动时每次都新建 store，这里再读盘会让
+      // 跨项目扫描的开销随桶数线性叠加（命中数据也以缓存为准）。
+      const cached = this.cachedForDir(dir);
+      all.push(...(cached ?? this.loadFromFile(file)));
     }
     return all;
   }
@@ -113,23 +116,34 @@ export class FSMemoryStore implements IMemoryStore {
    *  调用方 mutate 不影响内部缓存（与 LocalStorageMemoryStore 每次
    *  readMeta() 重新 parse 的"新鲜独立对象"语义一致）。 */
   getLastDecayInfo(): MemoryDecayInfo {
-    if (this.decayInfo) return { ...this.decayInfo };
+    return { ...this.readDecayInfo() };
+  }
+
+  /** 首次访问从 meta.json 载入；构造期不预读，迁移检查与 getLastDecayInfo 共用。 */
+  private readDecayInfo(): MemoryDecayInfo {
+    if (this.decayInfo) return this.decayInfo;
     try {
       const file = join(this.rootPath, 'meta.json');
-      if (!existsSync(file)) return {};
+      if (!existsSync(file)) {
+        this.decayInfo = {};
+        return this.decayInfo;
+      }
       const parsed = JSON.parse(readFileSync(file, 'utf-8')) as MemoryDecayInfo;
       this.decayInfo = parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       this.decayInfo = {};
     }
-    return { ...this.decayInfo };
+    return this.decayInfo;
   }
 
-  private writeDecayInfo(info: MemoryDecayInfo): void {
-    this.decayInfo = info;
+  /** 补丁式写入：meta.json 被迁移标记和衰减统计共用，整份覆盖会互相抹掉
+   *  对方的字段（构造即迁移曾清空 lastDecayAt，decay 又抹掉迁移标记）。 */
+  private writeDecayInfo(patch: MemoryDecayInfo): void {
+    const merged = { ...this.readDecayInfo(), ...patch };
+    this.decayInfo = merged;
     try {
       mkdirSync(this.rootPath, { recursive: true });
-      writeFileSync(join(this.rootPath, 'meta.json'), JSON.stringify(info), 'utf-8');
+      writeFileSync(join(this.rootPath, 'meta.json'), JSON.stringify(merged), 'utf-8');
     } catch { /* non-fatal */ }
   }
 
@@ -141,7 +155,7 @@ export class FSMemoryStore implements IMemoryStore {
    * 标记，之后进程不再扫描；无旧条目时也不写标记（空库扫描几乎零成本）。
    */
   private migrateLegacyToolPreferences(): void {
-    if (this.decayInfo?.migratedToolPrefsAt) return;
+    if (this.readDecayInfo().migratedToolPrefsAt) return;
     if (!existsSync(this.rootPath)) return;
     const globalDir = projectHash(GLOBAL_MEMORY_SCOPE);
     let global = this.loadFromFile(this.fileFor(GLOBAL_MEMORY_SCOPE));
@@ -182,7 +196,7 @@ export class FSMemoryStore implements IMemoryStore {
       writeFileSync(this.fileFor(GLOBAL_MEMORY_SCOPE), `${global.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf-8');
       this.cache.set(GLOBAL_MEMORY_SCOPE, global);
     }
-    if (foundAny) this.writeDecayInfo({ ...this.decayInfo, migratedToolPrefsAt: Date.now() });
+    if (foundAny) this.writeDecayInfo({ migratedToolPrefsAt: Date.now() });
   }
 
   async add(entry: Omit<MemoryEntry, 'id'>): Promise<string> {
