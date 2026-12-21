@@ -7,7 +7,7 @@ Its shape is a set of **open capability surfaces** — tools, plugins, skills, c
 Positioning rests on **three layers, not two**. The **capability layer** keeps getting thicker: lower integration cost, stronger primitives, truer feedback. The **model layer** keeps up with the frontier: any SOTA generation plugs in at near-zero cost, and evaluations answer what it is good at. The **mechanism layer** — the foundation under both — stays stable: permissions, reversibility, audit, context budgets, cache ordering, verification loops, failure-fact injection. The result is an agent that is **parallel-first** (subagents and tool calls run concurrently inside a visible THINK → ACT → OBSERVE → VERIFY loop that refuses to stop at the first plausible answer), **self-evolving** (experience is written down → retrieved next time → measurably improves the task → attributable and rollback-able; evolution without that closed loop is a liability, not an asset), **open-surfaced** (capability variety is unbounded, but one capability has exactly one authoritative entry and one implementation), **not a yes-man** (it states its own position instead of executing blindly), **visual by default** (charts, diagrams, maps, and cards render directly in the conversation window), and **a human conversation** (interrupt it mid-turn at any moment — your original words reach the model intact and it resumes in place). Its Agent Loop borrows the event-driven, phase-advancing idea of the JavaScript Event Loop; its conversation window is a projection of session state, not a dump of long-term memory — retrieved memory stays in the model context unless the UI explicitly represents it.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.13.22-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-4.14.0-blue" alt="version">
   <img src="https://img.shields.io/badge/platform-macOS%20|%20Windows-lightgrey" alt="platform">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
@@ -238,7 +238,7 @@ On the [Releases](https://github.com/archerzing-tech/pure/releases) page, pick t
 | macOS (terminal CLI) | `pure_x86_64` | Rename the file to `pure`, put it in your PATH (for example `/usr/local/bin/pure`), then `chmod +x pure` |
 | Windows (terminal CLI) | `pure.exe` | Put the file in a folder that is in your PATH (for example add `C:\Tools\pure.exe`'s folder to PATH) |
 
-> Replace `<version>` with the version you download, for example `pure_4.13.22_x64.dmg`. The files `pure_x64.app.tar.gz`, `.sig`, and `latest.json` are for auto-update. You do not need to download them by hand.
+> Replace `<version>` with the version you download, for example `pure_4.14.0_x64.dmg`. The files `pure_x64.app.tar.gz`, `.sig`, and `latest.json` are for auto-update. You do not need to download them by hand.
 
 You can also build from source (both the desktop app and the CLI need [Bun](https://bun.sh) installed first):
 

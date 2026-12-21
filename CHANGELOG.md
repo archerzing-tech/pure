@@ -4,6 +4,22 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.0
+
+**修观测日志全量读与压缩、记忆元信息互相覆盖、路径索引旧结果回写、非模态拖拽误报，并收紧图示对比预算**
+
+观测日志读取改为从文件尾按块倒读，只解析最近 maxRecords 条有效记录，不再每次整份读取最多 64MB 的 JSONL；超过字节预算压缩时同时按记录数与字节预算裁剪最旧记录，避免保留记录本身超预算后每追加一条就重写整份文件。
+
+路径索引预热按正在进行的 promise 身份判断是否过期，A→B→A 快速往返时旧构建晚到不再覆盖新索引；`force` 刷新遇到同工作区已有构建在跑时改为真正重建，不再返回旧 promise。
+
+FSMemoryStore 的 `meta.json` 改为每次读写前现读磁盘再合并，多个实例或进程共享同一存储目录时不再用旧缓存覆盖迁移标记与衰减统计；目录桶缓存按哈希目录键直接查表，去掉遍历时的重复哈希。
+
+Windows 非模态拖拽的 Rust 命令等到主线程执行完 SetWindowPos 才返回，前端不再把主线程繁忙时尚未落位误报为拖拽失败；调度失败时排空队列并返回错误，退回原生拖拽。
+
+图示修复对比的 LCS 上限从 400 万格降到 100 万格，避免 2000×2000 边界仍分配约 400 万单元格造成卡顿。
+
+验证：`bun run typecheck` 通过；观测日志、路径索引、FSMemoryStore、windowChrome、markdown 定向测试通过。
+
 ## v4.13.22
 
 **修超长图示修复对比冻结界面，并修输入历史重复落盘与路径索引预热竞态**
