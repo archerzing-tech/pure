@@ -160,4 +160,33 @@ describe('warmPathIndex (async half)', () => {
     await warmPathIndex('');
     expect(getPathIndex()).toEqual([]);
   });
+
+  it('ignores a stale A build that resolves after switching A→B→A', async () => {
+    resetPathIndex();
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const firstA = deferred<string[]>();
+    const buildB = deferred<string[]>();
+    const secondA = deferred<string[]>();
+    const firstAWork = warmPathIndex('A', { build: () => firstA.promise });
+    const bWork = warmPathIndex('B', { build: () => buildB.promise });
+    const secondAWork = warmPathIndex('A', { build: () => secondA.promise });
+
+    secondA.resolve(['src/new.ts']);
+    await secondAWork;
+    expect(getPathIndex()).toEqual(['src/new.ts']);
+
+    // 旧 A 构建此刻才回来：工作区名仍是 A，但不能覆盖新 A 的结果。
+    firstA.resolve(['src/stale.ts']);
+    await firstAWork;
+    expect(getPathIndex()).toEqual(['src/new.ts']);
+
+    buildB.resolve(['src/b.ts']);
+    await bWork;
+    expect(getPathIndex()).toEqual(['src/new.ts']);
+    resetPathIndex();
+  });
 });

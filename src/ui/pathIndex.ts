@@ -86,7 +86,13 @@ export function resetPathIndex(): void {
  * glob must never delay the user's send, and it must never be required for
  * correctness).
  */
-export function warmPathIndex(workspace: string, options: { force?: boolean } = {}): Promise<void> {
+export interface WarmPathIndexOptions {
+  force?: boolean;
+  /** 测试缝：替换真实的 glob/IPC 构建，用来验证工作区往返切换时的发布顺序。 */
+  build?: (workspace: string) => Promise<string[]>;
+}
+
+export function warmPathIndex(workspace: string, options: WarmPathIndexOptions = {}): Promise<void> {
   if (!workspace) {
     index = [];
     indexWorkspace = '';
@@ -102,10 +108,13 @@ export function warmPathIndex(workspace: string, options: { force?: boolean } = 
   if (warming && warmingWorkspace === workspace) return warming;
   warmingWorkspace = workspace;
   let promise: Promise<void>;
-  promise = buildIndex(workspace)
+  const build = options.build ?? buildIndex;
+  promise = build(workspace)
     .then((paths) => {
-      // A workspace switch mid-warm must not publish the old tree.
-      if (warmingWorkspace !== workspace) return;
+      // 只发布当前在飞的这一次构建：A→B→A 往返时旧 A 构建晚到，工作区名
+      // 又是 A，仅比字符串会把旧索引盖到新构建上。resetPathIndex() 也会
+      // 把 warming 置空，这里一并拦住。
+      if (warming !== promise) return;
       index = paths;
       indexWorkspace = workspace;
       warmedAt = Date.now();
