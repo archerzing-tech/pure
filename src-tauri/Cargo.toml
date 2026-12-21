@@ -65,10 +65,13 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_HiDpi",
 ] }
 
-# wry 0.57.4 + 上游 PR #1856（未合并）的 macOS 崩溃修复。
-# 判例：2026-12-06 两次 SIGABRT，栈在
-# url_scheme_handler::start_task → panic_cannot_unwind（wry#1822）。
-# 修法来自 PR #1856：把自定义协议响应的整段 did* 调用 dispatch 回主队列。
+# wry 0.57.4 本地补丁，详见 vendor/wry/PURE_PATCH.md：
+# 1. 上游 PR #1856（未合并）的 macOS 自定义协议崩溃修复。判例：
+#    2026-12-06 两次 SIGABRT，栈在 url_scheme_handler::start_task →
+#    panic_cannot_unwind（wry#1822）；把响应的整段 did* 调用 dispatch 回主队列。
+# 2. Windows 关闭 WebView2 原生拖拽区（SetIsNonClientRegionSupportEnabled(false)），
+#    避免 CSS app-region: drag 走 UpdateDraggableRegions → SetBounds →
+#    SetWindowPos 把主线程钉在消息泵里（2026-12-21 真机日志判例）。
 # 固定为仓库内 vendor 副本（版本 0.57.4 不变），不依赖个人 fork；
 # 上游发版后删掉本段与 vendor/wry 即可。
 [patch.crates-io]

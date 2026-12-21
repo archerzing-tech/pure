@@ -383,6 +383,9 @@ body.window-maximized .win-resize-zone { display: none; }
      分隔感主要交给背景色差本身。 */
   border-right: 1px solid var(--border-light);
   overflow: hidden;
+  /* 原生拖拽区仅 Windows 以外保留；Windows 在 critical.css 以
+     [data-platform="win"] #sidebar 覆盖为 no-drag（WebView2 原生拖拽区会
+     把主线程钉在 UpdateDraggableRegions/SetWindowPos）。 */
   -webkit-app-region: drag;
   user-select: none;
   /* Two-phase open/close: the VISIBLE tween runs on `transform` (pure

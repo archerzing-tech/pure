@@ -257,6 +257,16 @@ body {
   border-radius: 0;
 }
 
+/* Windows：禁用 WebView2 原生拖拽区。styles.css 的 `#sidebar` 带
+   `-webkit-app-region: drag`，WebView2 会把它变成 UpdateDraggableRegions →
+   ClientWindow::SetBounds → SetWindowPos 的主线程同步链路；侧栏内容/布局变化
+   时成环卡死消息泵（2026-12-21 真机日志栈止于 EmbeddedBrowserWebView →
+   NtUserSetWindowPos）。Windows 标题栏拖动已由 windowChrome.ts 非模态
+   SetWindowPos 接手，这里以更高优先级覆盖，不依赖样式注入顺序。 */
+[data-platform="win"] #sidebar {
+  -webkit-app-region: no-drag;
+}
+
 /* macOS 有意没有 data-platform 分支：SF / PingFang 在灰阶抗锯齿下小字号已
    足够清晰，只保留 Windows 的上述两条补偿（ClearType 平滑 + 不透明方角）。
    以后新增平台差异也集中写在这里，不要散回 styles.css。 */

@@ -710,7 +710,13 @@ impl InnerWebView {
       }
 
       if let Ok(settings9) = settings.cast::<ICoreWebView2Settings9>() {
-        settings9.SetIsNonClientRegionSupportEnabled(true)?;
+        // pure（Windows）：关闭 WebView2 原生拖拽区。开启后页面里的
+        // `-webkit-app-region: drag` 会让宿主在布局/内容变化时反复走
+        // UpdateDraggableRegions → ClientWindow::SetBounds → SetWindowPos，
+        // 主线程卡在 EmbeddedBrowserWebView → NtUserSetWindowPos（2026-12-21
+        // 真机日志）。pure 的 Windows 窗口拖动由 windowChrome.ts 非模态
+        // SetWindowPos 负责，不需要这层原生支持。
+        settings9.SetIsNonClientRegionSupportEnabled(false)?;
       }
 
       Ok(())

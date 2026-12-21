@@ -71,3 +71,23 @@ describe('Windows 拖动接线（源级锁）', () => {
     expect(src).toContain('void safe(toggleMaximize());');
   });
 });
+
+describe('Windows 禁用 WebView2 原生拖拽区（2026-12-21 主线程卡死判例）', () => {
+  const styles = () => readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const critical = () => readFileSync(new URL('../critical.css', import.meta.url), 'utf8');
+  const wryWebview2 = () =>
+    readFileSync(new URL('../../../src-tauri/vendor/wry/src/webview2/mod.rs', import.meta.url), 'utf8');
+
+  it('侧栏原生拖拽声明在 Windows 被更高优先级覆盖为 no-drag', () => {
+    expect(styles()).toMatch(/#sidebar\s*\{[^}]*-webkit-app-region:\s*drag;/s);
+    expect(critical()).toMatch(
+      /\[data-platform="win"\] #sidebar\s*\{[^}]*-webkit-app-region:\s*no-drag;/s,
+    );
+  });
+
+  it('wry 在 Windows 关闭 WebView2 non-client region 支持', () => {
+    const src = wryWebview2();
+    expect(src).toContain('SetIsNonClientRegionSupportEnabled(false)');
+    expect(src).not.toContain('SetIsNonClientRegionSupportEnabled(true)');
+  });
+});
