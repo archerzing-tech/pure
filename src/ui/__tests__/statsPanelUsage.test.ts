@@ -55,9 +55,15 @@ describe('轮次一栏跟着会话走（2026-12 跨天累计判例）', () => {
   });
 
   it('每次 run 收口累加到会话，峰值口径仍保留', () => {
-    expect(chat).toContain('addRunTurns(this.sessionStats, event.payload.turnCount)');
+    expect(chat).toContain('addRunTurns(this.sessionStats, turnCount)');
     expect(store).toContain('stats.totalTurns = seed + delta;');
     expect(store).toContain(': turns;'); // 旧档播种：峰值不丢
+  });
+
+  it('交付修复轮与收尾轮的 run 收口同样计入累计', () => {
+    expect(chat).toContain('this.recordRunTurns(fixEvent.payload.turnCount)');
+    expect(chat).toContain('this.recordRunTurns(closingEvent.payload.turnCount)');
+    expect(chat).toContain('this.recordRunTurns(event.payload.turnCount)');
   });
 
   it('会话从历史唤起时先等磁盘统计落地，再落新账', () => {

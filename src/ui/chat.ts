@@ -3364,13 +3364,22 @@ export class ChatController {
     return this.messages;
   }
 
-  private updateTurnCount(turnCount: number, persist = false): void {
-    if (!Number.isFinite(turnCount)) return;
+  private updateTurnCount(turnCount: number, persist = false): boolean {
+    if (!Number.isFinite(turnCount)) return false;
     const next = Math.max(0, Math.floor(turnCount));
-    if (next <= (this.sessionStats.turns ?? 0)) return;
+    if (next <= (this.sessionStats.turns ?? 0)) return false;
     this.sessionStats.turns = next;
     if (persist) this.persistStats();
     else this.onStatsChanged?.(this.sessionStats);
+    return true;
+  }
+
+  /** 一次引擎 run 收口（主循环 / 交付修复轮 / 收尾轮）统一并入累计与峰值。 */
+  private recordRunTurns(turnCount: number): void {
+    const accumulated = addRunTurns(this.sessionStats, turnCount);
+    const peakChanged = this.updateTurnCount(turnCount);
+    // updateTurnCount 破峰值时已经通知过；只涨累计没破峰值时补一次。
+    if (accumulated && !peakChanged) this.onStatsChanged?.(this.sessionStats);
   }
 
   /** 跨回合命令复用的灰度入口（2026-12-06 第 4 步）：renderer 里没有
@@ -7272,6 +7281,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             patchFixStage(runningText, { pending: true });
             this.scrollUi(chatEl);
           } else if (fixEvent.type === 'Completed') {
+            // 修复轮是独立 continueTurn run：它的内部轮次也要并进会话累计。
+            this.recordRunTurns(fixEvent.payload.turnCount);
             // [2026-11-13 崩轮判例] 契约收紧：非数组回退，坏形态不再沿
             // fix.messages → completionMessages 传染进下一道收尾。
             latestMessages = Array.isArray(fixEvent.payload.messages) ? fixEvent.payload.messages : latestMessages;
@@ -7287,6 +7298,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             }
             return { completed: !fixEvent.payload.interrupted, messages: latestMessages, output };
           } else if (fixEvent.type === 'Error' || fixEvent.type === 'Interrupted') {
+            // 中断在 Completed 之前就 return，轮次只能从 Interrupted 载荷取。
+            if (fixEvent.type === 'Interrupted') this.recordRunTurns(fixEvent.payload.turnCount ?? 0);
             patchFixStage(`修复阶段：未完成（${fixToolTotal} 个工具调用${fixToolFailures > 0 ? `，${fixToolFailures} 个失败` : ''}）`, { pending: false, error: true });
             return { completed: false, messages: latestMessages, output };
             }
@@ -7326,6 +7339,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 scheduleBlockRender(output, closingSegment.el, () => this.scrollUi(chatEl));
               }
             } else if (closingEvent.type === 'Completed') {
+              // 收尾轮同样是独立 continueTurn run，轮次一并计入累计。
+              this.recordRunTurns(closingEvent.payload.turnCount);
               latestMessages = Array.isArray(closingEvent.payload.messages) ? closingEvent.payload.messages : latestMessages;
               if (!output && closingEvent.payload.finalOutput) {
                 output = closingEvent.payload.finalOutput;
@@ -7334,6 +7349,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               }
               return { completed: !closingEvent.payload.interrupted, messages: latestMessages, output };
             } else if (closingEvent.type === 'Error' || closingEvent.type === 'Interrupted') {
+              if (closingEvent.type === 'Interrupted') this.recordRunTurns(closingEvent.payload.turnCount ?? 0);
               return { completed: false, messages: latestMessages, output };
             }
           }
@@ -8625,10 +8641,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
           case 'Completed': {
             // 每次 run 收口把它的内部轮数并进跨会话累计；峰值口径留给 turns。
-            if (addRunTurns(this.sessionStats, event.payload.turnCount)) {
-              this.onStatsChanged?.(this.sessionStats);
-            }
-            this.updateTurnCount(event.payload.turnCount);
+            this.recordRunTurns(event.payload.turnCount);
             this.settleInterjectEchoPending(); // U3：回合终态兜底摘点
             // 本轮是否真的执行过工具（写文件/跑命令）：模型提问/确认轮没有 tool 消息，
             // 那不是交付完成而是“等待用户回答”——不触发交付验证卡，评估卡保持执行等待。
