@@ -55,6 +55,13 @@ describe('Windows 拖动接线（源级锁）', () => {
     expect(rust).toContain('SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE');
   });
 
+  it('invoke 返回前等主线程真正执行 SetWindowPos', () => {
+    const rust = rustSource();
+    expect(rust).toContain('queue_move(&window, [x, y], Some(tx))?');
+    expect(rust).toContain('rx.await');
+    expect(rust).toContain('for waiter in slot.waiters');
+  });
+
   it('拖动失败落 gui_errors.log，不只停在 console', () => {
     const src = chromeSource();
     expect(src).toContain('recordGuiLedgerEntry({');

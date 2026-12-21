@@ -148,9 +148,9 @@ function installNonModalDrag(
   // 台账只记「第一次」：搬不动是持续故障，每拖一下就写一条只会淹没别的
   // 事故，而第一条已经带了请求/实际坐标。
   let failureLogged = false;
-  // 等单飞队列排空（最后一次 invoke 已返回、Rust 已收下）。多窗同时干活时
-  // 主线程被流式渲染挤占，队列入队到主线程落地可能远超固定 200ms 采样窗，
-  // 不等队列就直接量位置会把「还没落位」误报成「没生效」(2026-12-17 多窗判例)。
+  // 等单飞队列排空：Rust 侧 move_window_nonmodal 要等主线程 flush_pending_moves
+  // 真正执行完 SetWindowPos 才返回（2026-12-21），所以队列排空即已落位。
+  // 保留下面的短间隔补采，兜住 DPI 换算/窗口系统延迟等余量。
   let drainWaiters: Array<() => void> = [];
   const waitForMoves = (): Promise<void> =>
     inFlight || pending ? new Promise<void>((resolve) => drainWaiters.push(resolve)) : Promise.resolve();

@@ -6195,7 +6195,11 @@ async fn move_window_nonmodal(window: tauri::WebviewWindow, x: f64, y: f64) -> R
     }
     #[cfg(windows)]
     {
-        queue_move(&window, [x, y]);
+        // 等主线程真正执行完 SetWindowPos 再返回：invoke resolve 只代表已入队
+        // 时，前端的落点校验会把「主线程还忙、还没搬」误报成拖拽失败。
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        queue_move(&window, [x, y], Some(tx))?;
+        rx.await.map_err(|_| "window move cancelled before flush".to_string())?;
         Ok(())
     }
     #[cfg(not(windows))]
@@ -6207,29 +6211,65 @@ async fn move_window_nonmodal(window: tauri::WebviewWindow, x: f64, y: f64) -> R
 }
 
 /// 待落地的窗口位置(每窗最多一份),与 resize 队列同构:主线程不排水时逐帧
-/// 投递只会在它前面越积越深。
+/// 投递只会在它前面越积越深。waiters 是等这次 flush 完成后才 resolve 的
+/// invoke 确认通道(多个请求合并到同一窗时一起放行)。
 #[cfg(windows)]
-static PENDING_MOVES: StdMutex<Vec<(String, tauri::WebviewWindow, [f64; 2])>> =
-    StdMutex::new(Vec::new());
+struct PendingMove {
+    label: String,
+    window: tauri::WebviewWindow,
+    position: [f64; 2],
+    waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[cfg(windows)]
+static PENDING_MOVES: StdMutex<Vec<PendingMove>> = StdMutex::new(Vec::new());
 #[cfg(windows)]
 static MOVE_FLUSH_SCHEDULED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
-fn queue_move(window: &tauri::WebviewWindow, position: [f64; 2]) {
+fn queue_move(
+    window: &tauri::WebviewWindow,
+    position: [f64; 2],
+    waiter: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(), String> {
     let label = window.label().to_string();
     {
         let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
-        match pending.iter_mut().find(|(l, _, _)| *l == label) {
-            Some(slot) => slot.2 = position,
-            None => pending.push((label, window.clone(), position)),
+        match pending.iter_mut().find(|slot| slot.label == label) {
+            Some(slot) => {
+                slot.position = position;
+                if let Some(waiter) = waiter {
+                    slot.waiters.push(waiter);
+                }
+            }
+            None => pending.push(PendingMove {
+                label,
+                window: window.clone(),
+                position,
+                waiters: waiter.into_iter().collect(),
+            }),
         }
     }
     if MOVE_FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
-        return;
+        return Ok(());
     }
     let app = window.app_handle().clone();
-    let _ = app.run_on_main_thread(flush_pending_moves);
+    if let Err(err) = app.run_on_main_thread(flush_pending_moves) {
+        MOVE_FLUSH_SCHEDULED.store(false, Ordering::Release);
+        // 调度失败时排空队列并放行等待者,否则 invoke 会永远挂在确认通道上。
+        let drained = {
+            let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        for slot in drained {
+            for waiter in slot.waiters {
+                let _ = waiter.send(());
+            }
+        }
+        return Err(format!("schedule window move failed: {err}"));
+    }
+    Ok(())
 }
 
 /// 非模态拖动失败台账的节流时间戳。拖动时 SetWindowPos 每帧一次,失败是
@@ -6270,7 +6310,7 @@ fn flush_pending_moves() {
             let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
             if pending.is_empty() { None } else { Some(pending.remove(0)) }
         };
-        let Some((label, win, fallback)) = next else {
+        let Some(mut slot) = next else {
             MOVE_FLUSH_SCHEDULED.store(false, Ordering::Release);
             let idle = {
                 let pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
@@ -6281,14 +6321,22 @@ fn flush_pending_moves() {
             }
             continue;
         };
-        let position = {
+        let (position, extra_waiters) = {
             let mut pending = PENDING_MOVES.lock().unwrap_or_else(|e| e.into_inner());
-            match pending.iter().position(|(l, _, _)| *l == label) {
-                Some(i) => pending.remove(i).2,
-                None => fallback,
+            match pending.iter().position(|item| item.label == slot.label) {
+                Some(i) => {
+                    let newer = pending.remove(i);
+                    (newer.position, newer.waiters)
+                }
+                None => (slot.position, Vec::new()),
             }
         };
-        unsafe { move_win(&win, position[0], position[1]) };
+        slot.waiters.extend(extra_waiters);
+        unsafe { move_win(&slot.window, position[0], position[1]) };
+        // SetWindowPos 已执行,放行等待确认的 invoke:前端据此才判定「已落位」。
+        for waiter in slot.waiters {
+            let _ = waiter.send(());
+        }
     }
 }
 
