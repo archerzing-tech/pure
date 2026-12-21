@@ -1204,6 +1204,16 @@ describe('diffLines (original vs repaired source)', () => {
     expect(rows[1500]).toEqual({ kind: 'changed', left: 'line 1500', right: 'line 1500 changed' });
     expect(rows[1499].kind).toBe('same');
   });
+
+  it('uses the positional fallback once the LCS budget drops below ~1M cells', () => {
+    const original = Array.from({ length: 1001 }, (_, i) => `line ${i}`);
+    const repaired = [...original.slice(0, 5), 'inserted', ...original.slice(5)];
+    const rows = diffLines(original.join('\n'), repaired.join('\n'));
+    expect(rows[4]).toEqual({ kind: 'same', left: 'line 4', right: 'line 4' });
+    // 位置对拍不做插入后的错位重对齐：插入点之后整段标 changed。
+    expect(rows[5].kind).toBe('changed');
+    expect(rows[6].kind).toBe('changed');
+  });
 });
 
 // The mermaid card must follow the SHARED .diagram-slot state machine —

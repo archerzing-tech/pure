@@ -1101,11 +1101,11 @@ export function diffLines(original: string, repaired: string): RepairDiffLine[] 
   const n = A.length;
   const m = B.length;
 
-  // LCS 表是 O(n·m) 内存：图表源码通常只有几百行，但超长源码（几千行）
-  // 会让表膨胀到千万级单元格冻结界面。超过上限退化为逐行位置对拍，
+  // LCS 表是 O(n·m) 内存：图表源码通常只有几百行，但上千行就会膨胀到
+  // 百万级单元格（几十 MB）拖慢界面。超过 100 万格上限退化为逐行位置对拍，
   // 仍然给出可读的红绿对照，不拼内存。
   const raw: RepairDiffLine[] = [];
-  if (n * m > 4_000_000) {
+  if (n * m > 1_000_000) {
     const shared = Math.min(n, m);
     for (let i = 0; i < shared; i++) {
       raw.push(A[i] === B[i]
