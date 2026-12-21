@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { projectSessionEvents, projectTranscript } from '../transcriptProjection';
 import { projectCanonicalSession } from '../sessionEvents';
 import type { SessionEvent } from '../store';
-import { buildTranscriptToolExec, createSessionSnapshot, createSessionSnapshotFromLegacy, createSessionPlanProgressPersistence, dedupeFileWrites, groupFileWrites, lastSavedTranscript, limitRenderHistory, limitStoredMessages, loadSession, loadSessionStats, mergeSessionLogTail, mergeSessionSnapshotMetadata, mergeTranscriptDeltaWithLog, mergeStoredMetadata, normalizeFileWritePath, saveSession, saveSessionStats, turnCheckpointGateMs, upsertFileWrite, MAX_PERSISTED_MESSAGES, SESSION_LOG_TAIL_MAX_BYTES, type StoredMessage, type TranscriptDraft } from '../store';
+import { addRunTurns, buildTranscriptToolExec, createSessionSnapshot, createSessionSnapshotFromLegacy, createSessionPlanProgressPersistence, dedupeFileWrites, groupFileWrites, lastSavedTranscript, limitRenderHistory, limitStoredMessages, loadSession, loadSessionStats, mergeSessionLogTail, mergeSessionSnapshotMetadata, mergeTranscriptDeltaWithLog, mergeStoredMetadata, normalizeFileWritePath, saveSession, saveSessionStats, turnCheckpointGateMs, upsertFileWrite, MAX_PERSISTED_MESSAGES, SESSION_LOG_TAIL_MAX_BYTES, type StoredMessage, type TranscriptDraft } from '../store';
 import { modelNote } from '../../shared/modelVoice';
 import type { Message } from '../../shared/types';
 import type { Plan } from '../../coding-agent/types';
@@ -79,6 +79,68 @@ describe('session stats persistence', () => {
     } finally {
       (globalThis as any).localStorage = previousStorage;
     }
+  });
+});
+
+describe('右侧栏是会话的数据化呈现（跨关闭/隔天不重置）', () => {
+  const withStorage = (fn: () => void): void => {
+    const previousStorage = (globalThis as any).localStorage;
+    const values = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    try { fn(); } finally { (globalThis as any).localStorage = previousStorage; }
+  };
+
+  it('累计轮次按会话落盘，旧档用峰值播种后继续累加', () => {
+    withStorage(() => {
+      const sessionId = `stats-total-turns-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      // 昨天的旧档只有峰值：恢复时播种为累计值，不归零。
+      saveSessionStats(sessionId, { turns: 5, searches: [], fileWrites: [], fileReads: [], commands: [] });
+      const restored = loadSessionStats(sessionId);
+      expect(restored.totalTurns).toBe(5);
+      expect(addRunTurns(restored, 3)).toBe(true);
+      expect(restored.totalTurns).toBe(8);
+      expect(restored.turns).toBe(5); // 峰值口径不变
+      saveSessionStats(sessionId, restored);
+      expect(loadSessionStats(sessionId).totalTurns).toBe(8);
+      // 今天再跑一次 run，低于昨天峰值也必须接着涨。
+      const again = loadSessionStats(sessionId);
+      addRunTurns(again, 2);
+      expect(again.totalTurns).toBe(10);
+    });
+  });
+
+  it('无效轮数不记账', () => {
+    withStorage(() => {
+      const stats = { turns: 1, totalTurns: 4, searches: [], fileWrites: [], fileReads: [], commands: [] };
+      expect(addRunTurns(stats, Number.NaN)).toBe(false);
+      expect(addRunTurns(stats, 0)).toBe(false);
+      expect(stats.totalTurns).toBe(4);
+    });
+  });
+
+  it('轮次、token、缓存、文件读写一起随会话往返', () => {
+    withStorage(() => {
+      const sessionId = `stats-session-scoped-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      saveSessionStats(sessionId, {
+        turns: 3,
+        totalTurns: 11,
+        usage: { promptTokens: 100, completionTokens: 20, cacheHitTokens: 60, cacheMissTokens: 40 },
+        fileWrites: [{ path: '/tmp/a.ts', ts: 1, success: true }],
+        fileReads: [{ path: '/tmp/b.ts', ts: 2 }],
+        searches: [],
+        commands: [],
+      });
+      const loaded = loadSessionStats(sessionId);
+      expect(loaded.totalTurns).toBe(11);
+      expect(loaded.turns).toBe(3);
+      expect(loaded.usage?.cacheHitTokens).toBe(60);
+      expect(loaded.fileWrites.map((w) => w.path)).toEqual(['/tmp/a.ts']);
+      expect(loaded.fileReads.map((r) => r.path)).toEqual(['/tmp/b.ts']);
+    });
   });
 });
 

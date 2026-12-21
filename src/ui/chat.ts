@@ -17,7 +17,7 @@ import { abortPaused, upgradeToHardStop, abortReenter } from '../shared/pauseSig
 import { settleWithin } from '../shared/timing';
 import { currentTimeContext, formatTimeContextLine } from '../shared/timeContext';
 import { defaultModelFor, baseURLFor, isDeepSeekFamily, customProviderFor, customBaseURL, customDefaultModel, isCustomKeyless, providerOverrideFor, providerDef, promptBudgetForProvider, imageGenEnabled, imageGenModelFor, estimatePromptTokens, estimateToolDefinitionTokens, resolveProviderProtocol, firstTokenHintTimeoutMs, resolveReasoningEffort, resolveAnthropicThinkingBudget, planThinkingOffExtraBody, type ReasoningEffortSetting } from '../shared/providers';
-import { saveSession, loadLastSession, loadSession, flushSessionSaves, saveSessionStats, loadSessionStats, refreshSessionStatsFromDisk, dedupeFileWrites, upsertFileWrite, limitConversationMessages, mergeSessionSnapshotMetadata, createSessionSnapshot, createSessionPlanProgressPersistence, createSessionTaskScriptPersistence, MAX_PERSISTED_MESSAGES, extractTitle, turnCheckpointGateMs, lastPersistedSnapshotBytes, lastSavedTranscript, type TranscriptDraft, type ToolExecMeta, type SessionSnapshotV2, type SessionSnapshot, type SessionEvent, type SessionStats, type TurnTiming, type PlanCardSnapshot, type SessionPlanProgressPersistence, type SessionTaskScriptPersistence, type StatusLineRecord } from './store';
+import { saveSession, loadLastSession, loadSession, flushSessionSaves, saveSessionStats, loadSessionStats, refreshSessionStatsFromDisk, addRunTurns, dedupeFileWrites, upsertFileWrite, limitConversationMessages, mergeSessionSnapshotMetadata, createSessionSnapshot, createSessionPlanProgressPersistence, createSessionTaskScriptPersistence, MAX_PERSISTED_MESSAGES, extractTitle, turnCheckpointGateMs, lastPersistedSnapshotBytes, lastSavedTranscript, type TranscriptDraft, type ToolExecMeta, type SessionSnapshotV2, type SessionSnapshot, type SessionEvent, type SessionStats, type TurnTiming, type PlanCardSnapshot, type SessionPlanProgressPersistence, type SessionTaskScriptPersistence, type StatusLineRecord } from './store';
 import { mergeTokenUsage, readDelegationUsage } from '../shared/usage';
 import { recordEndpointCacheOutcome } from '../shared/endpointCacheQuality';
 import { applyTaskScriptSignal, createTaskScript, formatTaskScriptFacts, taskScriptHandOver, type TaskScript, type TaskScriptHandOver, type TaskScriptSignal } from '../shared/taskScript';
@@ -2551,6 +2551,9 @@ export class ChatController {
   // activity) for the right-panel 统计 tab. Reloaded on session switch,
   // persisted to localStorage after every completed turn.
   private sessionStats: SessionStats = { searches: [], fileWrites: [], fileReads: [], commands: [] };
+  /** setSessionId 触发的磁盘统计读回。send() 先等它落地再落新账，否则刚恢复的
+   *  会话在磁盘读回完成前交互，会把昨天的累计写成空档。 */
+  private statsReady: Promise<void> = Promise.resolve();
   private onStatsChanged?: (stats: SessionStats) => void;
   /** 跟做率计数器绑定在哪个 sessionStats 对象上：会话切换会换对象，身份变了
    *  就重建，窗口不会跨会话续账。 */
@@ -2871,7 +2874,7 @@ export class ChatController {
     // for the async read to land before re-rendering — otherwise the panel
     // would briefly show the sync cache (possibly stale from a prior run).
     this.sessionStats = loadSessionStats(id);
-    void refreshSessionStatsFromDisk(id).then(() => {
+    this.statsReady = refreshSessionStatsFromDisk(id).then(() => {
       if (this.sessionId !== id) return; // session switched again meanwhile
       this.sessionStats = loadSessionStats(id);
       this.onStatsChanged?.(this.sessionStats);
@@ -4743,6 +4746,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
   }
 
   async send(userText: string, userImages: MessageImage[] = [], displayUserText = userText, isAuto = false, userAttachments: import('../shared/types').MessageAttachment[] = [], attachmentViewer?: (attachment: import('../shared/types').MessageAttachment) => void, userPathRepairs: PathRepair[] = [], opts: { skipUserPersist?: boolean; skipUserBubble?: boolean } = {}) {
+    // 磁盘统计先于本回合任何落账：会话刚从历史唤起时 statsReady 还在读昨天的
+    // stats.json，抢跑会把累计轮次按空档写回去。
+    await this.statsReady;
     const chatEl = this.scrollRoot();
     wireScrollPin(chatEl);
     wireNewContentHint(chatEl);
@@ -8618,6 +8624,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             break;
 
           case 'Completed': {
+            // 每次 run 收口把它的内部轮数并进跨会话累计；峰值口径留给 turns。
+            if (addRunTurns(this.sessionStats, event.payload.turnCount)) {
+              this.onStatsChanged?.(this.sessionStats);
+            }
             this.updateTurnCount(event.payload.turnCount);
             this.settleInterjectEchoPending(); // U3：回合终态兜底摘点
             // 本轮是否真的执行过工具（写文件/跑命令）：模型提问/确认轮没有 tool 消息，

@@ -967,12 +967,20 @@ export interface BranchEventRecord {
 }
 
 export interface SessionStats {
+  // 右侧栏是左侧对话的数据化呈现：这些字段一律随会话走，跨关闭应用/隔天
+  // 从历史唤起继续累计，不跟「本次程序运行」重置。turnTimings 是唯一的
+  // 有界窗口（最近 20 条），其余计数与清单都是会话级全量。
   /** Provider id the session ran on (cost is priced per provider family). */
   provider?: string;
   /** Aggregated billing usage across every turn in this session. */
   usage?: TokenUsage;
-  /** Number of internal LLM interaction rounds in the latest agent run. */
+  /** Number of internal LLM interaction rounds in the latest agent run.
+   *  只取峰值：预算/诊断用，不用于面板的跨天累计。 */
   turns?: number;
+  /** 跨会话、跨重启累计的模型交互轮数。每次引擎 run 的 `Completed` 把该
+   *  run 的 `turnCount` 加进来；旧档没有这个字段时以 `turns` 峰值播种，
+   *  免得历史会话恢复后从 0 重新起算。 */
+  totalTurns?: number;
   /** Context compactions actually applied in this session (proactive, reactive,
    *  idle pre-pass). 埋点（2026-12）：压缩是缓存前缀最大的破坏源，按会话计数
    *  才能拿到「多久压一次 / 命中率与压缩次数的关系」，而不是凭体感排期。 */
@@ -1062,18 +1070,36 @@ export function groupFileWrites(
 
 function normalizeStats(stats: SessionStats): SessionStats {
   const turns = Number.isFinite(stats.turns) ? Math.max(0, Math.floor(stats.turns as number)) : 0;
+  // 旧档只有单次 run 峰值没有累计字段：拿峰值播种，历史会话接着长，不从 0 起。
+  const totalTurns = Number.isFinite(stats.totalTurns)
+    ? Math.max(0, Math.floor(stats.totalTurns as number))
+    : turns;
   const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
   const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
   const subagentCommandReuseHits = Number.isFinite(stats.subagentCommandReuseHits) ? Math.max(0, Math.floor(stats.subagentCommandReuseHits as number)) : 0;
   return {
     ...stats,
     turns,
+    totalTurns,
     compactions,
     commandReuseHits,
     subagentCommandReuseHits,
     noteFollowThrough: normalizeNoteFollowThrough(stats.noteFollowThrough),
     fileWrites: dedupeFileWrites(stats.fileWrites ?? []),
   };
+}
+
+/** 一次引擎 run 收口时把它的内部轮数并进累计字段；返回是否真变了。
+ *  `turns` 仍保留峰值语义，预算/诊断按原口径读取。 */
+export function addRunTurns(stats: SessionStats, runTurnCount: number): boolean {
+  if (!Number.isFinite(runTurnCount)) return false;
+  const delta = Math.floor(runTurnCount);
+  if (delta <= 0) return false;
+  const seed = Number.isFinite(stats.totalTurns)
+    ? Math.max(0, Math.floor(stats.totalTurns as number))
+    : Math.max(0, Math.floor(stats.turns ?? 0));
+  stats.totalTurns = seed + delta;
+  return true;
 }
 
 /** Update one file's activity without adding a duplicate sidebar row. */
@@ -1095,6 +1121,7 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     provider: data.provider,
     usage: data.usage,
     turns: data.turns,
+    totalTurns: data.totalTurns,
     compactions: data.compactions,
     searches: data.searches ?? [],
     fileWrites: data.fileWrites ?? [],
@@ -2151,6 +2178,10 @@ const STATS_PREFIX = 'pure_stats:';
 /** In-memory mirror of every session's stats for synchronous reads. */
 const statsCache = new Map<string, SessionStats>();
 
+/** 本地写入序号：磁盘读回跨越 await 时若被本地写入抢先，旧结果不得回灌新账。
+ *  会话刚唤起就交互时最容易撞上——昨天的累计会被旧读覆盖成空档。 */
+const statsWriteSeq = new Map<string, number>();
+
 // Bound the in-memory stats mirror: a long-lived session list must not grow
 // the Map without limit. LRU eviction (insertion order) keeps the most recent
 // sessions cached; older ones fall back to the disk/localStorage read.
@@ -2162,11 +2193,12 @@ function cacheStats(id: string, stats: SessionStats): void {
     const oldest = statsCache.keys().next().value;
     if (oldest === undefined) break;
     statsCache.delete(oldest);
+    statsWriteSeq.delete(oldest);
   }
 }
 
 function emptyStats(): SessionStats {
-  return { turns: 0, compactions: 0, searches: [], fileWrites: [], fileReads: [], commands: [] };
+  return { turns: 0, totalTurns: 0, compactions: 0, searches: [], fileWrites: [], fileReads: [], commands: [] };
 }
 
 export function loadSessionStats(sessionId: string): SessionStats {
@@ -2194,9 +2226,13 @@ export function loadSessionStats(sessionId: string): SessionStats {
 
 async function refreshStatsFromDisk(sessionId: string): Promise<void> {
   if (!tauriAvailable) return;
+  const seqBefore = statsWriteSeq.get(sessionId) ?? 0;
   try {
     const data = await tauriInvoke<Partial<SessionStats> | null>('load_session_stats', { sessionId });
     if (!data) return;
+    // 读盘期间本会话已经写过新账：这份磁盘快照是旧的，回灌会把刚发生的
+    // 交互抹掉（2026-12 跨天累计判例）。让本地账胜出。
+    if ((statsWriteSeq.get(sessionId) ?? 0) !== seqBefore) return;
     const stats = normalizeLoadedStats(data);
     cacheStats(sessionId, stats);
     if (fileWritesNeedMigration(data.fileWrites, stats.fileWrites)) {
@@ -2276,6 +2312,8 @@ export async function loadSessionStatsForList(sessionIds: string[]): Promise<Map
 
 export function saveSessionStats(sessionId: string, stats: SessionStats): void {
   const normalized = normalizeStats(stats);
+  // 先抬序号再落盘：正在飞的磁盘读回看到序号变了就会弃用旧快照。
+  statsWriteSeq.set(sessionId, (statsWriteSeq.get(sessionId) ?? 0) + 1);
   cacheStats(sessionId, normalized);
   if (tauriAvailable) {
     // Durable copy: ~/.pure/sessions/<id>/stats.json. Fire-and-forget — the
@@ -2292,5 +2330,6 @@ export function saveSessionStats(sessionId: string, stats: SessionStats): void {
 
 function clearSessionStats(sessionId: string): void {
   statsCache.delete(sessionId);
+  statsWriteSeq.delete(sessionId);
   try { localStorage.removeItem(`${STATS_PREFIX}${sessionId}`); } catch { /* ignore */ }
 }

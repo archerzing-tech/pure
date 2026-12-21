@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 
 const main = readFileSync(`${import.meta.dir}/../main.ts`, 'utf8');
 const html = readFileSync(`${import.meta.dir}/../../../index.html`, 'utf8');
+const chat = readFileSync(`${import.meta.dir}/../chat.ts`, 'utf8');
+const store = readFileSync(`${import.meta.dir}/../store.ts`, 'utf8');
+const i18n = readFileSync(`${import.meta.dir}/../../shared/i18n.ts`, 'utf8');
 
 describe('统计面板的用量读数', () => {
   it('输入/输出与缓存命中按 usageKnown 门控：未知画「—」，不拿 0 顶账', () => {
@@ -41,5 +44,24 @@ describe('统计面板的用量读数', () => {
     expect(main).toContain('const usageKnown = stats.usage !== undefined');
     expect(main).toContain("const tokens = (n: number | undefined): string => (usageKnown ? formatTokens(n) : '—');");
     expect(main).toContain("'## 逐回合缓存'");
+  });
+});
+
+describe('轮次一栏跟着会话走（2026-12 跨天累计判例）', () => {
+  it('面板读累计字段，文案改成会话累计而非本次运行', () => {
+    expect(main).toContain("setText('stat-turns', String(stats.totalTurns ?? stats.turns ?? 0));");
+    expect(i18n).toContain("'stats.turns.subtitle': '本会话累计与模型的交互次数'");
+    expect(html).toContain('本会话累计与模型的交互次数');
+  });
+
+  it('每次 run 收口累加到会话，峰值口径仍保留', () => {
+    expect(chat).toContain('addRunTurns(this.sessionStats, event.payload.turnCount)');
+    expect(store).toContain('stats.totalTurns = seed + delta;');
+    expect(store).toContain(': turns;'); // 旧档播种：峰值不丢
+  });
+
+  it('会话从历史唤起时先等磁盘统计落地，再落新账', () => {
+    expect(chat).toContain('await this.statsReady;');
+    expect(store).toContain('if ((statsWriteSeq.get(sessionId) ?? 0) !== seqBefore) return;');
   });
 });

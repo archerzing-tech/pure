@@ -2745,7 +2745,7 @@ function renderSessionStats() {
   // 就画「—」，不拿 0 顶账（2026-12-03 双视图对照判例）。
   const usageKnown = stats.usage !== undefined
     && (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0) > 0;
-  setText('stat-turns', String(stats.turns ?? 0));
+  setText('stat-turns', String(stats.totalTurns ?? stats.turns ?? 0));
   setText('stat-input', usageKnown ? formatTokens(stats.usage?.promptTokens) : '—');
   setText('stat-output', usageKnown ? formatTokens(stats.usage?.completionTokens) : '—');
   setText('stat-cost', formatCostUsd(cost));
@@ -2996,6 +2996,7 @@ function buildStatsExportJson(stats: SessionStats, provider: string, meta?: Sess
       provider,
       usage: stats.usage ?? null,
       turns: stats.turns ?? 0,
+      totalTurns: stats.totalTurns ?? stats.turns ?? 0,
       totalTokens: (stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0),
       cacheHitRate: total > 0 ? Math.round((hit / total) * 1000) / 10 : null,
       turnTimings: stats.turnTimings ?? [],
@@ -3035,7 +3036,7 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     ...(meta?.createdAt ? [`> 创建于 ${formatTs(meta.createdAt)}`] : []),
     ...(meta?.title || meta?.createdAt ? [''] : []),
     `- **Provider**: \`${provider}\``,
-    `- **模型交互轮次**: ${stats.turns ?? 0}`,
+    `- **模型交互轮次**: ${stats.totalTurns ?? stats.turns ?? 0}（单次运行峰值 ${stats.turns ?? 0}）`,
     `- **输入 tokens**: ${tokens(stats.usage?.promptTokens)}`,
     `- **输出 tokens**: ${tokens(stats.usage?.completionTokens)}`,
     `- **缓存命中**: ${usageKnown ? `${formatTokens(hit)}（${rate}）` : '—'}（provider 未报用量）`,
@@ -3135,7 +3136,8 @@ function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: Sessi
   if (meta?.title) rows.push(['summary', 'session_title', '', meta.title].map(csvField).join(','));
   if (meta?.createdAt) rows.push(['summary', 'session_created', '', formatTs(meta.createdAt)].map(csvField).join(','));
   rows.push(['summary', 'provider', '', provider].map(csvField).join(','));
-  rows.push(['summary', 'llm_turns', '', String(stats.turns ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'llm_turns', '', String(stats.totalTurns ?? stats.turns ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'llm_turns_peak', '', String(stats.turns ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'input_tokens', '', String(stats.usage?.promptTokens ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'output_tokens', '', String(stats.usage?.completionTokens ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'cache_hit_tokens', '', String(hit)].map(csvField).join(','));
@@ -3403,8 +3405,8 @@ function initStatsCopyButtons(): void {
     const stats = chat.getSessionStats();
     const cfg = loadConfig();
     // 标签用显示名（火山引擎）而不是内部 id（custom001），轮数用有账的回合
-    // 数：stats.turns 是「本会话最大引擎轮数」，拿它当「跑了几轮」会让人
-    // 以为只跑了一轮（真机两轮显示 1 turns）。
+    // 数：stats.turns 是「单次 run 峰值」，stats.totalTurns 才是跨会话累计；
+    // 拿峰值当「跑了几轮」会让人以为只跑了一轮（真机两轮显示 1 turns）。
     const provider = customProviderLabel(cfg?.customProviders, stats.provider ?? cfg?.provider, cfg?.providerOverrides);
     const timings = stats.turnTimings ?? [];
     const text = formatCacheDigest(timings, {
