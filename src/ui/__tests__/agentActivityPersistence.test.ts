@@ -8,17 +8,24 @@ describe('createAgentActivityPersister', () => {
   it('coalesces a burst into one write', async () => {
     const writes: number[] = [];
     let value = 0;
+    let scheduled: (() => void) | null = null;
     const persister = createAgentActivityPersister({
       intervalMs: 30,
       getValue: () => value,
       write: async (v) => { writes.push(v); },
+      // 定时器由测试手动触发：真机 setTimeout 在负载下会晚到，拍点可能落进
+      // burst 中途，CI 上曾稳定写出 [4, 9]（2026-12-21 判例）。这里只锁
+      // 「一拍内多次 touch 合并为一次写入」的语义，节流节奏由下一条用例覆盖。
+      setTimer: (fn) => { scheduled = fn; return 1; },
+      clearTimer: () => { scheduled = null; },
     });
     for (let i = 0; i < 10; i++) {
       value = i;
       persister.touch();
-      await sleep(2);
     }
-    await sleep(80);
+    expect(scheduled).not.toBeNull();
+    scheduled!();
+    await persister.flush();
     expect(writes).toEqual([9]);
   });
 
