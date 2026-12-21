@@ -1101,33 +1101,47 @@ export function diffLines(original: string, repaired: string): RepairDiffLine[] 
   const n = A.length;
   const m = B.length;
 
-  // LCS length table (bottom-up). Diagram sources are tiny (typically < 200
-  // lines) so the O(n·m) table is a non-issue.
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-
+  // LCS 表是 O(n·m) 内存：图表源码通常只有几百行，但超长源码（几千行）
+  // 会让表膨胀到千万级单元格冻结界面。超过上限退化为逐行位置对拍，
+  // 仍然给出可读的红绿对照，不拼内存。
   const raw: RepairDiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (A[i] === B[j]) {
-      raw.push({ kind: 'same', left: A[i], right: B[j] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      raw.push({ kind: 'changed', left: A[i] });
-      i++;
-    } else {
-      raw.push({ kind: 'changed', right: B[j] });
-      j++;
+  if (n * m > 4_000_000) {
+    const shared = Math.min(n, m);
+    for (let i = 0; i < shared; i++) {
+      raw.push(A[i] === B[i]
+        ? { kind: 'same', left: A[i], right: B[i] }
+        : { kind: 'changed', left: A[i], right: B[i] });
     }
+    for (let i = shared; i < n; i++) raw.push({ kind: 'changed', left: A[i] });
+    for (let j = shared; j < m; j++) raw.push({ kind: 'changed', right: B[j] });
+  } else {
+    // LCS length table (bottom-up). Diagram sources are tiny (typically < 200
+    // lines) so the O(n·m) table is a non-issue.
+    const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) {
+        raw.push({ kind: 'same', left: A[i], right: B[j] });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        raw.push({ kind: 'changed', left: A[i] });
+        i++;
+      } else {
+        raw.push({ kind: 'changed', right: B[j] });
+        j++;
+      }
+    }
+    while (i < n) { raw.push({ kind: 'changed', left: A[i] }); i++; }
+    while (j < m) { raw.push({ kind: 'changed', right: B[j] }); j++; }
   }
-  while (i < n) { raw.push({ kind: 'changed', left: A[i] }); i++; }
-  while (j < m) { raw.push({ kind: 'changed', right: B[j] }); j++; }
 
   // Coalesce adjacent one-sided rows so replacements pair up per row.
   const merged: RepairDiffLine[] = [];

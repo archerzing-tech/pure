@@ -1085,7 +1085,7 @@ async function runRepl(args: CliArgs) {
   // newest-first）灌进 rl.history，退出时把这段会话新增的行存回去。
   // 存不进/读不出都静默退化为空历史——历史只是锦上添花，绝不挡路。
   const inputHistoryPath = `${os.homedir()}/.pure/input-history.json`;
-  let inputHistory: string[] = [];
+  let inputHistory: readonly string[] = [];
   try {
     if (existsSync(inputHistoryPath)) inputHistory = parseInputHistory(JSON.parse(readFileSync(inputHistoryPath, 'utf8')));
   } catch {

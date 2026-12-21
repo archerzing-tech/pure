@@ -9,14 +9,14 @@
 export const MAX_INPUT_HISTORY = 200;
 
 /**
- * 记一条新输入，返回新列表（不就地改参，调用方决定存哪里）。
- * 去重口径与 bash 一致：空串不记；与最近一条相同不记（连发同一条不刷屏）；
- * 其余一律 newest-first 插到最前，超限从尾部裁。
+ * 记一条新输入。去重口径与 bash 一致：空串不记；与最近一条相同不记（连发同一条
+ * 不刷屏）；其余一律 newest-first 插到最前，超限从尾部裁。
+ * 无变化时原样返回入参引用（不复制）：GUI 历史仓库靠引用相等判断「要不要落盘」，
+ * 返回新数组会让每次重复/空输入都白写一次文件。变化时才造新数组，不改入参。
  */
-export function rememberInput(history: readonly string[], text: string, max: number = MAX_INPUT_HISTORY): string[] {
+export function rememberInput(history: readonly string[], text: string, max: number = MAX_INPUT_HISTORY): readonly string[] {
   const trimmed = text.trim();
-  if (!trimmed) return [...history];
-  if (history[0] === trimmed) return [...history];
+  if (!trimmed || history[0] === trimmed) return history;
   return [trimmed, ...history].slice(0, max);
 }
 

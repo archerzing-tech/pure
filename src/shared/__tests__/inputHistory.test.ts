@@ -21,8 +21,15 @@ describe('rememberInput', () => {
     expect(history).toEqual(['a', 'b', 'a']);
   });
 
+  it('returns the same array reference when nothing changed', () => {
+    const history = rememberInput([], 'a');
+    expect(rememberInput(history, '  a  ')).toBe(history); // 重复最新一条
+    expect(rememberInput(history, '   ')).toBe(history); // 空串
+    expect(rememberInput(history, 'b')).not.toBe(history);
+  });
+
   it('caps at MAX_INPUT_HISTORY', () => {
-    let history: string[] = [];
+    let history: readonly string[] = [];
     for (let i = 0; i < MAX_INPUT_HISTORY + 20; i++) history = rememberInput(history, `task-${i}`);
     expect(history).toHaveLength(MAX_INPUT_HISTORY);
     expect(history[0]).toBe(`task-${MAX_INPUT_HISTORY + 19}`); // newest survives

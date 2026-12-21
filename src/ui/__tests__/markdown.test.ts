@@ -1194,6 +1194,16 @@ describe('diffLines (original vs repaired source)', () => {
     expect(changed[0].left).toBe('  B --query--> C[(db)');
     expect(changed[0].right).toBe('  B --query--> C[(db)]');
   });
+
+  it('falls back to positional rows on huge inputs instead of building an O(n·m) table', () => {
+    const original = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
+    const repaired = [...original];
+    repaired[1500] = 'line 1500 changed';
+    const rows = diffLines(original.join('\n'), repaired.join('\n'));
+    expect(rows).toHaveLength(3000);
+    expect(rows[1500]).toEqual({ kind: 'changed', left: 'line 1500', right: 'line 1500 changed' });
+    expect(rows[1499].kind).toBe('same');
+  });
 });
 
 // The mermaid card must follow the SHARED .diagram-slot state machine —

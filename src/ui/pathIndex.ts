@@ -90,6 +90,10 @@ export function warmPathIndex(workspace: string, options: { force?: boolean } = 
   if (!workspace) {
     index = [];
     indexWorkspace = '';
+    // 清空后，上一工作区仍在飞的构建不得再发布旧索引（warmingWorkspace 变了，
+    // then 里的守卫才会拦住它）。
+    warmingWorkspace = '';
+    warming = null;
     return Promise.resolve();
   }
   if (indexWorkspace === workspace && !options.force && Date.now() - warmedAt < INDEX_TTL_MS) {
@@ -97,7 +101,8 @@ export function warmPathIndex(workspace: string, options: { force?: boolean } = 
   }
   if (warming && warmingWorkspace === workspace) return warming;
   warmingWorkspace = workspace;
-  warming = buildIndex(workspace)
+  let promise: Promise<void>;
+  promise = buildIndex(workspace)
     .then((paths) => {
       // A workspace switch mid-warm must not publish the old tree.
       if (warmingWorkspace !== workspace) return;
@@ -110,8 +115,10 @@ export function warmPathIndex(workspace: string, options: { force?: boolean } = 
       // into the composer.
     })
     .finally(() => {
-      warming = null;
+      // 只清自己：切工作区后旧构建的 finally 不能把新构建的 in-flight 标记抹掉。
+      if (warming === promise) warming = null;
     });
+  warming = promise;
   return warming;
 }
 

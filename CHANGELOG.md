@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.13.22
+
+**修超长图示修复对比冻结界面，并修输入历史重复落盘与路径索引预热竞态**
+
+图示修复浮层的逐行对比此前对任意长度源码都构建 O(n·m) 的 LCS 表，几千行图示会把表撑到千万级单元格冻结界面；超过预算后改为逐行位置对拍，仍给出可读的红绿对照。
+
+输入历史内核在「空串 / 与最近一条相同」时原本仍返回新数组，导致 GUI 历史仓库的引用相等判断永远不成立、重复或空输入也重写磁盘；现在无变化时原样返回引用。工作区路径索引预热在切换或清空工作区时，旧构建的收尾会抹掉新构建的进行中标记、还可能回写旧索引；现在只清理自身构建并拦住过期结果。
+
+验证：`bun run typecheck` 通过；`bun test` 全量 6519 通过、4 跳过、0 失败；`markdown`、`inputHistory`、`pathIndex` 定向测试通过。
+
 ## v4.13.21
 
 **修复 CLI 布尔开关吞掉提问、工作区横幅显示当前目录，以及记忆模型下载卡住单次执行的问题**
