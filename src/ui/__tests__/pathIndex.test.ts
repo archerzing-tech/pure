@@ -189,4 +189,26 @@ describe('warmPathIndex (async half)', () => {
     expect(getPathIndex()).toEqual(['src/new.ts']);
     resetPathIndex();
   });
+
+  it('starts a fresh build when force is set and the same workspace is already warming', async () => {
+    resetPathIndex();
+    let releaseOld!: (value: string[]) => void;
+    const oldBuild = new Promise<string[]>((resolve) => { releaseOld = resolve; });
+    let oldBuilds = 0;
+    const firstWork = warmPathIndex('A', { build: () => { oldBuilds += 1; return oldBuild; } });
+    let freshResolve!: (value: string[]) => void;
+    const freshBuild = new Promise<string[]>((resolve) => { freshResolve = resolve; });
+    const forcedWork = warmPathIndex('A', { force: true, build: () => freshBuild });
+    expect(oldBuilds).toBe(1);
+
+    freshResolve(['src/fresh.ts']);
+    await forcedWork;
+    expect(getPathIndex()).toEqual(['src/fresh.ts']);
+
+    // 旧构建晚到不得覆盖强制刷新后的新索引。
+    releaseOld(['src/old.ts']);
+    await firstWork;
+    expect(getPathIndex()).toEqual(['src/fresh.ts']);
+    resetPathIndex();
+  });
 });

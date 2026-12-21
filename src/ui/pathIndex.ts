@@ -105,7 +105,9 @@ export function warmPathIndex(workspace: string, options: WarmPathIndexOptions =
   if (indexWorkspace === workspace && !options.force && Date.now() - warmedAt < INDEX_TTL_MS) {
     return Promise.resolve();
   }
-  if (warming && warmingWorkspace === workspace) return warming;
+  // force 要真的重建：同工作区已有 in-flight 时返回旧 promise 会让强制刷新
+  // 变成空操作；旧构建晚到由下面的 warming !== promise 守卫拦住。
+  if (!options.force && warming && warmingWorkspace === workspace) return warming;
   warmingWorkspace = workspace;
   let promise: Promise<void>;
   const build = options.build ?? buildIndex;
