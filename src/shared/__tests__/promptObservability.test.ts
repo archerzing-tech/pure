@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FilePromptObservationStore } from '../FilePromptObservationStore';
 import { InMemoryPromptObservationStore, parsePromptObservations, PromptObservability } from '../promptObservability';
@@ -216,6 +216,22 @@ describe('PromptObservability', () => {
       const retained = store.list();
       expect(retained.filter((record) => record.type === 'agent_run').map((record) => record.traceId)).toEqual(['run-2', 'run-3']);
       expect(existsSync(`${path}.tmp-${process.pid}`)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('list() returns the newest valid records in order even when the tail has corrupt lines', async () => {
+    const directory = await mkdtemp('/tmp/pure-observability-tail-');
+    try {
+      const path = join(directory, 'traces.jsonl');
+      const store = new FilePromptObservationStore(path, 2);
+      for (let index = 0; index < 4; index++) {
+        store.append({ type: 'agent_run', traceId: `run-${index}`, startedAt: Date.now(), eventCounts: {}, toolCalls: [], reasoningChars: 0, outputChars: 0 });
+      }
+      await writeFile(path, `${readFileSync(path, 'utf8')}{broken\n`, 'utf8');
+      const listed = store.list();
+      expect(listed.filter((record) => record.type === 'agent_run').map((record) => record.traceId)).toEqual(['run-2', 'run-3']);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
