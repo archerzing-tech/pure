@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { FilePromptObservationStore } from '../FilePromptObservationStore';
 import { InMemoryPromptObservationStore, parsePromptObservations, PromptObservability } from '../promptObservability';
@@ -214,8 +214,25 @@ describe('PromptObservability', () => {
         store.append({ type: 'agent_run', traceId: `run-${index}`, startedAt: Date.now(), eventCounts: {}, toolCalls: [], reasoningChars: 0, outputChars: 0 });
       }
       const retained = store.list();
-      expect(retained.filter((record) => record.type === 'agent_run').map((record) => record.traceId)).toEqual(['run-2', 'run-3']);
+      // 1 字节预算装不下任何一条记录：按字节裁剪只保留最新一条，不能清空。
+      expect(retained.filter((record) => record.type === 'agent_run').map((record) => record.traceId)).toEqual(['run-3']);
       expect(existsSync(`${path}.tmp-${process.pid}`)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts to the byte budget instead of rewriting a still-oversized file on every append', async () => {
+    const directory = await mkdtemp('/tmp/pure-observability-bytes-');
+    try {
+      const path = join(directory, 'traces.jsonl');
+      const make = (index: number) => ({ type: 'agent_run' as const, traceId: `run-${index}`, startedAt: 1, eventCounts: {}, toolCalls: [], reasoningChars: 0, outputChars: 0 });
+      const lineSize = Buffer.byteLength(`${JSON.stringify({ schemaVersion: 1, ...make(0) })}\n`, 'utf8');
+      // 记录数上限 10 远未触顶，字节预算只够留两条：append 第 4 条后压缩到最近两条。
+      const store = new FilePromptObservationStore(path, 10, lineSize * 2);
+      for (let index = 0; index < 4; index++) store.append(make(index));
+      expect(store.list().map((record) => (record.type === 'agent_run' ? record.traceId : ''))).toEqual(['run-2', 'run-3']);
+      expect(statSync(path).size).toBeLessThanOrEqual(lineSize * 2);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -232,6 +249,25 @@ describe('PromptObservability', () => {
       await writeFile(path, `${readFileSync(path, 'utf8')}{broken\n`, 'utf8');
       const listed = store.list();
       expect(listed.filter((record) => record.type === 'agent_run').map((record) => record.traceId)).toEqual(['run-2', 'run-3']);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('list() reassembles records longer than the tail-read chunk across multibyte boundaries', async () => {
+    const directory = await mkdtemp('/tmp/pure-observability-chunk-');
+    try {
+      const path = join(directory, 'traces.jsonl');
+      const big = {
+        type: 'agent_run', traceId: 'big', provider: 'é'.repeat(80_000), startedAt: 1,
+        eventCounts: {}, toolCalls: [], reasoningChars: 0, outputChars: 0,
+      };
+      const small = { type: 'agent_run', traceId: 'small', startedAt: 2, eventCounts: {}, toolCalls: [], reasoningChars: 0, outputChars: 0 };
+      await writeFile(path, `${JSON.stringify(big)}\n${JSON.stringify(small)}\n`, 'utf8');
+      const store = new FilePromptObservationStore(path, 2);
+      const listed = store.list();
+      expect(listed.map((record) => (record.type === 'agent_run' ? record.traceId : ''))).toEqual(['big', 'small']);
+      expect(listed[0]?.type === 'agent_run' ? listed[0].provider?.length : 0).toBe(80_000);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
