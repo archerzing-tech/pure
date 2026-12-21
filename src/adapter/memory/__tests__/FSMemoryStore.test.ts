@@ -168,6 +168,17 @@ describe('FSMemoryStore.forget / decay', () => {
     expect(second.decayScore).toBeCloseTo(0.7937005 * 0.72, 5);
   });
 
+  it('reads meta.json fresh so a stale instance cannot overwrite another instance updates', async () => {
+    const other = new FSMemoryStore(root);
+    expect(other.getLastDecayInfo()).toEqual({});
+    writeFileSync(join(root, 'meta.json'), JSON.stringify({ migratedToolPrefsAt: 123 }));
+    expect(other.getLastDecayInfo().migratedToolPrefsAt).toBe(123);
+    await other.decay(0);
+    const meta = JSON.parse(readFileSync(join(root, 'meta.json'), 'utf-8'));
+    expect(meta.migratedToolPrefsAt).toBe(123);
+    expect(meta.lastDecayAt).toBeGreaterThan(0);
+  });
+
   it('decay deletes memories whose health score sinks below the floor', async () => {
     const now = Date.now();
     // 200 天闲置、从未使用：recency 2^(-200/30) ≈ 0.0098 → 健康分 ≈ 0.007 < 0.05。

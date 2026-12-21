@@ -28,10 +28,12 @@ export class FSMemoryStore implements IMemoryStore {
   // 进化阈值（Settings → Memory → 遗忘速度；CLI 经环境变量 PURE_MEMORY_*）。
   // 静态快照 —— CLI 无 UI，进程启动时固定；GUI 用 LocalStorageMemoryStore。
   private evolution?: Partial<EvolutionConfig>;
-  // 衰减运行信息缓存（meta.json 的读缓存；decay 后同步更新）。
-  private decayInfo: MemoryDecayInfo | null = null;
+  // 衰减运行信息（meta.json 每次现读现合并，不缓存：CLI 常同时存在多个
+  // FSMemoryStore 实例共享同一 rootPath，缓存会让后写者拿旧值覆盖别人的字段）。
   // Per-project in-memory cache so search()/list() don't re-read + re-parse the
   // whole JSONL on every turn (a long session retrieves memory on EVERY turn).
+  // Keyed by hashed project dir so cachedForDir() is O(1) instead of re-hashing
+  // every cached project on each bucket scan.
   // Invalidated on add/forget/decay — the only mutating operations.
   private cache = new Map<string, MemoryEntry[]>();
 
@@ -58,19 +60,21 @@ export class FSMemoryStore implements IMemoryStore {
 
   private load(projectPath: string): MemoryEntry[] {
     const dir = projectPath || this.defaultProject;
-    const cached = this.cache.get(dir);
+    const key = projectHash(dir);
+    const cached = this.cache.get(key);
     if (cached) return cached;
     const entries = this.loadFromFile(this.fileFor(dir));
-    this.cache.set(dir, entries);
+    this.cache.set(key, entries);
     return entries;
   }
 
   private persist(projectPath: string, entries: MemoryEntry[]): void {
-    const dir = this.projectDir(projectPath);
+    const project = projectPath || this.defaultProject;
+    const dir = this.projectDir(project);
     mkdirSync(dir, { recursive: true });
     const body = entries.map(e => JSON.stringify(e)).join('\n');
     writeFileSync(join(dir, 'memories.jsonl'), body ? `${body}\n` : '', 'utf-8');
-    this.cache.set(projectPath || this.defaultProject, entries);
+    this.cache.set(projectHash(project), entries);
   }
 
   /** Enumerate entries for a project (used by WASMEmbeddingStore's search to
@@ -119,28 +123,24 @@ export class FSMemoryStore implements IMemoryStore {
     return { ...this.readDecayInfo() };
   }
 
-  /** 首次访问从 meta.json 载入；构造期不预读，迁移检查与 getLastDecayInfo 共用。 */
+  /** 每次从 meta.json 现读：多实例/多进程共享 rootPath 时，构造期读到的
+   *  旧快照不能拿来覆盖别人后来写入的字段。 */
   private readDecayInfo(): MemoryDecayInfo {
-    if (this.decayInfo) return this.decayInfo;
     try {
       const file = join(this.rootPath, 'meta.json');
-      if (!existsSync(file)) {
-        this.decayInfo = {};
-        return this.decayInfo;
-      }
+      if (!existsSync(file)) return {};
       const parsed = JSON.parse(readFileSync(file, 'utf-8')) as MemoryDecayInfo;
-      this.decayInfo = parsed && typeof parsed === 'object' ? parsed : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
-      this.decayInfo = {};
+      return {};
     }
-    return this.decayInfo;
   }
 
   /** 补丁式写入：meta.json 被迁移标记和衰减统计共用，整份覆盖会互相抹掉
-   *  对方的字段（构造即迁移曾清空 lastDecayAt，decay 又抹掉迁移标记）。 */
+   *  对方的字段（构造即迁移曾清空 lastDecayAt，decay 又抹掉迁移标记）。
+   *  每次写前重读磁盘再合并，避免用本实例的旧缓存抹掉其它实例的更新。 */
   private writeDecayInfo(patch: MemoryDecayInfo): void {
     const merged = { ...this.readDecayInfo(), ...patch };
-    this.decayInfo = merged;
     try {
       mkdirSync(this.rootPath, { recursive: true });
       writeFileSync(join(this.rootPath, 'meta.json'), JSON.stringify(merged), 'utf-8');
@@ -194,7 +194,7 @@ export class FSMemoryStore implements IMemoryStore {
       global = [...global, ...moved];
       mkdirSync(this.projectDir(GLOBAL_MEMORY_SCOPE), { recursive: true });
       writeFileSync(this.fileFor(GLOBAL_MEMORY_SCOPE), `${global.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf-8');
-      this.cache.set(GLOBAL_MEMORY_SCOPE, global);
+      this.cache.set(projectHash(GLOBAL_MEMORY_SCOPE), global);
     }
     if (foundAny) this.writeDecayInfo({ migratedToolPrefsAt: Date.now() });
   }
@@ -380,10 +380,7 @@ export class FSMemoryStore implements IMemoryStore {
 
   /** 反向映射：hashed 目录 → 内存缓存列表（decay 合并命中数据用）。 */
   private cachedForDir(dir: string): MemoryEntry[] | undefined {
-    for (const [project, list] of this.cache) {
-      if (projectHash(project || this.defaultProject) === dir) return list;
-    }
-    return undefined;
+    return this.cache.get(dir);
   }
 
   /** Raw file loader used by forget/decay which iterate hashed dirs directly. */
