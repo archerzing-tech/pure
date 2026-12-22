@@ -672,6 +672,7 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     createAck: () => null,
     settleAck: () => {},
     discardAckRow: () => {},
+    retractEcho: () => {},
     echoUser: () => {},
     logDecision: () => {},
   });

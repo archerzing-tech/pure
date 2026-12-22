@@ -1348,6 +1348,33 @@ describe('plan overview completion state', () => {
     expect(seg).toContain('!event.payload.interrupted && gen === this.generation');
   });
 
+  it('echoes the interjection before classification and keeps consecutive submits (2026-12-22 体验刀)', () => {
+    const src = readSource(new URL('../chat.ts', import.meta.url));
+    const orch = readSource(new URL('../../coding-agent/interjectOrchestrator.ts', import.meta.url));
+    const main = readSource(new URL('../main.ts', import.meta.url));
+    // 回显先行：编排器在进入裁决链之前就提交当拍回显一次（连发第二条也不用
+    // 等第一条判定完）；各臂保留的调用经幂等闸只生效第一次。
+    const echoCall = orch.indexOf('    echoUserBubble();\n    try {\n      const run = this.chain.then(');
+    const decideCall = orch.indexOf('const decision = await this.deps.decider.decide(');
+    expect(echoCall).toBeGreaterThan(-1);
+    expect(decideCall).toBeGreaterThan(echoCall);
+    expect(orch).toContain('if (echoShown) return;');
+    // 判定链跑到时回合已结束：先撤预回显再走 send()，避免两条用户气泡。
+    expect(orch).toContain('this.deps.retractEcho(ack);');
+    // 宿主连续提交：布尔闸退役，改为只串行附件装配的接收链；裁决不 await，
+    // 下一条回车可以立刻接上。
+    expect(main).not.toContain('interjectPreparing');
+    expect(main).toContain('interjectPipeline = interjectPipeline.then(');
+    expect(main).toContain('void chat.interject(payload.fullText, payload.imagesWithThumbs, payload.attachmentDisplayText).catch(');
+    // 逐条摘点：settleAck 只摘自己那条；退场不再清回显引用；排期认领回显。
+    const settle = src.indexOf('private settleAck(');
+    expect(src.slice(settle, settle + 400)).toContain('this.settleInterjectEcho(ref);');
+    expect(src.slice(settle, settle + 400)).not.toContain('this.settleInterjectEchoPending();');
+    const discard = src.indexOf('private discardAckRow(');
+    expect(src.slice(discard, discard + 400)).not.toContain('ack.echo = null');
+    expect(src).toContain('if (!ack?.echo?.isConnected) this.addBubble(\'user\', displayText, images);');
+  });
+
   it('serializes concurrent interjects instead of silently dropping them', () => {
     const src = readSource(new URL('../chat.ts', import.meta.url));
     const orch = readSource(new URL('../../coding-agent/interjectOrchestrator.ts', import.meta.url));
@@ -1786,7 +1813,7 @@ describe('plan overview completion state', () => {
     expect(src.slice(foldInFn, foldInFn + 600).indexOf('if (ack) ack.echo = bubble;')).toBeGreaterThan(-1);
     // 插话回显住编排器分发（S2 第六刀），宿主 echoUser 投影做插队与登记。
     const echoFn = src.indexOf('echoUser: (ack, displayText, images) =>');
-    expect(src.slice(echoFn, echoFn + 700).indexOf('ref.echo = bubble')).toBeGreaterThan(-1);
+    expect(src.slice(echoFn, echoFn + 1000).indexOf('ref.echo = bubble')).toBeGreaterThan(-1);
     // 水位核验的裁决住账本（S2 第四刀）；宿主只把残差转排队。
     expect(ledger.indexOf('activityCount > fold.activityCountAtDelivery')).toBeGreaterThan(-1);
     // 残差转排队住收尾缝（S2 第五刀）：foldSettle 依赖把账本残差按合并口径
