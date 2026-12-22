@@ -1,5 +1,6 @@
 import { describe, expect, it, afterEach } from 'bun:test';
 import {
+  TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS,
   TOOL_PRUNE_HEAD_CHARS,
   TOOL_PRUNE_KEEP_RECENT_MESSAGES,
   TOOL_PRUNE_MIN_CHARS,
@@ -24,11 +25,25 @@ function transcriptWithBigOutputs(): Message[] {
 }
 
 describe('pruneOldToolOutputs — 过半窗口的旧大输出裁剪', () => {
-  it('窗口充裕时不动（返回原数组身份）', () => {
+  it('窗口充裕且转录不大时不动（返回原数组身份）', () => {
     const messages = transcriptWithBigOutputs();
     const out = pruneOldToolOutputs(messages, 1_000_000);
     expect(out.messages).toBe(messages);
     expect(out.prunedCount).toBe(0);
+  });
+
+  it('大窗口也按绝对水位裁旧大输出：1M 窗口不等于 50 万 token 才动手', () => {
+    // 149 轮会话的形状：1M 窗口里每发 7 万 token，旧输出每轮重发。
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: '任务' }];
+    // 每发 ≈6.36 万 est token（分字符类估算）；旧 /4 口径下的 52k 字符只值 13k。
+    for (let i = 0; i < 5; i++) messages.push(toolMsg('H'.repeat(8_000) + 'M'.repeat(54_000) + 'T'.repeat(8_000)));
+    for (let i = 0; i < TOOL_PRUNE_KEEP_RECENT_MESSAGES; i++) messages.push({ role: 'assistant', content: `step ${i}` });
+    expect(estimateTranscriptTokens(messages)).toBeGreaterThan(TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS);
+
+    const out = pruneOldToolOutputs(messages, 1_000_000);
+
+    expect(out.prunedCount).toBe(5);
+    expect(String(out.messages[2].content)).toContain('were pruned from the middle');
   });
 
   it('过半窗口时把旧大输出裁成头尾，保留骨架', () => {

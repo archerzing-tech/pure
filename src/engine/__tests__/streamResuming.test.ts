@@ -91,8 +91,13 @@ describe('空正文流超时的专属短阶梯(2026-10-30 判例)', () => {
     // 只有真缩小了才多给一轮，且这一轮与失败那次实质不同。
     const at = engine.indexOf('if (waitedForFirstToken && content.length === 0');
     expect(at).toBeGreaterThan(-1);
-    const block = engine.slice(at, at + 1800);
-    expect(block).toContain("compact(messages, { force: true, aggressive: true, skipSummary: true })");
+    const block = engine.slice(at, at + 2600);
+    // 2026-12-22：救援目标改成「这条载荷的一半」（shrinkToTokens），而不再
+    // 只是 aggressive 的窗口比例——1M 窗口的 70% 比载荷还大，原写法的压缩
+    // 会原地空转。
+    expect(block).toContain("compact(messages, { force: true, aggressive: true, skipSummary: true, shrinkToTokens: shrinkTo })");
+    expect(block).toContain('shrinkToTokens: shrinkTo');
+    expect(block).toContain('notePrefillStall');
     expect(block).toContain('timeoutCompactionRetried = true');
     // 压缩先于停机判定：第一次首块超时就缩小请求，随后的重试才不是原样重发。
     expect(block.indexOf('compact(messages')).toBeLessThan(block.indexOf('streamTimeoutRepeats >= MAX_STREAM_TIMEOUT_RETRIES'));

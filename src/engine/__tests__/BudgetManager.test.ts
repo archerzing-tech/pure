@@ -48,7 +48,7 @@ describe('BudgetManager', () => {
 
   it('returns exceeded immediately when the HARD token cap is hit', () => {
     const bm = new BudgetManager({ ...BASE, maxTotalTokens: 100, hardMaxTokens: 100, graceTurns: 0 });
-    bm.addTokens('x'.repeat(500)); // ~125 tokens > 100 → immediate exceed
+    bm.addTokens('x'.repeat(700)); // 700 个字母 ≈ 128 tokens > 100 → immediate exceed
     expect(bm.check()).toBe('exceeded');
   });
 
@@ -68,10 +68,11 @@ describe('BudgetManager', () => {
     expect(bm.check()).toBe('ok'); // never hard-stops, keeps running
   });
 
-  it('token counting approximates ~4 chars per token', () => {
+  it('token counting follows the calibrated per-class weights', () => {
     const bm = new BudgetManager(BASE);
-    expect(bm.countTokens('1234')).toBe(1);
-    expect(bm.countTokens('12345')).toBe(2);
+    // 字母 5.5 字符/token（英文常见词块含空格），数字 1.5 字符/token。
+    expect(bm.countTokens('abcdefghij')).toBe(2);
+    expect(bm.countTokens('1234')).toBe(3);
     expect(bm.countTokens('')).toBe(0);
   });
 
@@ -80,7 +81,7 @@ describe('BudgetManager', () => {
     // 4 CJK chars ≈ 4 tokens — the old flat length/4 estimator said 1,
     // undercounting real usage ~4× and delaying budget warnings.
     expect(bm.countTokens('中文测试')).toBe(4);
-    // Mixed: 4 CJK + 4 latin → 4 + ceil(4/4) = 5.
+    // Mixed: 4 CJK + 4 字母 → 4 + 4/5.5 ≈ 5.
     expect(bm.countTokens('中文测试abcd')).toBe(5);
     // Hangul + kana also counted as dense CJK.
     expect(bm.countTokens('안녕하세요')).toBe(5);

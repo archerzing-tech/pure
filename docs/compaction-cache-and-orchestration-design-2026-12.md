@@ -1,6 +1,6 @@
 # 压缩缓存窗口对齐 × 编排自主度下放：详细设计（2026-12）
 
-> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3a-1 已落（纯函数 + 20 例）与 B-P3a-2a 已落（账本 + 上限 + 摘要，16 例，2026-12-04）；B-P3a-2b（overlay 包装/结算 + GUI 开关）、B-P3a-3（`merge_branch` + CLI/GUI 两面原子写端口）与 B-P3a-4（工作台待合并/已合并披露）已落 2026-12-05；B-P3b-1（`isolate: 'worktree'` 支级 git 工作树 + 整支合并）已落 2026-12-05，B-P3c 不做**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。A7（2026-12-10 小窗口预算与新会话压缩判例）已落，见 §A7。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[archive/prompt-cache-blueprint-2026-11.md](archive/prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](archive/parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
+> 状态：设计稿（**A-P0/P1/P2/P3/P4 与 B-P0/B-P1 已落并提交；B-P2 两步（本批 DAG + 跨批 queued）与 B3.6 失败现状注入已落，含排队/起止时刻披露；B-P3a-1 已落（纯函数 + 20 例）与 B-P3a-2a 已落（账本 + 上限 + 摘要，16 例，2026-12-04）；B-P3a-2b（overlay 包装/结算 + GUI 开关）、B-P3a-3（`merge_branch` + CLI/GUI 两面原子写端口）与 B-P3a-4（工作台待合并/已合并披露）已落 2026-12-05；B-P3b-1（`isolate: 'worktree'` 支级 git 工作树 + 整支合并）已落 2026-12-05，B-P3c 不做**）。A 线 2026-12-01 改为**观测驱动、无 TTL 表**；A-P1 落码时修正了 `deferHeadroomRatio` 与 85% 软线的互斥取值。A-P4 的实际落点不是搬消息顺序，而是拆 system 块：基础 system 保留缓存断点，摘要/回填作为独立块排在其后。落点锚：`982393a`（v4.11.8 后的 B3.6）。A7（2026-12-10 小窗口预算与新会话压缩判例）已落，见 §A7。A8（2026-12-22 预填充守卫与首块超时救援按载荷收缩）已落码待提交，见 §A8。决策依据：[decision-boundary-2026-11.md](decision-boundary-2026-11.md)、[archive/prompt-cache-blueprint-2026-11.md](archive/prompt-cache-blueprint-2026-11.md)、[parallel-window-utilization-2026-11.md](archive/parallel-window-utilization-2026-11.md)、[agent-comparison-2026-12.md](agent-comparison-2026-12.md)。
 > 取数：读本仓库 v4.11.7 源码与 2026-12-01 两路定点勘探；不引用未经同题对照的「谁更强」分数。本文只回答「怎么改」，按分期给施工单。
 > 判据先行：两块都属于**机制工程**，不是提示词工程。压缩是物理不变量 + 有披露（决策边界 §二 C 档，已有定调「自动压缩=C」）；编排下放照 `stop_branch` 判例的形状——**何时做、做什么归模型；怎么做成、物理上限、终态保证留宿主**。
 > 锚口径（2026-12-04 复核）：文内 `file:line` 已逐条对过当时代码，**符号名是权威锚**（行号随提交漂移）；同日修正七处描述漂移——`noteCompaction` 实为两参、`cacheWindow.test.ts` 现 25 例、`chat.test.ts` 锁的是 idle 可取消性而不是 85/70 字面量、`BranchLifecycle` 没有 `queued` 态、`buildRequestDetailFragments` 仍保留、反应式学到的是整份预算而不是 `hardMarginTokens`。
@@ -283,6 +283,38 @@ cold ──第 1 次 hit>0──> warming ──连续第 2 次──> live
 **验证**：`bun run typecheck` 通过；`providers` / `AgentLoopEngine` 187 pass（新增小窗口预算不塌缩、新会话无可淘汰历史不报压缩两例；原主动压缩用例改为带真实历史以保持原意）；`chat` + `i18n` 186 pass（新增提示接线源码锁）。判例锚用符号名：`resolvePromptBudget` 的 `reserveIsPaired` / `reserveShareCap`，引擎的 `hasEvictableHistory`，GUI 的 `SMALL_WINDOW_NOTICE_TOKENS`。两处修改都是纯 TS、无平台分支，macOS 与 Windows 行为一致。
 
 32k 断崖的回归用 `providers.test.ts` 的 `holds the input budget across the 32k threshold instead of dropping it (2026-12-10)`：阈值三点逐值断言 + `[32767, 131072]` 每点的 1/4 下界与三段和 + 拐点（族天花板与 1/4 相交）+ 族配对不变。审查覆盖缺口用 `holds the budget invariants across a (window, reserve, margin) matrix (2026-12-10)` 补：13 个窗口（含 512/1024/2048 极窄段与 32767/32768/32769 阈值邻域）× 3 种预留（缺省/2048/32768）× 2 种余量（缺省/512）× 全内置舰队，断言三段和、输入 ≥1、输入随窗口单调不减、未成对路径 ≥25% 地板；旧 fleet guard 只跑缺省配对，采样点全在安全区，拦不住阈值邻近的断层。
+
+## A8. 预填充守卫与「首块超时救援不空转」判例（2026-12-22）
+
+**症状**：一次 149 轮的会话，累计输入 16,381,863 token、输出 141,634 token；最后一发停在「生成超时：模型在 3m 内没有输出第一个内容块（连续 2 次，每次都是新建连接重发）」，只能靠用户手动重发或开新会话。
+
+**根因一：压缩只按窗口比例排线，而首块延迟是载荷的物理函数**。1M 窗口上 85% 软线是 85 万 token，149 轮里每发 11 万 token 的首块就已经在服务端烧满 90s——压缩从不开闸，页面每轮重发同一份大载荷。修法不是再调一个常量，而是把首块延迟学成一条**会话上限**：
+
+- `ContextEngine.observeFirstTokenLatency(ms, promptTokens)`：首块 ≥45s 且载荷 ≥32k 时，有效窗口压到该载荷的 60%（下限 24k）；连续 3 次 ≤12s 的健康首块再逐档放宽 25%，直到回到 provider 窗口。小载荷的慢首块是端点抽风，不学。
+- `ContextEngine.notePrefillStall(promptTokens)`：首块等满超时（一个块都没来）时不再等观测——直接把上限设成这条载荷的一半。
+- `effectiveMaxTokens() = min(provider 窗口, 学出的上限)`：`needsCompaction` / `suggestCompaction` / `compact` 的软线、硬线、L1 回收目标全部按它排。`inputWindowTokens()` 仍报 provider 窗口（头尾裁剪的水位是另一件事）。学的上限活在会话的 ContextEngine 实例里，GUI 跨回合复用、CLI 每次启动重学。
+
+**根因二：超时救援的回收目标比载荷还大，救援原地空转**。旧写法 `aggressive: true` 的目标是 `AGGRESSIVE_BUDGET_RATIO(0.7) × 窗口`——1M 窗口上这是 70 万，比 11 万的载荷还大，`shrank` 判据恒为假，于是「已先压缩上下文再重试」从不出现，重发的是同一份大请求。现在救援传 `shrinkToTokens = max(16k, 载荷 / 2)`（`ContextCompactionOptions.shrinkToTokens`），它同时成为 L1 的回收目标与驱逐后的保留上限；门槛从 5 万降到 2.4 万，中等大请求也进救援。
+
+**根因三：两处「与窗口成比例」的手脚在大窗口上永不触发**——同一类缺陷，一起封顶：
+
+- 阶段 4 旧大输出头尾裁剪：`min(窗口 × 50%, 60k token)`（`TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS`）。窗口多大，旧抓取/旧堆栈都不该整轮重发。
+- L1b 过期写入正文的清理门槛：`min(24k, max(8k, 窗口 × 10%))`。原来 1M 窗口要省够 10 万 token 才值得断缓存，12k 的写入正文于是永远清不掉。
+
+**边界与挂账**：
+- 学的上限只降不猜：没有慢首块证据时不设上限，长任务仍可用满 provider 窗口。
+- 子代理的 compactor 端口转接 `observeFirstTokenLatency` / `notePrefillStall`，救援同样按「载荷的一半」压；委托窗口本身已 ≤100k。
+- 首块延迟取样含传输层 status 之外的等待（`status` 帧不算模型开口，与 `streamDeadline` 同口径）。
+
+**真机探针**：`bun run verify:prefill-guard -- --rounds 6 --seed-tokens 40000 --grow-tokens 25000`（`scripts/verify-prefill-guard.ts`）按引擎的发送序列跑：头尾裁剪 → 排期/压缩 → `streamWithDeadline` 测首块 → 喂 `observeFirstTokenLatency` → 追加合成 read_file 输出，逐轮打印载荷 / provider 读数 / 首块延迟 / 学出的上限 / 压缩动作。2026-12-22 在本机端点（`hy4flash-free`，窗口 121.9k）实测：40.1k → 65.1k → 90.1k 载荷的首块分别是 3.2s / 3.8s / 5.3s，守卫未触发（正确：没过 45s 线）；还没在慢端点上看到限收敛的那一段。
+
+**真机读数（`--first-token-ms 3000`，6 轮）**：第 1 轮 40.1k 载荷首块超时 → 学出上限 24.0k（载荷的一半）；接下来两轮载荷被压到 25.1k / 25.2k，连续健康首块把上限逐档放到 30.0k，之后载荷稳定在 25.1k–25.2k（被压下并维持）。代价写清：L1 清空后最老的 seed 用户消息也被驱逐，中段载荷一度掉到 96（只剩占位）——救援按「载荷的一半」收缩时，最老的对话会一起让位；上限回稳后新读入的内容再填回来。
+
+**估算器标定（同一批探针暴露的另一半，2026-12-22）**：旧公式 `cjk + (len - cjk)/4` 拿四种等长（各 60k 字符）样本对真机读数：prose est 15.1k → provider 11.8k（高估 1.28×）、code 15.1k → 14.9k、json 15.1k → 22.1k（**低估 1.46×**）、synth 15.1k → 13.1k。低估的 JSON 正是工具输出最常见的形态：估少 → 压缩线晚到 → 首块被拖过超时线。所以拉丁文本改为分字符类计（`src/shared/tokenEstimate.ts`）：字母 5.5 字符/token、数字 1.5、结构标点（引号/括号/冒号/逗号/运算符）1.5、空白 2.5，非 CJK 非 ASCII 仍按 4；`estimateMessageTokens` 里 tool_calls 原先额外的 4/3 密集系数随之删掉（结构字符已单算，再乘一次会把 write_file 正文高估三成）。改后重跑同一批样本：prose est 13.8k → 11.8k（provider ÷ 估算 = 0.854）、code 17.1k → 14.9k（0.870）、json 22.4k → 22.1k（0.983）、synth 14.6k → 13.1k（0.897）——四形态都不再低估（低估是危险侧），最坏高估 17%。代价：锁住估算算术的测试按 1.375× 字符量重定（`ContextEngine.test.ts`、`BudgetManager.test.ts`、`toolOutputPrune.test.ts`）；prompt 段预算快照的工具 schema 上限随新尺重定（hello 2230 → 2463 实测、上限 2400 → 2650；编码回合 11587 → 13389、上限 12450 → 14400），**内容没增，只是原先量少了**。
+
+**验证**：`bun run typecheck` 通过；`bun run lint:conventions` 通过；全量 `bun test` 6550 pass / 2 skip / 0 fail；子代理 70 pass。新增用例：大窗口绝对水位裁剪、慢首块压窗口、小载荷不学、超时学半个载荷并逐档放宽、`shrinkToTokens` 驱逐（对照 `aggressive` 空转）、引擎救援传 `shrinkToTokens` 且喂 `notePrefillStall`、四形态估算比锁。源码文本锁（`streamResuming.test.ts`）同步改为新调用点。未做真机 1M 窗口复跑（`hy4flash-free` 的最长观测窗只到 90k）——上限在慢端点上的收敛速度没有观测样本。
+
+**本机真机案例（2026-12-22，已重建并替换 `D:\applications\pure\pure-app.exe` 与 `binaries\pure-cli.exe`）**：新增 `scripts/verify-long-context-live.ts`（`bun run verify:long-context-live`），用 WebView2 远程调试口（CDP，与 `verify-gui-perf` 同一管道）驱动本机 GUI：点「新对话」拿会话 id → 在应用临时工作区生成 12 个大 JSON（每个 read_file 头部切片 ≈ 32k 字符、估算合计 135k token，超过 121.9k 窗口的 85% 线）→ 发一个只读文件的任务 → 轮询 `~/.pure/sessions/<id>/` 的产物判定。连跑 4 个会话（`session_1797949284953_3` 等）读数一致：都在 11 次以内的工具轮后触发主动压缩（`stats.json.compactions` 2–6、消息里 `result cleared after compaction` 占位 7–16 条，模型在结果被清掉后会重新 read_file 补齐），首块延迟 2.9–3.4s、无首块超时，`answer.txt` 12/12 正确，provider 累计 prompt 650k–1.50M。默认 12 文件完整跑一轮约 60–150s；退出码 0 表示四项判定（完成、答案文件、无首块超时、发生压缩）全过。
 
 ---
 

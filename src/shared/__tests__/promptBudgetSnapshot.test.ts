@@ -89,20 +89,24 @@ function expectWithinBudgets(context: PromptAssemblyContext, userText: string, t
 }
 
 describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
-  it('GUI 无 workspace hello：system ≤ 5850 tok，工具 schema ≤ 2400 tok', () => {
+  it('GUI 无 workspace hello：system ≤ 5850 tok，工具 schema ≤ 2650 tok', () => {
     // 实测 system=5599（18 段，含三条 hub 索引行）。
     // 工具 schema 预算 2026-12-20 正式重估：2026-12-10 的 1950 对应 8 个动态能力
     // 工具（实测 1812）；此后 4.13.17 新增 list_pure_instances / control_pure_instance
     // 两个多窗工具（+≈530 tok）、4.13.8 的 configure_channel 扩充 WeCom 与去配对
     // 说明（+≈100 tok）。本次先精简各描述（实测从 2428 降到 2230），再按实测 +7.6%
     // 余量定为 2400，不直接放宽旧上限。再加工具先瘦身或走 deferred。
-    expectWithinBudgets(helloContext, 'hello', 5850, 2400);
+    // 2026-12-22：估算器改为分字符类后，同一份 schema 从 2230 估成 2463——JSON
+    // 结构字符（引号/括号/冒号）本来就比散文贵，旧 /4 低估了它。上限随尺子重定
+    // 为 2463 + 7.6% ≈ 2650；内容没增，只是原先量少了。
+    expectWithinBudgets(helloContext, 'hello', 5850, 2650);
   });
 
-  it('GUI workspace 编码回合：system ≤ 4800 tok，工具 schema ≤ 12450 tok', () => {
-    // 实测 system=4369（17 段）、工具 schema=11587（35 内建 + 8 动态）。
+  it('GUI workspace 编码回合：system ≤ 4800 tok，工具 schema ≤ 14400 tok', () => {
+    // 实测 system=4369（17 段）；工具 schema 2026-12-22 分字符类重估后为 13389
+    // （旧 /4 口径 11587 低估了 JSON 结构字符），上限按 +7.5% 余量定为 14400。
     // 工具 schema 是首轮真正的大头，所以它单独有上限。
-    expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 12450);
+    expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 14400);
   });
 
   it('技能索引段体积只随技能条数增长，不随正文长度增长（2026-12-10 hub 索引化）', () => {
@@ -122,11 +126,13 @@ describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
     expect(section).toContain('read_agent_skill(name)');
   });
 
-  it('索引化省下的就是正文体积：三份真实大小技能（30,481 字符）≈7.6k tok/回合', () => {
+  it('索引化省下的就是正文体积：三份真实大小技能（30,481 字符）≈5.5k tok/回合', () => {
     // 2026-12-10 实测（.agents/skills 三份 SKILL.md）：
     //   旧全文内联段 7,998 tok → 索引段 240 tok，差 7,758；
     //   新增 read_agent_skill schema 151 tok，净省 ≈7,607 tok/回合。
-    // 这里用同量级合成正文锁住「索引段远小于正文」这条不变量。
+    // 2026-12-22 分字符类重估后同一批正文 ≈5,500 tok（散文按 5.5 字符/token），
+    // 索引段仍是两百出头——「索引段远小于正文」这条不变量不变。
+    // 这里用同量级合成正文锁住这条不变量。
     const bodies = ['x'.repeat(10_000), 'y'.repeat(10_000), 'z'.repeat(10_000)].join('');
     const skills = [
       { name: 'a', description: 'A skill', body: bodies.slice(0, 10_000), enabled: true },
@@ -134,7 +140,7 @@ describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
       { name: 'c', description: 'C skill', body: bodies.slice(20_000), enabled: true },
     ];
     const section = buildSkills(skills);
-    expect(estimatePromptTokens(bodies)).toBeGreaterThan(7_000);
+    expect(estimatePromptTokens(bodies)).toBeGreaterThan(5_000);
     expect(estimatePromptTokens(section)).toBeLessThan(300);
     const readTool = DYNAMIC_CAPABILITY_TOOL_DEFS.find((d) => d.name === 'read_agent_skill');
     expect(readTool).toBeTruthy();

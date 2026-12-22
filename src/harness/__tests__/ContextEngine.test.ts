@@ -140,7 +140,7 @@ describe('ContextEngine', () => {
     const engine = new ContextEngine({ maxMessages: 1000, maxTokens: 220 });
     const bigPair = (id: string): Message[] => [
       { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'read_file', arguments: '{}' } }] },
-      { role: 'tool', content: 'x'.repeat(400), toolCallId: id, toolName: 'read_file' }, // ~100 tokens
+      { role: 'tool', content: 'x'.repeat(550), toolCallId: id, toolName: 'read_file' }, // ~100 tokens
     ];
     const msgs: Message[] = [
       ...bigPair('p0'), ...bigPair('p1'), ...bigPair('p2'), ...bigPair('p3'), ...bigPair('p4'),
@@ -151,7 +151,7 @@ describe('ContextEngine', () => {
     expect(result.evictedMessages).toBeGreaterThanOrEqual(2);
     expect(result.messages.some(m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === 'p0'))).toBe(false);
     expect(result.messages.some(m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === 'p4'))).toBe(true);
-    expect(result.messages.at(-1)?.content).toBe('x'.repeat(400));
+    expect(result.messages.at(-1)?.content).toBe('x'.repeat(550));
   });
 
   it('prices assistant tool-call arguments into the window (wire payload, not just content)', async () => {
@@ -160,7 +160,7 @@ describe('ContextEngine', () => {
     // "compacted" to a window that still overflowed, and every subsequent
     // turn 400'd (context length) — the session wedged even on fresh input.
     const heavyPair = (id: string): Message[] => [
-      { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'write_file', arguments: JSON.stringify({ path: `/tmp/${id}.html`, content: 'x'.repeat(600) }) } }] },
+      { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'write_file', arguments: JSON.stringify({ path: `/tmp/${id}.html`, content: 'x'.repeat(825) }) } }] },
       { role: 'tool', content: 'ok', toolCallId: id, toolName: 'write_file' },
     ];
     const engine = new ContextEngine({ maxMessages: 1000, maxTokens: 500 });
@@ -458,7 +458,7 @@ describe('ContextEngine', () => {
   // BEFORE eviction, so it is the first thing that gives.
 
   /** An assistant+tool pair whose tool result is `chars` characters of 'x'. */
-  const bigPair = (id: string, chars = 4000): Message[] => [
+  const bigPair = (id: string, chars = 5500): Message[] => [
     { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'read_file', arguments: '{}' } }] },
     { role: 'tool', content: 'x'.repeat(chars), toolCallId: id, toolName: 'read_file' },
   ];
@@ -479,13 +479,13 @@ describe('ContextEngine', () => {
     expect(result.compacted).toBe(true);
     // The newest result stays verbatim — the model is usually still working
     // from it — and a cleared one keeps its identity so the wire stays valid.
-    expect(result.messages.at(-1)?.content).toBe('x'.repeat(4000));
+    expect(result.messages.at(-1)?.content).toBe('x'.repeat(5500));
     const cleared = result.messages.find(m => m.role === 'tool' && m.content.startsWith('[old read_file result cleared'));
     expect(cleared).toMatchObject({ toolName: 'read_file', toolCallId: 'a' });
     // 占位符保留原结果开头，让模型至少记得这次读到了什么。
     expect(String(cleared?.content)).toContain('Preview: x');
     // Input untouched.
-    expect(msgs[1].content).toBe('x'.repeat(4000));
+    expect(msgs[1].content).toBe('x'.repeat(5500));
   });
 
   it('leaves tool results alone while the window fits', async () => {
@@ -495,7 +495,7 @@ describe('ContextEngine', () => {
     expect(result.microcompactedToolResults).toBe(0);
     expect(result.compacted).toBe(false);
     expect(result.messages).toHaveLength(4);
-    expect(result.messages.at(-1)?.content).toBe('x'.repeat(4000));
+    expect(result.messages.at(-1)?.content).toBe('x'.repeat(5500));
   });
 
   it('ignores small tool results: the placeholder would cost as much as it saves', async () => {
@@ -518,7 +518,7 @@ describe('ContextEngine', () => {
       { role: 'assistant', content: '', toolCalls: calls },
       ...calls.map(call => ({
         role: 'tool' as const,
-        content: 'x'.repeat(2_000),
+        content: 'x'.repeat(2_750),
         toolCallId: call.id,
         toolName: 'read_file',
       })),
@@ -553,7 +553,7 @@ describe('ContextEngine', () => {
       { role: 'assistant', content: '', toolCalls: calls },
       ...calls.map(call => ({
         role: 'tool' as const,
-        content: 'x'.repeat(600),
+        content: 'x'.repeat(825),
         toolCallId: call.id,
         toolName: 'read_file',
       })),
@@ -768,7 +768,7 @@ describe('ContextEngine', () => {
   function softPair(id: string): Message[] {
     return [
       { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name: 'read_file', arguments: '{}' } }] },
-      { role: 'tool', content: 'x'.repeat(400), toolCallId: id, toolName: 'read_file' },
+      { role: 'tool', content: 'x'.repeat(550), toolCallId: id, toolName: 'read_file' },
     ];
   }
 
@@ -825,12 +825,12 @@ describe('ContextEngine', () => {
 
   it('learns the provider/estimate ratio from usage and applies it to the pressure check', () => {
     const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: 10_000 });
-    const probe: Message[] = [{ role: 'user', content: 'a'.repeat(8_000) }]; // ≈2000 tokens
+    const probe: Message[] = [{ role: 'user', content: 'a'.repeat(11_000) }]; // ≈2000 tokens
 
     engine.observePromptUsage(3_000, probe);
 
     expect(engine.getEstimateScale()).toBeCloseTo(1.5, 5);
-    const near: Message[] = [{ role: 'user', content: 'a'.repeat(24_000) }]; // raw ≈6000
+    const near: Message[] = [{ role: 'user', content: 'a'.repeat(33_000) }]; // raw ≈6000
     // Raw is below the 8500 trigger; the provider's real count is 9000 — the
     // calibrated check must see the wall the provider will see.
     expect(estimateTokens(near)).toBeLessThan(8_500);
@@ -838,7 +838,7 @@ describe('ContextEngine', () => {
   });
 
   it('ignores noisy usage reports and clamps a pathological one', () => {
-    const probe: Message[] = [{ role: 'user', content: 'a'.repeat(8_000) }]; // ≈2000 tokens
+    const probe: Message[] = [{ role: 'user', content: 'a'.repeat(11_000) }]; // ≈2000 tokens
     const tiny = new ContextEngine({ maxMessages: 100_000, maxTokens: 10_000 });
     tiny.observePromptUsage(400, probe);
     expect(tiny.getEstimateScale()).toBe(1);
@@ -851,9 +851,9 @@ describe('ContextEngine', () => {
   it('converts the calibrated target back to estimate units before L1 clears', async () => {
     const engine = new ContextEngine({ maxMessages: 1000, maxTokens: 10_000, microcompaction: { keepRecent: 0, minChars: 100 } });
     // The provider counts 2× our estimate, so the 85% line is 4250 of OUR tokens.
-    engine.observePromptUsage(4_000, [{ role: 'user', content: 'a'.repeat(8_000) }]);
+    engine.observePromptUsage(4_000, [{ role: 'user', content: 'a'.repeat(11_000) }]);
     expect(engine.getEstimateScale()).toBe(2);
-    const msgs = Array.from({ length: 10 }, (_, i) => pair(`cal${i}`, 'x'.repeat(2_000))).flat();
+    const msgs = Array.from({ length: 10 }, (_, i) => pair(`cal${i}`, 'x'.repeat(2_750))).flat();
 
     const result = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
 
@@ -893,11 +893,11 @@ describe('ContextEngine', () => {
   });
 
   it('soft mode lets L1 microcompaction satisfy the trigger before any eviction', async () => {
-    // 18 pairs of 200-char results (≈56 tokens each) ≈ 1008 tokens: over the
+    // 18 pairs of 275-char results (≈52 tokens each) ≈ 936 tokens: over the
     // trigger. keepRecent: 8 protects the newest 8; L1 clears old results to
     // placeholders until the window is back under 850 — L2 must NOT run. The
-    // target-driven pass stops as soon as the line is reached, so it may clear
-    // fewer than all 10 unprotected results.
+    // target-driven pass stops as soon as the 700 line is reached, so it clears
+    // well under all 10 unprotected results.
     const engine = new ContextEngine({
       maxMessages: 1000,
       maxTokens: 1000,
@@ -905,13 +905,13 @@ describe('ContextEngine', () => {
     });
     const msgs = Array.from({ length: 18 }, (_, i) => [
       { role: 'assistant' as const, content: '', toolCalls: [{ id: `q${i}`, index: 0, function: { name: 'read_file', arguments: '{}' } }] },
-      { role: 'tool' as const, content: 'x'.repeat(200), toolCallId: `q${i}`, toolName: 'read_file' },
+      { role: 'tool' as const, content: 'x'.repeat(275), toolCallId: `q${i}`, toolName: 'read_file' },
     ]).flat();
 
     const result = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
 
     expect(result.compacted).toBe(true);
-    expect(result.microcompactedToolResults).toBeGreaterThanOrEqual(8);
+    expect(result.microcompactedToolResults).toBeGreaterThanOrEqual(5);
     expect(result.microcompactedToolResults).toBeLessThanOrEqual(10);
     expect(result.reclaimedTokens).toBeGreaterThan(0);
     expect(result.evictedMessages).toBe(0);
@@ -979,9 +979,9 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     // 5000 预算下 L1b 清掉两段旧的即落回墙内，无需驱逐，最近一段得以保留。
     const engine = new ContextEngine({ maxMessages: 1000, maxTokens: 5_000, microcompaction: { keepRecent: 1 } });
     const msgs: Message[] = [
-      ...writePair('a', 'src/a.ts', 12_000),
-      ...writePair('b', 'src/b.ts', 12_000),
-      ...writePair('c', 'src/c.ts', 12_000),
+      ...writePair('a', 'src/a.ts', 22_000),
+      ...writePair('b', 'src/b.ts', 22_000),
+      ...writePair('c', 'src/c.ts', 22_000),
     ];
 
     const result = await engine.compact(msgs);
@@ -993,19 +993,19 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     // 配对没破：三个工具结果原样在，toolCallId 一一对应。
     expect(result.messages.filter(m => m.role === 'tool').map(m => m.toolCallId)).toEqual(['a', 'b', 'c']);
     // 最近一段正文不动；旧的两段换成合法 JSON 占位，path 与取回指引都在。
-    expect(argsOf(result.messages[4]).content).toBe('x'.repeat(12_000));
+    expect(argsOf(result.messages[4]).content).toBe('x'.repeat(22_000));
     const cleared = argsOf(result.messages[0]);
     expect(cleared.path).toBe('src/a.ts');
     expect(String(cleared.content)).toContain('write body cleared after compaction');
     expect(String(cleared.content)).toContain('read_file');
     // 入参不被改。
-    expect(argsOf(msgs[0]).content).toBe('x'.repeat(12_000));
+    expect(argsOf(msgs[0]).content).toBe('x'.repeat(22_000));
   });
 
   it('leaves write bodies alone while the window fits', async () => {
     const engine = new ContextEngine({ maxMessages: 100, maxTokens: 100_000, microcompaction: {} });
     // 只有一段正文时它还在保护窗内（WRITE_BODY_KEEP_RECENT=1），不该被清。
-    const msgs = writePair('a', 'a.ts', 12_000);
+    const msgs = writePair('a', 'a.ts', 22_000);
 
     const result = await engine.compact(msgs);
 
@@ -1019,9 +1019,9 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     // 窗口 32k 是判例里的真实窗口：两段旧正文 ≈ 8k，正好够一次 10% 的收益。
     const engine = new ContextEngine({ maxMessages: 100, maxTokens: 32_000, microcompaction: {} });
     const msgs = [
-      ...writePair('a', 'a.ts', 12_000),
-      ...writePair('b', 'b.ts', 12_000),
-      ...writePair('c', 'c.ts', 12_000),
+      ...writePair('a', 'a.ts', 22_000),
+      ...writePair('b', 'b.ts', 22_000),
+      ...writePair('c', 'c.ts', 22_000),
     ];
 
     expect(engine.needsCompaction(msgs)).toBe(true);
@@ -1038,9 +1038,9 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     // 清理必须自己证明收益够大：不足窗口 10% 就先不动，交给后续驱逐。
     const engine = new ContextEngine({ maxMessages: 100, maxTokens: 1_000_000, microcompaction: {} });
     const msgs = [
-      ...writePair('a', 'a.ts', 12_000),
-      ...writePair('b', 'b.ts', 12_000),
-      ...writePair('c', 'c.ts', 12_000),
+      ...writePair('a', 'a.ts', 22_000),
+      ...writePair('b', 'b.ts', 22_000),
+      ...writePair('c', 'c.ts', 22_000),
     ];
 
     expect(engine.needsCompaction(msgs)).toBe(false);
@@ -1050,7 +1050,7 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
   });
 
   it('does not re-clear an already-cleared body on a second pass', () => {
-    const msgs = writePair('a', 'a.ts', 12_000);
+    const msgs = writePair('a', 'a.ts', 22_000);
     const opts = { keepRecent: 0, minChars: 1_000 };
 
     const first = microcompactWriteBodies(msgs, opts);
@@ -1088,9 +1088,9 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
   it('soft pre-send compaction sheds write bodies before evicting anything', async () => {
     const engine = new ContextEngine({ maxMessages: 1000, maxTokens: 12_000, microcompaction: {} });
     const msgs = [
-      ...writePair('a', 'a.ts', 12_000),
-      ...writePair('b', 'b.ts', 12_000),
-      ...writePair('c', 'c.ts', 12_000),
+      ...writePair('a', 'a.ts', 22_000),
+      ...writePair('b', 'b.ts', 22_000),
+      ...writePair('c', 'c.ts', 22_000),
     ];
 
     const result = await engine.compactBeforeSend(msgs);
@@ -1104,7 +1104,7 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     const engine = new ContextEngine({ maxMessages: 100, maxTokens: 1_000, microcompaction: {} });
     const msgs: Message[] = [
       { role: 'user', content: 'write it' },
-      ...writePair('a', 'a.ts', 12_000),
+      ...writePair('a', 'a.ts', 22_000),
     ];
 
     const result = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 }, skipSummary: true });
@@ -1244,9 +1244,9 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
       toolCalls: [{
         id,
         index: 0,
-        // 3.2 万字符一段 ≈ 1.07 万 token（4/3 密集系数）：一段旧正文就
-        // 超过 10 万窗口的 10% 门槛，值得断一次缓存。
-        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(32_000) }) },
+        // 6 万字符一段 ≈ 1.09 万 token：一段旧正文就超过 10 万窗口的 10%
+        // 门槛（上限 24k），值得断一次缓存。
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(60_000) }) },
       }],
     });
     const msgs: Message[] = [writeCall('a'), writeCall('b')];
@@ -1287,8 +1287,8 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
       toolCalls: [{
         id,
         index: 0,
-        // 3.2 万字符一段：在 10 万窗口里超过 10% 的清理门槛，值得断一次缓存。
-        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(32_000) }) },
+        // 6 万字符一段：在 10 万窗口里超过 10% 的清理门槛，值得断一次缓存。
+        function: { name: 'write_file', arguments: JSON.stringify({ path: `${id}.ts`, content: 'x'.repeat(60_000) }) },
       }],
     });
     const staleMsgs: Message[] = [writeCall('a'), writeCall('b')];
@@ -1298,5 +1298,70 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     }
     expect(stale.suggestCompaction(staleMsgs).action).toBe('compact-now');
     expect(takeCacheWindowDisclosure()).toBeUndefined();
+  });
+
+  // ── 预填充守卫（2026-12-22）：首块延迟学成会话上限 ──────────────────
+  // 149 轮真机判例：1M 窗口里的 11 万 token 载荷，85% 线在 85 万——压缩
+  // 永不开闸，首块在服务端烧满 90s、重发两次后停机。慢首块是载荷的物理函数，
+  // 必须能压低有效窗口。
+  it('慢首块 + 大载荷压低有效窗口，压缩因此提前开闸', () => {
+    const msgs: Message[] = [
+      { role: 'user', content: 'do it' },
+      ...pair('a', 'x'.repeat(400_000)),
+    ];
+    const engine = new ContextEngine({ maxMessages: 1_000_000, maxTokens: 1_000_000 });
+    expect(engine.needsCompaction(msgs)).toBe(false);
+
+    engine.observeFirstTokenLatency(60_000, 100_000);
+
+    expect(engine.prefillCeilingTokens()).toBe(60_000);
+    expect(engine.needsCompaction(msgs)).toBe(true);
+  });
+
+  it('小载荷的慢首块不学：那是端点卡顿，不是预填充', () => {
+    const engine = new ContextEngine({ maxMessages: 1_000, maxTokens: 1_000_000 });
+    engine.observeFirstTokenLatency(80_000, 8_000);
+    expect(engine.prefillCeilingTokens()).toBeUndefined();
+  });
+
+  it('首块超时学出半个载荷的上限，连续健康首块逐档放宽', () => {
+    const engine = new ContextEngine({ maxMessages: 1_000, maxTokens: 1_000_000 });
+
+    expect(engine.notePrefillStall(120_000)).toBe(60_000);
+    // 健康首块两发还不足以放宽（一发的抽风不该改策略）。
+    engine.observeFirstTokenLatency(3_000, 40_000);
+    engine.observeFirstTokenLatency(4_000, 40_000);
+    expect(engine.prefillCeilingTokens()).toBe(60_000);
+    // 第三发快样本：放宽 25%，长任务不因为一次慢发被永久降配。
+    engine.observeFirstTokenLatency(5_000, 40_000);
+    expect(engine.prefillCeilingTokens()).toBe(75_000);
+  });
+
+  it('shrinkToTokens 按绝对目标压缩：1M 窗口里 aggressive 的 70% 不会空转', async () => {
+    const msgs: Message[] = [
+      { role: 'user', content: 'do it' },
+      ...pair('a', 'y'.repeat(200_000)),
+      ...pair('b', 'y'.repeat(200_000)),
+      ...pair('c', 'y'.repeat(200_000)),
+    ];
+    const engine = new ContextEngine({ maxMessages: 1_000_000, maxTokens: 1_000_000 });
+
+    // 对照：1M 窗口的 aggressive 目标（70%）比载荷还大，什么也不会驱逐——
+    // 这正是超时救援此前空转、重发同一份大请求的原因。
+    const noop = await engine.compact(msgs, { force: true, aggressive: true, skipSummary: true });
+    expect(noop.evictedMessages).toBe(0);
+
+    const shrink = Math.floor(estimateTokens(msgs) / 2);
+    const compacted = await engine.compact(msgs, {
+      force: true,
+      aggressive: true,
+      skipSummary: true,
+      shrinkToTokens: shrink,
+    });
+
+    // L1 先清旧结果正文，不够再驱逐整组：两种都算真的变小了。
+    expect(compacted.evictedMessages + compacted.microcompactedToolResults).toBeGreaterThan(0);
+    expect(compacted.estimatedTokens).toBeLessThanOrEqual(shrink);
+    expect(estimateTokens(compacted.messages)).toBeLessThan(estimateTokens(msgs));
   });
 });

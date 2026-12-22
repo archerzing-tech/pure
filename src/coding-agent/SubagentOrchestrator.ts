@@ -1357,6 +1357,11 @@ export class SubagentOrchestrator implements ToolAdapter, DetachedBranchPort {
     });
     const subagentCompactorPort: NonNullable<EngineContext['contextEngine']> = {
       compact: (messages, options) => subagentCompactor.compact(messages, options),
+      // 预填充守卫也要接（2026-12-22）：引擎的超时救援会先喂一次 stalled payload
+      // 再传 shrinkToTokens；这层转接让子代理的有效窗口也跟着学小，而不是
+      // 每次重试都按自己的窗口比例重新空转。
+      observeFirstTokenLatency: (latencyMs, promptTokens) => subagentCompactor.observeFirstTokenLatency(latencyMs, promptTokens),
+      notePrefillStall: (promptTokens) => subagentCompactor.notePrefillStall(promptTokens),
     };
 
     // Engine context is per-segment (fresh budget per slice); the static

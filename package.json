@@ -19,6 +19,8 @@
     "verify:plan-progress": "bun run scripts/verify-plan-restore.ts --scenario=progress",
     "verify:plan-card-lag": "bun run scripts/verify-plan-card-lag.ts",
     "verify:gates": "bun run scripts/verify-plan-restore.ts --scenario=gates",
+    "verify:prefill-guard": "bun run scripts/verify-prefill-guard.ts",
+    "verify:long-context-live": "bun run scripts/verify-long-context-live.ts",
     "verify:release-signatures": "bun run scripts/verify-release-signatures.ts",
     "verify:update-e2e": "bun run scripts/verify-update-e2e.ts",
     "verify:auto-continue": "bun run scripts/verify-auto-continue.ts",

@@ -3991,6 +3991,57 @@ describe('AgentLoopEngine pause semantics (阶段 12)', () => {
     expect(attempts[1]!.length).toBeLessThan(attempts[0]!.length);
     expect(interrupted.payload.reason).toContain('已先压缩上下文再重试');
   }, 20000);
+
+  it('首块超时救援按「这条载荷的一半」压，并学出会话上限（149 轮真机判例）', async () => {
+    // 1M 窗口的会话：aggressive 的 70% 比载荷还大，按窗口比例压就是空转。
+    const attempts: Message[][] = [];
+    const hanging: LLMAdapter = {
+      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+        attempts.push(messages.map((m) => ({ ...m })));
+        await new Promise(() => {});
+        yield { type: 'done', content: '', toolCalls: [] };
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const compactOptions: unknown[] = [];
+    const stalls: number[] = [];
+    const budget: BudgetConfig = { ...STD_BUDGET, firstTokenTimeoutMs: 80 };
+    const history: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '旧材料 '.repeat(30_000) },
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '基于这些大材料继续做 PPT' },
+    ];
+    const events = await collect(new AgentLoopEngine().continue(
+      { sessionId: 's_timeout_shrink', messages: history, newUserPrompt: '继续', budget },
+      baseCtx({
+        llm: hanging,
+        budget,
+        contextEngine: {
+          compact: async (messages, options) => {
+            compactOptions.push(options);
+            return {
+              messages: [messages[0]!, messages[messages.length - 1]!],
+              evictedMessages: Math.max(0, messages.length - 2),
+              reclaimedTokens: 999,
+              estimatedTokens: 10,
+            };
+          },
+          notePrefillStall: (tokens: number) => {
+            stalls.push(tokens);
+            return Math.floor(tokens / 2);
+          },
+        },
+      }),
+    ));
+
+    expect(stalls).toHaveLength(1);
+    const options = compactOptions[0] as { shrinkToTokens?: number; skipSummary?: boolean };
+    // 目标不是窗口的 70%（比载荷还大），而是这条载荷的一半。
+    expect(options.shrinkToTokens).toBe(Math.floor(stalls[0]! / 2));
+    expect(options.skipSummary).toBe(true);
+    expect(events.find(e => e.type === 'Interrupted')!.payload.reasonCode).toBe('stream_timeout_first_token');
+  }, 20000);
 });
 
 describe('AgentLoopEngine workspace conventions (read-triggered, 2026-11-15)', () => {

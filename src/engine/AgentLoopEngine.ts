@@ -641,12 +641,14 @@ export class AgentLoopEngine {
     let timeoutCompactionUsed = false;
     // 仅在真的带着更小 payload 重试过之后为真——停机散文不能说没发生的事。
     let timeoutCompactionRetried = false;
-    // 只有真正的大 payload 值得为超时压缩：小上下文的首块超时是端点卡死，
-    // 压掉历史既救不了也白丢现场。5 万 token 级的预填充才可能烧满首块线。
+    // 只有够大的 payload 值得为超时压缩：小上下文的首块超时是端点卡死，
+    // 压掉历史既救不了也白丢现场。2.4 万 token 以上才算「预填充可能烧满
+    // 首块线」——149 轮会话真机判例里每发 11 万 token、首块连撞两次 3 分钟，
+    // 5 万的门槛会让一批中等大请求直接跳进停机。
     // 量的是完整线上载荷（正文 + 图片 + tool_calls 参数）——整文件 write_file
     // 的正文在 arguments 里，只数 content 会把长任务里最重的一块漏掉，让救援
     // 永远不触发（2026-12 长会话判例）。
-    const TIMEOUT_COMPACTION_MIN_TOKENS = 50_000;
+    const TIMEOUT_COMPACTION_MIN_TOKENS = 24_000;
     // 流超时重试退避（2026-10-31）：1s 起步指数增长、8s 封顶、±20% 抖动。
     // 业界 SDK 同款（Rust 传输层已按此实现）；引擎层此前 t=0 立即重发，对
     // 仍在拥塞的服务端是确定性重败——大输入慢首块场景两次全烧满超时上限。
@@ -1085,6 +1087,10 @@ export class AgentLoopEngine {
           // 的 break 只关外层迭代器的 reader，底层 llm.stream 要等 finally
           // 的 iterator.return，故意走这里的显式收口路径。
           let capTruncated = false;
+          // 首块延迟观测（预填充守卫）：从发出到第一个非 status 块。这条延迟是
+          // 载荷的物理函数——大窗口不代表预填充快，149 轮会话就是靠它学的。
+          const requestStartedAt = Date.now();
+          let firstTokenAt: number | undefined;
           const thinkStream = this.withThinkActivity(
             streamLlmTurn({
               llm: llmForPhase(ctx, 'THINK'),
@@ -1116,6 +1122,8 @@ export class AgentLoopEngine {
               yield { type: 'SubagentActivity', payload: chunk.event, timestamp: Date.now() };
               continue;
             }
+            // status 是传输层握手通知，不是模型开口（与 streamDeadline 同口径）。
+            if (firstTokenAt === undefined && chunk.type !== 'status') firstTokenAt = Date.now();
             switch (chunk.type) {
               case 'content':
                 content += chunk.content;
@@ -1171,6 +1179,19 @@ export class AgentLoopEngine {
                   yield { type: 'TokenDelta', payload: { content: '', stateId: sid(), isToolCall: true, toolCallBuffer: tc.function.arguments, toolCallName: tc.function.name, toolCallId: tc.id }, timestamp: Date.now() };
                 }
                 break;
+            }
+          }
+
+          // 预填充守卫喂数：首块延迟 + 这一发的真实 prompt 体量。"慢且大"
+          // 才会压低有效窗口，小请求的端点抽风不学。观测失败不影响回合。
+          if (firstTokenAt !== undefined) {
+            try {
+              ctx.contextEngine?.observeFirstTokenLatency?.(
+                firstTokenAt - requestStartedAt,
+                requestUsage?.promptTokens ?? estimateMessageTokens(messages),
+              );
+            } catch {
+              // 观测是排期输入，不是回合的必经环节。
             }
           }
 
@@ -1489,9 +1510,19 @@ export class AgentLoopEngine {
           if (waitedForFirstToken && content.length === 0 && !sawToolCall && !timeoutCompactionUsed
             && ctx.contextEngine && inputTokensForTimeout >= TIMEOUT_COMPACTION_MIN_TOKENS) {
             timeoutCompactionUsed = true;
+            // 这条载荷已经亲手证明了「预填充太慢」：把会话上限学到它的一半，
+            // 重试与后续回合都按小得多的窗口排线（不再只看窗口比例）。
+            try {
+              ctx.contextEngine.notePrefillStall?.(inputTokensForTimeout);
+            } catch {
+              // 学不出上限也不影响下面的压缩救援。
+            }
             yield { type: 'ContextCompactRetry', payload: { stage: 'start', attempt: 0, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }, timestamp: Date.now() };
             try {
-              const compacted = await ctx.contextEngine.compact(messages, { force: true, aggressive: true, skipSummary: true });
+              // 目标必须相对「这条请求」而不是窗口：1M 窗口的 70%（aggressive
+              // 比例）比 11 万还大，旧写法会让压缩原地空转、重发同一份大请求。
+              const shrinkTo = Math.max(16_000, Math.floor(inputTokensForTimeout / 2));
+              const compacted = await ctx.contextEngine.compact(messages, { force: true, aggressive: true, skipSummary: true, shrinkToTokens: shrinkTo });
               const shrank = compacted.messages.length > 0
                 && (compacted.messages.length !== messages.length || (compacted.reclaimedTokens ?? 0) > 0);
               if (shrank) {

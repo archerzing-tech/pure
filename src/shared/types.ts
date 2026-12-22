@@ -378,6 +378,10 @@ export interface ReactiveContextCompactor {
        *  hardMarginTokens）而不是固定分数判，折回比例会丢掉那个决定。
        *  给了它就优先于 `soft`。 */
       softTokens?: { trigger: number; target: number };
+      /** 绝对回收目标（provider token 单位）：首块超时救援要求把这一发的
+       *  载荷压到这么多 token，而不是窗口的固定比例——大窗口上比例目标会
+       *  比当前载荷还大，救援就原地空转了。可选。 */
+      shrinkToTokens?: number;
     },
   ): Promise<ReactiveCompactionOutcome>;
   /** Cheap pre-send pressure check (text estimation only, never an LLM call):
@@ -433,6 +437,12 @@ export interface ReactiveContextCompactor {
    *  and reactive — works against the provider's truth instead of the
    *  advertised window. Optional: stubs in tests omit it. */
   configureBudget?(maxTokens: number): void;
+  /** 预填充守卫（2026-12-22）：一次成功请求的首块延迟；慢且载荷大时压低
+   *  会话的有效窗口。可选——没有它的 compactor 只按 provider 窗口排线。 */
+  observeFirstTokenLatency?(latencyMs: number, promptTokens?: number): void;
+  /** 首块等满超时：学出「这条载荷的一半」作为新的有效窗口上限，返回学到的
+   *  上限（undefined = 没有可学的数）。可选。 */
+  notePrefillStall?(promptTokens: number): number | undefined;
 }
 
 /**

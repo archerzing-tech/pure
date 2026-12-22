@@ -7,10 +7,40 @@
 // Latin text averages ~4 chars/token. A flat length/4 estimate undercounts CJK
 // by ~4×, so long Chinese or symbol-heavy content silently blows past the
 // token budget before soft/hard limits fire.
+//
+// 拉丁侧也不是一个数：2026-12-22 用等长样本（旧公式都估 15.1k）对真机读数
+// 分形态标定，散文 11.8k、代码 14.9k、JSON 22.1k、合成文本 13.1k。同一个
+// /4 对散文高估 1.28×、对 JSON 低估 1.46×——低估正是把首块拖到超时的那一侧。
+// 所以按字符类分权重：数字与标点（引号/括号/逗号/冒号/运算符）每个都常成
+// 独立 token，空白与字母则大量合块。网格搜索取「四形态都不低估、最大偏差
+// 1.13×」的一组。
 
 import type { Message, MessageImage } from './types';
 
 const CJK_CHAR_RE = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]/u;
+
+/** 每 token 多少个 ASCII 字母（英文单词约 5–6 字符 + 一个空格为一个词块）。 */
+export const LATIN_LETTERS_PER_TOKEN = 5.5;
+/** 数字常 1–3 位一块：长 ID、时间戳、行号会被拆开，但不会一位一 token。 */
+export const ASCII_DIGITS_PER_TOKEN = 1.5;
+/** 结构字符：引号、括号、冒号、逗号、分号、运算符。 */
+export const ASCII_PUNCT_PER_TOKEN = 1.5;
+/** 空白：缩进与换行常与相邻词块合并。 */
+export const ASCII_WHITESPACE_PER_TOKEN = 2.5;
+
+/** 非 CJK 的非 ASCII 字符（西里尔、emoji、全角标点）沿用旧口径。 */
+const OTHER_CHARS_PER_TOKEN = 4;
+
+function isCjkCode(code: number): boolean {
+  // 列出的 CJK 区块都在 BMP 内，不受代理对影响，与 CJK_CHAR_RE 的范围逐段一致。
+  return (
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff)
+  );
+}
 
 export function isCjkChar(ch: string): boolean {
   return CJK_CHAR_RE.test(ch);
@@ -18,20 +48,10 @@ export function isCjkChar(ch: string): boolean {
 
 export function countCjkChars(text: string): number {
   // 逐 code unit 数值判区间，而不是 for...of + 每字符正则：5MB 级会话
-  // 上后者本身就是一次几十毫秒的主线程长任务（10MB 夹具实测 46ms）。列出的
-  // CJK 区块都在 BMP 内，不受代理对影响，与 CJK_CHAR_RE 的范围逐段一致。
+  // 上后者本身就是一次几十毫秒的主线程长任务（10MB 夹具实测 46ms）。
   let cjk = 0;
   for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (
-      (code >= 0x3040 && code <= 0x30ff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0xac00 && code <= 0xd7af) ||
-      (code >= 0xf900 && code <= 0xfaff)
-    ) {
-      cjk += 1;
-    }
+    if (isCjkCode(text.charCodeAt(index))) cjk += 1;
   }
   return cjk;
 }
@@ -39,8 +59,34 @@ export function countCjkChars(text: string): number {
 /** Fast, conservative CJK-aware estimate shared by prompt and history budgets. */
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  const cjk = countCjkChars(text);
-  return Math.ceil(cjk + (text.length - cjk) / 4);
+  let cjk = 0;
+  let letters = 0;
+  let digits = 0;
+  let punct = 0;
+  let whitespace = 0;
+  let other = 0;
+  // 单次遍历同时分类：调用点在 5MB 级转录上跑，不能为每类再扫一遍。
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (isCjkCode(code)) {
+      cjk += 1;
+    } else if (code < 0x80) {
+      if (code === 0x20 || code === 0x0a || code === 0x09 || code === 0x0d) whitespace += 1;
+      else if (code >= 0x30 && code <= 0x39) digits += 1;
+      else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) letters += 1;
+      else punct += 1;
+    } else {
+      other += 1;
+    }
+  }
+  return Math.ceil(
+    cjk +
+    other / OTHER_CHARS_PER_TOKEN +
+    letters / LATIN_LETTERS_PER_TOKEN +
+    digits / ASCII_DIGITS_PER_TOKEN +
+    punct / ASCII_PUNCT_PER_TOKEN +
+    whitespace / ASCII_WHITESPACE_PER_TOKEN,
+  );
 }
 
 /** 2000×2000 截图的估算。 */
@@ -81,12 +127,9 @@ export function estimateMessageTokens(messages: readonly Message[]): number {
     }
     if (message.toolCalls) {
       for (const call of message.toolCalls) {
-        // Dense JSON (quotes, escapes, punctuation) runs ~3 chars/token, not
-        // the Latin-average 4 — pad by 4/3 so the estimator's residue can't
-        // eat the whole safety margin.
-        sum += Math.ceil(
-          (estimateTextTokens(call.function.name) + estimateTextTokens(call.function.arguments)) * 4 / 3,
-        );
+        // 不再额外打 4/3 的密集 JSON 系数：标定后引号/括号/冒号已按 1/1.5 计，
+        // 再乘一次会把 write_file 的正文高估三成，压缩提前触发。
+        sum += estimateTextTokens(call.function.name) + estimateTextTokens(call.function.arguments);
       }
     }
   }

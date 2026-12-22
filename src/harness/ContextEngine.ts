@@ -123,6 +123,12 @@ export interface ContextCompactionOptions {
    *  by L3 rehydration + the handover summary, and blocking the stop on a
    *  60s summarizer call is exactly the wrong moment to be patient. */
   skipSummary?: boolean;
+  /** 首块超时救援的回收目标：把线上载荷压到这么多 token，而不是窗口的固定
+   *  比例。大窗口（约 1M）上 AGGRESSIVE_BUDGET_RATIO × 窗口 往往比当前载荷
+   *  还大，救援于是原地空转、重发同一份大请求——149 轮会话每发 11 万 token、
+   *  首块连撞两次 3 分钟的真机判例就是这个形状。给了它就同时成为 L1 的回收
+   *  目标与驱逐后的保留上限。 */
+  shrinkToTokens?: number;
 }
 
 export interface ContextCompactionResult {
@@ -188,8 +194,28 @@ const AGGRESSIVE_KEEP_RECENT_TOKENS = 2_000;
 const AGGRESSIVE_KEEP_RECENT = 2;
 const AGGRESSIVE_MIN_CHARS = 200;
 /** Reactive mode targets this fraction of the configured budget: the provider
- *  ignored our estimate once, so land well under the limit rather than on it. */
+ * ignored our estimate once, so land well under the limit rather than on it. */
 const AGGRESSIVE_BUDGET_RATIO = 0.7;
+
+// ── 预填充守卫（2026-12-22）────────────────────────────────────
+// 压缩历来只按窗口比例排：窗口 1M 时 85% 线是 85 万 token，而 149 轮会话
+// 每发 11 万 token 的首块就已经在服务端烧满 90s。窗口多大都不等于预填充快——
+// 首块延迟是载荷的物理函数。这里把它学成一条会话上限：观察到慢首块就压低
+// 有效窗口（压缩按它排线），连续观察到快首块再逐步放宽回去，长任务不会
+// 因为一次慢首发就被永久压成小窗口。
+/** 首块慢于这个值且载荷够大 = 预填充在烧钱，压低有效窗口。 */
+const PREFILL_SLOW_MS = 45_000;
+/** 首块快于这个值算健康样本。 */
+const PREFILL_FAST_MS = 12_000;
+/** 低于这个载荷的慢首块不是预填充问题（是小请求的端点/链路卡顿），不学。 */
+const PREFILL_GUARD_MIN_TOKENS = 32_000;
+/** 慢首块时把上限压到该请求载荷的这个比例。 */
+const PREFILL_GUARD_RATIO = 0.6;
+/** 守卫的下限：再压下去系统提示词+工具 schema 就占满窗口了。 */
+const PREFILL_GUARD_FLOOR_TOKENS = 24_000;
+/** 连续这么多次健康首块才放宽一档。 */
+const PREFILL_GUARD_RELAX_STREAK = 3;
+const PREFILL_GUARD_RELAX_RATIO = 1.25;
 
 // ── L1b：写入正文的参数压缩 ──────────────────────────────────────────────
 // 工具结果占位只省「结果正文」，而大写入的重载荷在 assistant 的
@@ -784,6 +810,10 @@ export class ContextEngine {
    *  and a provider that rejects it. */
   private usageScale = 1;
   private usageSamples = 0;
+  /** 预填充守卫学出的会话上限（见 PREFILL_GUARD_*）；undefined = 不限制。 */
+  private prefillCeiling?: number;
+  /** 连续健康首块的计数，到 PREFILL_GUARD_RELAX_STREAK 就放宽一档。 */
+  private fastPrefillStreak = 0;
   /** 缓存窗口命中序列（2026-12 A-P2）：provider 每次请求的命中/未命中与
    *  压缩代次。只做排期，不影响估价比（usageScale 仍是独立一路）。 */
   private cacheWindow: CacheWindowState = emptyCacheWindowState();
@@ -841,7 +871,9 @@ export class ContextEngine {
    * enforces it.
    */
   needsCompaction(messages: Message[], trigger: number = PROACTIVE_COMPACT_TRIGGER): boolean {
-    const max = this.config.maxTokens;
+    // 有效窗口 = min(provider 窗口, 预填充守卫学出的上限)：慢首块之后，85%
+    // 水位的分母必须跟着变小，否则压缩永远不会开闸。
+    const max = this.effectiveMaxTokens();
     if (max !== undefined) {
       const toolTokens = this.scaleTokens(estimateToolDefinitionTokens(this.config.toolsProvider?.() ?? this.config.tools));
       if (this.scaledEstimate(messages) + toolTokens > max * softFraction(trigger)) return true;
@@ -872,8 +904,11 @@ export class ContextEngine {
     if (!hasStaleWriteBodies(messages, keepRecent, minChars)) return false;
     const max = this.config.maxTokens;
     if (max === undefined) return true;
-    return this.scaleTokens(staleWriteBodyTokens(messages, keepRecent, minChars))
-      >= Math.max(8_000, Math.floor(max * 0.1));
+    // 上限封顶（2026-12-22）：窗口 1M 时 10% 是 10 万 token——12k 的写入正文
+    // 永远清不掉，每一轮都原样重发。清一次省下的是「每轮」，赔掉的是一次
+    // 前缀 miss，所以这条线必须与窗口无关地封在一个可赔得起的绝对量上。
+    const worthIt = Math.min(24_000, Math.max(8_000, Math.floor(max * 0.1)));
+    return this.scaleTokens(staleWriteBodyTokens(messages, keepRecent, minChars)) >= worthIt;
   }
 
   /**
@@ -889,7 +924,7 @@ export class ContextEngine {
       this.cacheWindow,
       {
         estimatedTokens: this.scaledEstimate(messages),
-        maxTokens: this.config.maxTokens ?? 0,
+        maxTokens: this.effectiveMaxTokens() ?? 0,
         toolTokens,
       },
       { force: opts.force, staleWrite: opts.staleWrite ?? this.hasStaleWritePressure(messages) },
@@ -950,6 +985,68 @@ export class ContextEngine {
     return this.usageScale;
   }
 
+  /**
+   * 预填充守卫的输入：一次成功请求的首块延迟（从发出到第一个非 status 块）。
+   * 慢且载荷大 = 服务端预填充是瓶颈，学出一个更低的会话上限；连续三次健康
+   * 首块 = 环境恢复，上限升一档（长任务需要窗口，不该被一次慢发永久降配）。
+   * 只有观测，不碰转录——压缩仍由下一发的软线/硬线执行。
+   */
+  observeFirstTokenLatency(latencyMs: number, promptTokens?: number): void {
+    if (!Number.isFinite(latencyMs) || latencyMs <= 0) return;
+    if (latencyMs >= PREFILL_SLOW_MS && promptTokens !== undefined
+      && Number.isFinite(promptTokens) && promptTokens >= PREFILL_GUARD_MIN_TOKENS) {
+      this.fastPrefillStreak = 0;
+      this.applyPrefillCeiling(Math.floor(promptTokens * PREFILL_GUARD_RATIO));
+      return;
+    }
+    if (latencyMs > PREFILL_FAST_MS || this.prefillCeiling === undefined) return;
+    this.fastPrefillStreak += 1;
+    if (this.fastPrefillStreak < PREFILL_GUARD_RELAX_STREAK) return;
+    this.fastPrefillStreak = 0;
+    this.relaxPrefillCeiling();
+  }
+
+  /**
+   * 首块等满超时（一个块都没来）。这条载荷已经亲手证明了预填充太慢，不需要
+   * 再等下一次观测：直接把上限设成它的一半，紧接着的重试与后续回合都打在小
+   * 得多的请求上。返回学出的上限，供调用方写进停机/恢复事实。
+   */
+  notePrefillStall(promptTokens: number): number | undefined {
+    if (!Number.isFinite(promptTokens) || promptTokens <= 0) return this.prefillCeiling;
+    this.fastPrefillStreak = 0;
+    this.applyPrefillCeiling(Math.floor(promptTokens * 0.5));
+    return this.prefillCeiling;
+  }
+
+  /** 当前学出的会话上限（诊断/UI 可读）；undefined = 没触发过守卫。 */
+  prefillCeilingTokens(): number | undefined {
+    return this.prefillCeiling;
+  }
+
+  private applyPrefillCeiling(target: number): void {
+    const providerMax = this.config.maxTokens;
+    const floored = Math.max(PREFILL_GUARD_FLOOR_TOKENS, Math.floor(target));
+    this.prefillCeiling = providerMax === undefined ? floored : Math.min(providerMax, floored);
+  }
+
+  private relaxPrefillCeiling(): void {
+    if (this.prefillCeiling === undefined) return;
+    const providerMax = this.config.maxTokens;
+    const relaxed = Math.ceil(this.prefillCeiling * PREFILL_GUARD_RELAX_RATIO);
+    if (providerMax !== undefined && relaxed >= providerMax) {
+      this.prefillCeiling = undefined;
+      return;
+    }
+    this.prefillCeiling = Math.max(PREFILL_GUARD_FLOOR_TOKENS, relaxed);
+  }
+
+  /** 压缩/排期用的有效窗口：provider 窗口与预填充守卫上限的较小者。 */
+  private effectiveMaxTokens(): number | undefined {
+    const providerMax = this.config.maxTokens;
+    if (this.prefillCeiling === undefined) return providerMax;
+    return providerMax === undefined ? this.prefillCeiling : Math.min(providerMax, this.prefillCeiling);
+  }
+
   private scaleTokens(tokens: number): number {
     return this.usageScale === 1 ? tokens : Math.ceil(tokens * this.usageScale);
   }
@@ -975,7 +1072,15 @@ export class ContextEngine {
       ...(priorRehydration ? [priorRehydration] : []),
     ];
     const toolTokens = this.scaleTokens(estimateToolDefinitionTokens(this.config.toolsProvider?.() ?? this.config.tools));
-    const configuredMax = this.config.maxTokens;
+    // providerMax 只用于「是否真超窗口」的如实报告；排线一律用有效窗口（含
+    // 预填充守卫学出的上限），两者的分母不能混。
+    const providerMax = this.config.maxTokens;
+    const configuredMax = this.effectiveMaxTokens();
+    // 首块超时救援的绝对回收目标（见 ContextCompactionOptions.shrinkToTokens）。
+    const shrinkTarget = options.shrinkToTokens !== undefined && Number.isFinite(options.shrinkToTokens)
+      && options.shrinkToTokens > 0
+      ? Math.floor(options.shrinkToTokens)
+      : undefined;
 
     // ── L1: microcompaction ──────────────────────────────────────────────
     // Runs before eviction, and only under pressure: it rewrites content in
@@ -1005,7 +1110,8 @@ export class ContextEngine {
     const softPressure = softTriggerTokens !== undefined && configuredMax !== undefined &&
       preTokens > softTriggerTokens;
     const overCountWindow = configuredMax === undefined && messages.filter(m => m.role !== 'system').length > this.config.maxMessages;
-    const resultPressure = underPressure || overCountWindow || softPressure || options.aggressive === true;
+    const resultPressure = underPressure || overCountWindow || softPressure || options.aggressive === true
+      || shrinkTarget !== undefined;
     const baseKeep = microSetting ? (microSetting.keepRecent ?? MICROCOMPACT_KEEP_RECENT) : MICROCOMPACT_KEEP_RECENT;
     const baseMin = microSetting ? (microSetting.minChars ?? MICROCOMPACT_MIN_CHARS) : MICROCOMPACT_MIN_CHARS;
     const writeKeep = options.aggressive
@@ -1019,7 +1125,7 @@ export class ContextEngine {
       // provider already refused once); soft lands just under its trigger; the
       // hard path only needs to get under the wall (eviction/summary then own
       // the rest). Measuring the goal itself keeps L1 from over-clearing.
-      const l1Target = configuredMax === undefined
+      const l1Target = shrinkTarget ?? (configuredMax === undefined
         ? undefined
         : options.aggressive
           ? Math.max(1, Math.floor(configuredMax * AGGRESSIVE_BUDGET_RATIO))
@@ -1027,7 +1133,7 @@ export class ContextEngine {
             ? softTriggerTokens
             : underPressure
               ? configuredMax
-              : undefined;
+              : undefined);
       // `l1Target` and the pressure figures are provider-token units (maxTokens),
       // while L1 substantiates its savings in our own estimate. Convert the
       // target back before subtracting, or a calibrated scale (>1) would ask L1
@@ -1060,7 +1166,7 @@ export class ContextEngine {
             reclaimTokens: remainingRawTarget,
             // Normal pressure leaves the newest results alone and lets eviction
             // drop old groups; reactive compaction has no such second chance.
-            clearProtected: options.aggressive === true,
+            clearProtected: options.aggressive === true || shrinkTarget !== undefined,
           })
         : { messages: working, cleared: 0, reclaimedTokens: 0 };
       working = outcome.messages;
@@ -1084,16 +1190,19 @@ export class ContextEngine {
     // the limit would just overflow again. Soft mode targets its own lower
     // line: shed to `target` so the window saws between target and trigger
     // instead of ever touching the wall.
-    const retentionBudget = options.aggressive && configuredMax !== undefined
+    const retentionBudget = shrinkTarget ?? (options.aggressive && configuredMax !== undefined
       ? Math.max(1, Math.floor(configuredMax * AGGRESSIVE_BUDGET_RATIO))
       : softTriggered && softTargetTokens !== undefined
         ? Math.max(1, Math.floor(softTargetTokens))
-        : configuredMax;
+        : configuredMax);
 
     const groups = this.groupAtomicPairs(nonSystem);
     const hasInvalidFragments = groups.some(group => !group.retainable);
     const hasCollapsedSummaries = priorSummaries.length > 1;
-    if (!options.force && !overMessageBudget && !overTokenBudget && !softTriggered && !hasInvalidFragments && !hasCollapsedSummaries) {
+    // shrinkTarget（首块超时救援的绝对目标）下不走早退：L1 清完可能还高于目标，
+    // 那就继续驱逐——救援要的是「这一发真的更小」，不是「便宜层尽力了」。
+    if (!options.force && !overMessageBudget && !overTokenBudget && !softTriggered
+      && shrinkTarget === undefined && !hasInvalidFragments && !hasCollapsedSummaries) {
       // Microcompaction alone may have been enough. Report it honestly rather
       // than as a no-op, and keep the caller's message order (only tool-result
       // contents and write-body arguments changed; nothing was moved or dropped).
@@ -1359,7 +1468,7 @@ export class ContextEngine {
       summaryUnavailable,
       evictedMessages: evicted.length,
       estimatedTokens,
-      overBudget: configuredMax !== undefined && estimatedTokens > configuredMax,
+      overBudget: (providerMax ?? configuredMax) !== undefined && estimatedTokens > (providerMax ?? configuredMax)!,
       oversizedNewestGroup,
       microcompactedToolResults,
       microcompactedWriteBodies,

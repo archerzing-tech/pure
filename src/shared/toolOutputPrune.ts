@@ -20,6 +20,13 @@ import { estimateTextTokens } from './tokenEstimate';
 /** 触发水位：估算上下文超过窗口的这个比例才动手（plan 的 >50% 口径）。 */
 export const TOOL_PRUNE_TRIGGER_SHARE = 0.5;
 
+/** 绝对水位（2026-12-22 长会话判例）：只按「窗口的 50%」触发时，1M 窗口要长到
+ *  50 万 token 才动一次手——而 149 轮会话每发 11 万 token 的首块已经在服务端
+ *  烧满 90s。头尾裁剪是零 LLM 成本的手脚，代价只是旧输出中段的细节，所以它
+ *  必须有一个与窗口无关的上限：窗口多大，旧大输出都不该整轮重发。
+ *  小窗口（≤12 万）仍走 50% 口径，行为不变。 */
+export const TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS = 60_000;
+
 /** 单条工具输出超过这个字符数才是「大输出」，小结果不值得为摘录付标记成本。 */
 export const TOOL_PRUNE_MIN_CHARS = 4_000;
 
@@ -75,7 +82,7 @@ export function estimateTranscriptTokens(messages: Message[]): number {
  */
 export function pruneOldToolOutputs(messages: Message[], windowTokens: number): ToolPruneResult {
   if (!(windowTokens > 0)) return { messages, prunedCount: 0, reclaimedChars: 0 };
-  const trigger = windowTokens * TOOL_PRUNE_TRIGGER_SHARE;
+  const trigger = Math.min(windowTokens * TOOL_PRUNE_TRIGGER_SHARE, TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS);
   if (estimateTranscriptTokens(messages) <= trigger) return { messages, prunedCount: 0, reclaimedChars: 0 };
 
   const cutoff = messages.length - TOOL_PRUNE_KEEP_RECENT_MESSAGES;
@@ -94,7 +101,7 @@ export function pruneOldToolOutputs(messages: Message[], windowTokens: number): 
       ...m,
       content:
         `${head}\n\n[... ${removed.toLocaleString('en-US')} characters of this tool output were pruned from the middle ` +
-        `to keep the context under half the window. The beginning and end are kept verbatim; re-run the step if the middle matters. ...]\n\n${tail}`,
+        `because this session's context is already large. The beginning and end are kept verbatim; re-run the step if the middle matters. ...]\n\n${tail}`,
     };
   });
   // 什么都没裁时返回原数组：调用方用身份比较判断「变了没有」，也省一次复制。
