@@ -10,7 +10,6 @@
 | [framework-reform-2026-11.md](framework-reform-2026-11.md) | 当前框架权威 | 薄 harness 审计与四期规划：四期已落（2026-11-01）；提示词/形态判定/终态验收（≈4k tk）的唯一准确口径 |
 | [conversational-intelligence-upgrade.md](conversational-intelligence-upgrade.md) | 主线蓝图（1–4 期落；5–8 期候选，开工前需按决策边界重裁） | 对话智能八期：调度与止损分寸是后续候选 |
 | [interjection-inline-sideline.md](interjection-inline-sideline.md) | 插话当前权威（有尾刀） | 三值 inline/sideline/new_task 二分制；P2 fold 退役待执行（insertionMessaging.ts 内有下一刀标注） |
-| [interject-feedback-2026-12.md](interject-feedback-2026-12.md) | 已定稿并落地（2026-12-22，`6f43759`） | 插话回显提前到裁决前 + 连续提交接收链 + 呼吸点逐条摘；不改裁决/分流/队列语义 |
 | [network-intelligence-2026-10.md](network-intelligence-2026-10.md) | 期 1–3 落，期 4 余主体 | 路由脑接管 runRouted/镜像链/兜底链顺序 + 统一真话模板；GitHub 加速默认智能 auto 已落（v3.5.4） |
 | [network-layer-design-2026-11.md](network-layer-design-2026-11.md) | 设计稿（未开工，2026-11-04 拍板） | 单一 NetworkPort + 代理资源化：代理只提供健康/成本，路由按目标类与实测证据决策；含 P0–P3 分期与七项已定决策 |
 | [github-accel-multipath-2026-12.md](github-accel-multipath-2026-12.md) | 已落地并随 v4.13.10 发布（2026-12-12） | GitHub 加速五途径 + 运行时健康学习（落盘排序/死节点沉底/大陆时区先验/updater 多端点）；含西安·中国移动两轮实测与固有限制 |

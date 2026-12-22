@@ -147,7 +147,6 @@ function makeOrchestratorFace(opts: {
     createAck: () => ({}),
     settleAck: (_ack: InterjectAck, text: string | null) => { spies.settleAcks.push(text); },
     discardAckRow: () => {},
-    retractEcho: () => {},
     echoUser: () => {},
     logDecision: () => {},
   } as unknown as InterjectOrchestratorDeps;

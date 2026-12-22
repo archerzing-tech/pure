@@ -349,10 +349,9 @@ let appVersion = '';
 // Message typed while the assistant is generating — queued and auto-sent when
 // the current turn finishes (Claude Code behavior, so the input stays live).
 let queuedWhileStreaming: string | null = null;
-// 插话接收链：只串行「附件装配 + 清芯片」，不等待裁决（裁决由
-// InterjectOrchestrator 自己的 chain 串行）。连续回车因此不会被丢弃，
-// 回显顺序 = 提交顺序；同一批粘贴文件也只会被一条插话消费。
-let interjectPipeline: Promise<void> = Promise.resolve();
+// 插话发送前的附件就绪窗口（prepareForSend 是异步的）：防止连续回车把同一批
+// 粘贴文件重复提交两次。
+let interjectPreparing = false;
 
 // ── Streaming state → update both send buttons ──
 
@@ -2055,15 +2054,14 @@ promptEl.addEventListener('keydown', (e) => {
       // of the old behaviour of dumping it as a follow-up after the run.
       const text = promptEl.value.trim();
       // 纯粘贴文件 chip（无输入文字）同样可以插话；没有文字也没有附件就忽略。
-      if (text || pasteChips.hasAttachments()) {
+      if ((text || pasteChips.hasAttachments()) && !interjectPreparing) {
         if (text) promptHistory.remember(text);
         promptEl.value = '';
         composerDrafts.onSent();
         promptEl.style.height = 'auto';
         promptEl.placeholder = t('input.queued');
-        // 连续回车不再被布尔闸吞掉：每条按提交顺序进链，只串行装配，
-        // 裁决交给编排器。`void` 保证链不等秒级判定，下一条可以立刻接上。
-        interjectPipeline = interjectPipeline.then(async () => {
+        interjectPreparing = true;
+        void (async () => {
           try {
             // 插话与普通发送走同一条附件装配：大段粘贴转成的临时文件、图片 chip
             // 都要带进插话消息（此前这里只读 textarea 文本，附件全部丢失）。
@@ -2072,9 +2070,7 @@ promptEl.addEventListener('keydown', (e) => {
             // 插话也可能自带时刻（"下午三点再跑一遍"）——在收走输入框之后、
             // 真正入插话链之前判断，否则这条会被当成"插进当前轮的活"当场跑掉。
             if (holdIfScheduled(payload.fullText, payload.attachmentDisplayText, payload.imagesWithThumbs)) return;
-            void chat.interject(payload.fullText, payload.imagesWithThumbs, payload.attachmentDisplayText).catch((err: unknown) => {
-              console.error('[pure] interject failed:', err);
-            });
+            await chat.interject(payload.fullText, payload.imagesWithThumbs, payload.attachmentDisplayText);
           } catch (err: any) {
             // 装配失败时输入框已清空：把文字放回去（用户这段时间没新打字的话），
             // 否则一次失败的插话会把用户刚写的消息吃掉。粘贴 chip 在装配成功后才清，
@@ -2085,8 +2081,10 @@ promptEl.addEventListener('keydown', (e) => {
             }
             showToast(`${t('toast.sendFailed')}: ${err?.message || err}`);
             console.error('[pure] interject failed:', err);
+          } finally {
+            interjectPreparing = false;
           }
-        });
+        })();
       }
       return;
     }

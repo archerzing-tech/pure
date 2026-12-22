@@ -36,7 +36,7 @@ interface Harness {
     steers: SteerRecord[]; queued: Array<{ text: string; priority?: number }>;
     folds: FoldRecord[]; answers: string[]; clarifies: number;
     registers: string[]; stripped: number; settleAcks: Array<string | null>;
-    discards: number; echoes: number; retracts: number; deferred: number; sends: string[]; resumes: number;
+    discards: number; echoes: number; deferred: number; sends: string[]; resumes: number;
   };
   setStreaming: (v: boolean) => void;
   setDelegation: (v: boolean) => void;
@@ -82,7 +82,7 @@ function makeHarness(): Harness {
     steers: [] as SteerRecord[], queued: [] as Array<{ text: string; priority?: number }>,
     folds: [] as FoldRecord[], answers: [] as string[], clarifies: 0,
     registers: [] as string[], stripped: 0, settleAcks: [] as Array<string | null>,
-    discards: 0, echoes: 0, retracts: 0, deferred: 0, sends: [] as string[], resumes: 0,
+    discards: 0, echoes: 0, deferred: 0, sends: [] as string[], resumes: 0,
   };
   const deps: InterjectOrchestratorDeps = {
     decider,
@@ -129,7 +129,6 @@ function makeHarness(): Harness {
     createAck: () => ({}) as never,
     settleAck: (_ack, text) => { holds.settleAcks.push(text); },
     discardAckRow: () => { holds.discards += 1; },
-    retractEcho: () => { holds.retracts += 1; },
     echoUser: () => { holds.echoes += 1; },
     logDecision: () => {},
   };
@@ -376,47 +375,6 @@ describe('InterjectOrchestrator — sideline / new_task 臂', () => {
     h.setStreaming(false);
     await new InterjectOrchestrator(h.deps).interject('重新发一句');
     expect(h.holds.sends).toEqual(['重新发一句']);
-    expect(h.holds.echoes).toBe(0); // 没进流，回显不该抢在 send 前面
-  });
-
-  it('回显先行：提交当拍就回显，不等秒级裁决、一次插话只回显一次', async () => {
-    const real = h.deps.decider;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    h.deps.decider = {
-      decide: async (...args: Parameters<DynamicInsertionCoordinator['decide']>) => {
-        await gate;
-        return real.decide(...args);
-      },
-    } as unknown as DynamicInsertionCoordinator;
-    const orch = new InterjectOrchestrator(h.deps);
-    // 连发两条：第一条还在裁决里，第二条也必须立刻回显（不排在第一条判定后面）。
-    const first = orch.interject('第一条');
-    const second = orch.interject('第二条');
-    expect(h.holds.echoes).toBe(2);
-    release();
-    await Promise.all([first, second]);
-    expect(h.holds.echoes).toBe(2); // 各臂的后续回显调用经幂等闸不再重复
-  });
-
-  it('排队判定期间回合结束：撤预回显再 send，不出现两条用户气泡', async () => {
-    const real = h.deps.decider;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    h.deps.decider = {
-      decide: async (...args: Parameters<DynamicInsertionCoordinator['decide']>) => {
-        await gate;
-        return real.decide(...args);
-      },
-    } as unknown as DynamicInsertionCoordinator;
-    const orch = new InterjectOrchestrator(h.deps);
-    const pending = orch.interject('话还没判完');
-    expect(h.holds.echoes).toBe(1);
-    h.setStreaming(false); // 判定链跑到前回合已结束
-    release();
-    await pending;
-    expect(h.holds.retracts).toBe(1);
-    expect(h.holds.sends).toEqual(['话还没判完']);
   });
 
   it('判定链异常：收执兜底句退场，链不毒化（后续插话照常）', async () => {

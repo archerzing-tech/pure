@@ -115,9 +115,8 @@ export interface InterjectOrchestratorDeps {
   foldInScopeAddition(text: string, images: MessageImage[], displayText: string, mechanical: boolean, ack: InterjectAck, cancels: boolean, receipt?: string): void;
   answerMidrunQuestion(text: string, images: MessageImage[]): Promise<void>;
   askMidrunClarification(decision: DynamicInsertionDecision, text: string, images: MessageImage[], ack: InterjectAck): Promise<void>;
-  /** 输入自带执行时刻的排期 sink（false = 没接 sink 或拒收）。ack 用于
-   *  认领已提前上屏的回显气泡，避免排期分支再画一条用户气泡。 */
-  deferTimedInsert(timing: InputTiming, text: string, images: MessageImage[], displayText: string, ack: InterjectAck): boolean;
+  /** 输入自带执行时刻的排期 sink（false = 没接 sink 或拒收）。 */
+  deferTimedInsert(timing: InputTiming, text: string, images: MessageImage[], displayText: string): boolean;
 
   // ── 投影缝（DOM/事件日志/控制台诊断；settleAck 系留宿主）─────────
   /** 插话回显气泡引用（C 刀后无临时状态行——ack 即回显锚与销账把手）。 */
@@ -127,9 +126,6 @@ export interface InterjectOrchestratorDeps {
   settleAck(ack: InterjectAck, text: string | null): void;
   /** 临时回执的直接退场（行摘掉 + 账上销账）。 */
   discardAckRow(ack: InterjectAck): void;
-  /** 撤掉提前上屏的回显气泡：回合在排队等待判定时已结束，`send()` 会自己
-   *  画用户气泡，留着预回显就是两条一样的用户话。 */
-  retractEcho(ack: InterjectAck): void;
   /** 用户原话回显（插队到 ack 行正前——转写对得上谁说了什么）。 */
   echoUser(ack: InterjectAck, displayText: string, images: MessageImage[]): void;
   /** 裁决落定的投影：会话事件日志（insertion_classified）+ 控制台诊断。 */
@@ -190,19 +186,8 @@ export class InterjectOrchestrator implements InterjectionIngress {
     // already cleared the input box, so those words were gone.
     const ack = this.deps.createAck();
     try { appendTrace({ type: 'interject', snippet: text.slice(0, 80) }); } catch {}
-    // 插话确认的唯一形态是回显气泡（§〇 呈现层契约）：话已入流，静静躺在
-    // 那。回显必须早于裁决，甚至早于串行链——判定是秒级 LLM 调用，连发第二
-    // 条时若等第一条判定完再画，用户又会看到「提交了但界面没反应」。这里在
-    // 提交当拍画一次；各臂保留的调用经幂等闸只生效第一次。
-    let echoShown = false;
-    const echoUserBubble = (): void => {
-      if (echoShown) return;
-      echoShown = true;
-      this.deps.echoUser(ack, displayText, images);
-    };
-    echoUserBubble();
     try {
-      const run = this.chain.then(() => this.classifyAndApply(text, images, displayText, ack, echoUserBubble));
+      const run = this.chain.then(() => this.classifyAndApply(text, images, displayText, ack));
       // A rejected link must never poison the chain for later inserts.
       this.chain = run.catch(() => {
         this.deps.settleAck(ack, '未能处理这句插话；请重新发送。');
@@ -217,18 +202,19 @@ export class InterjectOrchestrator implements InterjectionIngress {
    * been judged. Re-checks isStreaming() because an earlier stop aborts the
    * turn — by the time this link runs, the insert may belong to a fresh send
    * instead. */
-  private async classifyAndApply(text: string, images: MessageImage[], displayText: string, ack: InterjectAck, echoUserBubble: () => void): Promise<void> {
+  private async classifyAndApply(text: string, images: MessageImage[], displayText: string, ack: InterjectAck): Promise<void> {
     if (!this.deps.isStreaming()) {
-      // The turn is over; a normal send renders the user's own bubble — retract
-      // the provisional echo first so the user's words don't appear twice.
+      // The turn is over; a normal send renders the user's own bubble, so the
+      // provisional ack would only orphan a promise nobody keeps.
       try { appendTrace({ type: 'interject_block', reason: 'not_streaming', snippet: text.slice(0, 60) }); } catch {}
-      this.deps.retractEcho(ack);
       this.deps.discardAckRow(ack);
       this.deps.send(text, images, displayText);
       return;
     }
-    // 收执按裁决纪律（receipt 缺席 = 沉默）。回显已在 interject() 提交当拍
-    // 完成（早于本链），此处留注释说明幂等闸的作用域。
+    // 插话确认的唯一形态是回显气泡（§〇 呈现层契约）：话已入流，静静躺在
+    // 那。所有不重入 send() 的臂都在这里之前回显；收执按裁决纪律（receipt
+    // 缺席 = 沉默）。
+    const echoUserBubble = (): void => this.deps.echoUser(ack, displayText, images);
     // 分类器不可用（LLM 还没立起来）也照走 decide(null)：协调器的兜底是
     // passthrough 原话直投——话绝不因没有裁决器而失踪。裁决走 judgeLlm（关暗
     // 推理）而不是 turnLlm：开着思考时 8s 预算几乎必然超时，判定会整批落到
@@ -277,7 +263,7 @@ export class InterjectOrchestrator implements InterjectionIngress {
     // 输入级时间语义先于 verdict 生效：这句话自己报了执行时刻，那它现在就
     // 不该被执行——不管裁决器把它读成什么（stop 除外：停是立即的，timing 恒
     // 为 now）。少了这一步，"下午三点再跑一遍"会被当成当场追加的活跑掉。
-    if (decision.timing.mode === 'at' && this.deps.deferTimedInsert(decision.timing, text, images, displayText, ack)) {
+    if (decision.timing.mode === 'at' && this.deps.deferTimedInsert(decision.timing, text, images, displayText)) {
       this.deps.discardAckRow(ack);
       return;
     }

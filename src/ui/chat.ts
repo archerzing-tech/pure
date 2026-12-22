@@ -2431,26 +2431,13 @@ export class ChatController {
     foldInScopeAddition: (text, images, displayText, mechanical, ack, cancels, receipt) => this.foldInScopeAddition(text, images, displayText, mechanical, ack as InterjectEchoRef | null, cancels, receipt),
     answerMidrunQuestion: (text, images) => this.answerMidrunQuestion(text, images),
     askMidrunClarification: (decision, text, images, ack) => this.askMidrunClarification(decision, text, images, ack as InterjectEchoRef | null),
-    deferTimedInsert: (timing, text, images, displayText, ack) => this.deferTimedInsert(timing, text, images, displayText, ack as InterjectEchoRef | null),
+    deferTimedInsert: (timing, text, images, displayText) => this.deferTimedInsert(timing, text, images, displayText),
     // ack = 回显气泡引用匣（呈现层契约 2026-10-28）：不再造「处理中」状态
     // 行，只开一个空匣，各臂往里登记气泡——回显在 echo，收执在 receiptBubble。
     createAck: (): InterjectEchoRef => ({ echo: null, receiptBubble: null }),
     settleAck: (ack, text) => this.settleAck(ack as InterjectEchoRef | null, text),
     discardAckRow: (ack) => this.discardAckRow(ack as InterjectEchoRef | null),
-    retractEcho: (ack) => {
-      const ref = ack as InterjectEchoRef | null;
-      const echo = ref?.echo ?? null;
-      if (!echo) return;
-      echo.classList.remove('interject-pending');
-      this.interjectPendingEchoes = this.interjectPendingEchoes.filter((el) => el !== echo);
-      echo.parentElement?.remove();
-      if (ref) ref.echo = null;
-    },
     echoUser: (ack, displayText, images) => {
-      // 回显先行后，编排器各臂仍保留 echoUserBubble 调用；这里再兜一道：
-      // 已有在流里的回显就不重画（一次插话一条用户气泡）。
-      const existing = (ack as InterjectEchoRef | null)?.echo;
-      if (existing?.isConnected) return;
       const bubble = this.addBubble('user', displayText, images);
       // 回显落笔：clarify 路径先 settle 后回显，收执占位可能已在流里——
       // 有则插队到它前面（用户的话永远在宿主的话前面），无则留在末尾
@@ -3916,20 +3903,13 @@ export class ChatController {
     this.interjectPendingEchoes = [];
   }
 
-  /** 只摘这一条插话自己的微点：连发时各条互不误伤。 */
-  private settleInterjectEcho(ref: InterjectEchoRef | null): void {
-    const echo = ref?.echo ?? null;
-    if (!echo) return;
-    echo.classList.remove('interject-pending');
-    this.interjectPendingEchoes = this.interjectPendingEchoes.filter((el) => el !== echo);
-  }
-
   private discardAckRow(ack: InterjectEchoRef | null): void {
     const placeholder = ack?.receiptBubble ?? null;
     placeholder?.parentElement?.remove();
-    // 只撤收执占位：回显是用户原话的有效记录（回显先行后更不能再清引用，
-    // 否则后续 settleAck 会把已上屏的气泡当成不存在）。
-    if (ack) ack.receiptBubble = null;
+    if (ack) {
+      ack.receiptBubble = null;
+      ack.echo = null;
+    }
   }
 
   /** 收执落定（呈现层契约 2026-10-28）：不再有 ack 行可顶替——收执就是一
@@ -3939,10 +3919,8 @@ export class ChatController {
    *  无话、不上屏，引用匣清空即可——固定话术已全废。keepPending/kind 已随
    *  状态行+微光的过渡稿机制退役（刀 B 签名收缩）。 */
   private settleAck(ref: InterjectEchoRef | null, text: string | null): void {
-    // 收执或沉默落定即摘**自己这条**的微点（U3）：连发多条时，先落定的
-    // 那条不能把后面还在裁决/等待的气泡一起摘掉。全局摘点仍留给主线边界
-    // 与回合终态（settleInterjectEchoPending）。
-    this.settleInterjectEcho(ref);
+    // 收执或沉默落定即摘微点（U3）：宿主对插话有了可见动作。
+    this.settleInterjectEchoPending();
     if (!ref) return;
     const existing = ref.receiptBubble;
     if (text === null) {
@@ -4493,12 +4471,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
   /** 把定了时刻的插话交给能定时的那一层（main.ts 的持久化队列）。返回 true
    *  = 已接管，现在什么都不做。没有宿主队列（CLI / 单测）时返回 false，调用方
    * 按原有目的地处理——话一定会跑到，只是按"当前任务之后"而不是指定时刻。 */
-  private deferTimedInsert(timing: InputTiming, text: string, images: MessageImage[], displayText: string, ack?: InterjectEchoRef | null): boolean {
+  private deferTimedInsert(timing: InputTiming, text: string, images: MessageImage[], displayText: string): boolean {
     const at = timing.at;
     if (!at || !timedInputSink) return false;
     if (!timedInputSink({ text, images, displayText, at, timingText: timing.text })) return false;
-    // 回显先行：已有在流里的用户气泡就认领它，别再画第二条。
-    if (!ack?.echo?.isConnected) this.addBubble('user', displayText, images);
+    this.addBubble('user', displayText, images);
     const preview = text.length > 60 ? `${text.slice(0, 60)}…` : text;
     this.addStatusBubble(`已排期：${describeTiming(timing)}执行「${preview}」，当前任务不受影响。`, false, false, 'info');
     return true;
