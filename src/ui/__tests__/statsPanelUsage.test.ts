@@ -55,19 +55,19 @@ describe('轮次一栏跟着会话走（2026-12 跨天累计判例）', () => {
   });
 
   it('每次 run 收口累加到会话，峰值口径仍保留', () => {
-    expect(chat).toContain('addRunTurns(this.sessionStats, turnCount)');
+    expect(chat).toContain('this.recordEngineRun(event.payload.turnCount);');
+    // 交付门禁内部的修复轮 / 收尾轮也是引擎 run，不能只挂主回合。
+    expect(chat).toContain('this.recordEngineRun(fixEvent.payload.turnCount, fixEvent.payload.usage);');
+    expect(chat).toContain('this.recordEngineRun(closingEvent.payload.turnCount, closingEvent.payload.usage);');
+    expect(chat).toContain('addRunTurns(this.sessionStats, next);');
     expect(store).toContain('stats.totalTurns = seed + delta;');
     expect(store).toContain(': turns;'); // 旧档播种：峰值不丢
   });
 
-  it('交付修复轮与收尾轮的 run 收口同样计入累计', () => {
-    expect(chat).toContain('this.recordRunTurns(fixEvent.payload.turnCount)');
-    expect(chat).toContain('this.recordRunTurns(closingEvent.payload.turnCount)');
-    expect(chat).toContain('this.recordRunTurns(event.payload.turnCount)');
-  });
-
   it('会话从历史唤起时先等磁盘统计落地，再落新账', () => {
     expect(chat).toContain('await this.statsReady;');
+    expect(chat).toContain('this.syncSessionStats(id);');
+    expect(chat).toContain('this.syncSessionStats(saved.sessionId);');
     expect(store).toContain('if ((statsWriteSeq.get(sessionId) ?? 0) !== seqBefore) return;');
   });
 });

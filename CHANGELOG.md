@@ -4,6 +4,14 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.1
+
+**修 ask_user / present_options 交互卡与其他工具卡并排时布局变形**
+
+ask 交互卡改为挂到工具网格之外独占一整行，卡片存活期间网格切为单列，其他并行工具卡各占一整行，不再被挤成 1/3 列宽度。
+
+验证：`bun run typecheck` 通过；`bun test src/ui/__tests__/statsPanelUsage.test.ts` 通过；在已安装的 macOS 应用中并行调用 `ask_user` 与 `web_search`，确认两卡各占整行。
+
 ## v4.14.0
 
 **修观测日志全量读与压缩、记忆元信息互相覆盖、路径索引旧结果回写、非模态拖拽误报，并收紧图示对比预算**

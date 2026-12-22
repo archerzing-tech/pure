@@ -180,6 +180,7 @@ import type {
   EngineLlmPhase,
   SubagentActivityEvent,
   CommandReusePort,
+  TokenUsage,
 } from '../shared/types';
 import { createCommandReuseSession, crossTurnDedupeEnabled, crossTurnReadReuseEnabled } from '../shared/commandReuseLedger';
 import { EventFanout } from '../shared/asyncQueue';
@@ -2814,6 +2815,16 @@ export class ChatController {
     }, { emitCurrent: false });
   }
 
+  /** 把统计视图指向 `id`，并把磁盘读回挂到 statsReady（send 落账前等它）。 */
+  private syncSessionStats(id: string): void {
+    this.sessionStats = loadSessionStats(id);
+    this.statsReady = refreshSessionStatsFromDisk(id).then(() => {
+      if (this.sessionId !== id) return; // session switched again meanwhile
+      this.sessionStats = loadSessionStats(id);
+      this.onStatsChanged?.(this.sessionStats);
+    });
+  }
+
   setSessionId(id: string) {
     this.cancelBackgroundPreCompaction();
     this.liveTranscript.reset();
@@ -2873,12 +2884,7 @@ export class ChatController {
     // durable copy lives on disk (~/.pure/sessions/<id>/stats.json), so wait
     // for the async read to land before re-rendering — otherwise the panel
     // would briefly show the sync cache (possibly stale from a prior run).
-    this.sessionStats = loadSessionStats(id);
-    this.statsReady = refreshSessionStatsFromDisk(id).then(() => {
-      if (this.sessionId !== id) return; // session switched again meanwhile
-      this.sessionStats = loadSessionStats(id);
-      this.onStatsChanged?.(this.sessionStats);
-    });
+    this.syncSessionStats(id);
     // Session-bound MCP must not outlive its session: actively close every
     // stdio transport (killing the spawned subprocesses) instead of leaving
     // them running until the next send() notices the sessionId changed.
@@ -3374,12 +3380,21 @@ export class ChatController {
     return true;
   }
 
-  /** 一次引擎 run 收口（主循环 / 交付修复轮 / 收尾轮）统一并入累计与峰值。 */
-  private recordRunTurns(turnCount: number): void {
-    const accumulated = addRunTurns(this.sessionStats, turnCount);
-    const peakChanged = this.updateTurnCount(turnCount);
-    // updateTurnCount 破峰值时已经通知过；只涨累计没破峰值时补一次。
-    if (accumulated && !peakChanged) this.onStatsChanged?.(this.sessionStats);
+  /** 一次引擎 run 收口：轮数并进会话累计与峰值，usage 并进总账，再落盘刷新。
+   *  主回合与交付门禁内部续跑（修复轮 / 收尾轮）都走这里——它们是真实的
+   *  模型交互，只挂主回合的 Completed 会把它们从右侧栏轮次和 token 里漏掉。 */
+  private recordEngineRun(turnCount: number, usage?: TokenUsage): void {
+    if (!Number.isFinite(turnCount)) return;
+    const next = Math.max(0, Math.floor(turnCount));
+    if (next <= 0) return;
+    const beforeTotal = this.sessionStats.totalTurns;
+    const beforeTurns = this.sessionStats.turns ?? 0;
+    addRunTurns(this.sessionStats, next);
+    if (next > beforeTurns) this.sessionStats.turns = next;
+    if (usage) this.sessionStats.usage = mergeTokenUsage(this.sessionStats.usage, usage);
+    if (this.sessionStats.totalTurns !== beforeTotal || this.sessionStats.turns !== beforeTurns || usage) {
+      this.persistStats();
+    }
   }
 
   /** 跨回合命令复用的灰度入口（2026-12-06 第 4 步）：renderer 里没有
@@ -3636,7 +3651,7 @@ export class ChatController {
     this.conventionsDelivered = new Set<string>();
     this.smallWindowNoticeShown = false;
     resetGuiConventionsSession(this.sessionId);
-    this.sessionStats = loadSessionStats(saved.sessionId);
+    this.syncSessionStats(saved.sessionId);
     this.generation++;
     // Route through setWorkspace so the clickable-path resolver stays in sync,
     // then resolve the application tmp path when this session has no user
@@ -7281,8 +7296,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             patchFixStage(runningText, { pending: true });
             this.scrollUi(chatEl);
           } else if (fixEvent.type === 'Completed') {
-            // 修复轮是独立 continueTurn run：它的内部轮次也要并进会话累计。
-            this.recordRunTurns(fixEvent.payload.turnCount);
+            // 修复轮也是本会话的真实模型交互：轮数与 usage 一并进会话总账。
+            this.recordEngineRun(fixEvent.payload.turnCount, fixEvent.payload.usage);
+            if (fixEvent.payload.usage) turnTiming.usage = mergeTokenUsage(turnTiming.usage, fixEvent.payload.usage);
             // [2026-11-13 崩轮判例] 契约收紧：非数组回退，坏形态不再沿
             // fix.messages → completionMessages 传染进下一道收尾。
             latestMessages = Array.isArray(fixEvent.payload.messages) ? fixEvent.payload.messages : latestMessages;
@@ -7299,7 +7315,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             return { completed: !fixEvent.payload.interrupted, messages: latestMessages, output };
           } else if (fixEvent.type === 'Error' || fixEvent.type === 'Interrupted') {
             // 中断在 Completed 之前就 return，轮次只能从 Interrupted 载荷取。
-            if (fixEvent.type === 'Interrupted') this.recordRunTurns(fixEvent.payload.turnCount ?? 0);
+            if (fixEvent.type === 'Interrupted') this.recordEngineRun(fixEvent.payload.turnCount ?? 0);
             patchFixStage(`修复阶段：未完成（${fixToolTotal} 个工具调用${fixToolFailures > 0 ? `，${fixToolFailures} 个失败` : ''}）`, { pending: false, error: true });
             return { completed: false, messages: latestMessages, output };
             }
@@ -7339,8 +7355,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
                 scheduleBlockRender(output, closingSegment.el, () => this.scrollUi(chatEl));
               }
             } else if (closingEvent.type === 'Completed') {
-              // 收尾轮同样是独立 continueTurn run，轮次一并计入累计。
-              this.recordRunTurns(closingEvent.payload.turnCount);
+              // 门禁收尾轮同理：只挂主 Completed 会把它的轮次与用量漏掉。
+              this.recordEngineRun(closingEvent.payload.turnCount, closingEvent.payload.usage);
+              if (closingEvent.payload.usage) turnTiming.usage = mergeTokenUsage(turnTiming.usage, closingEvent.payload.usage);
               latestMessages = Array.isArray(closingEvent.payload.messages) ? closingEvent.payload.messages : latestMessages;
               if (!output && closingEvent.payload.finalOutput) {
                 output = closingEvent.payload.finalOutput;
@@ -7349,7 +7366,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               }
               return { completed: !closingEvent.payload.interrupted, messages: latestMessages, output };
             } else if (closingEvent.type === 'Error' || closingEvent.type === 'Interrupted') {
-              if (closingEvent.type === 'Interrupted') this.recordRunTurns(closingEvent.payload.turnCount ?? 0);
+              if (closingEvent.type === 'Interrupted') this.recordEngineRun(closingEvent.payload.turnCount ?? 0);
               return { completed: false, messages: latestMessages, output };
             }
           }
@@ -8641,7 +8658,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
           case 'Completed': {
             // 每次 run 收口把它的内部轮数并进跨会话累计；峰值口径留给 turns。
-            this.recordRunTurns(event.payload.turnCount);
+            this.recordEngineRun(event.payload.turnCount);
             this.settleInterjectEchoPending(); // U3：回合终态兜底摘点
             // 本轮是否真的执行过工具（写文件/跑命令）：模型提问/确认轮没有 tool 消息，
             // 那不是交付完成而是“等待用户回答”——不触发交付验证卡，评估卡保持执行等待。
@@ -9008,7 +9025,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 逐回合的 prompt/cacheHit/cacheMiss 才能归因。commitTurnSettled
             // 在其后（7710/7830），引用后赋值即随落定账一起进 turn_settled。
             if (event.payload.usage) {
-              turnTiming.usage = event.payload.usage;
+              turnTiming.usage = mergeTokenUsage(turnTiming.usage, event.payload.usage);
               this.sessionStats.usage = mergeTokenUsage(this.sessionStats.usage, event.payload.usage);
               // 端点缓存质量归账（感知手脚）：连续全 miss 的端点在 sys_info
               // 活设置行里对模型可见——裁决（换不换端点）归模型，宿主只记账。
@@ -9686,6 +9703,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     this.permissionManager.clearCache();
     // Fresh session → fresh stats view.
     this.sessionStats = loadSessionStats(this.sessionId);
+    this.statsReady = Promise.resolve();
     this.onStatsChanged?.(this.sessionStats);
     // New chat = a fresh session (new sessionId): MCP transports are
     // session-bound, so actively close every stdio subprocess now instead of

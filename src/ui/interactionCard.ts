@@ -45,6 +45,12 @@ export function askUserCard(
 
     const anchor = options.anchor;
     const anchorDisplay = anchor?.style.display;
+    // 卡片不能当工具网格的单元格：作为网格项它会跨满一列但留下一张卡掉进
+    // 1/3 轨（2026-12-22 真机）。卡片挂到网格外面，网格在卡片存活期退成
+    // 单列，其余工具各占一整行。
+    const grid = anchor?.parentElement?.classList.contains('tool-grid')
+      ? anchor.parentElement
+      : null;
 
     const row = node('div', 'bubble-row inline-card ask-user');
     const card = node('div', 'inline-card-box');
@@ -203,9 +209,15 @@ export function askUserCard(
     card.appendChild(actions);
     row.appendChild(card);
 
-    // 占一整行：插在工具行前面；工具行在卡片存活期隐藏，收场后恢复。
-    if (anchor && anchor.parentElement) anchor.parentElement.insertBefore(row, anchor);
-    else chatEl.appendChild(row);
+    // 占一整行：插在本轮工具网格前面；工具行在卡片存活期隐藏，收场后恢复。
+    if (grid && grid.parentElement) {
+      grid.parentElement.insertBefore(row, grid);
+      grid.classList.add('ask-active');
+    } else if (anchor && anchor.parentElement) {
+      anchor.parentElement.insertBefore(row, anchor);
+    } else {
+      chatEl.appendChild(row);
+    }
     if (anchor) anchor.style.display = 'none';
 
     let settled = false;
@@ -213,6 +225,7 @@ export function askUserCard(
 
     function cleanup(): void {
       row.remove();
+      if (grid) grid.classList.remove('ask-active');
       if (anchor) anchor.style.display = anchorDisplay ?? '';
       observer?.disconnect();
       document.removeEventListener('keydown', onKeydown);

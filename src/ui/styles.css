@@ -2549,6 +2549,13 @@ body.window-maximized .win-resize-zone { display: none; }
 .bubble-row.tool-grid > .bubble-row.tool-row-row:only-child {
   grid-column: 1 / -1;
 }
+/* ask_user 交互卡是高优先级活动，卡片本身挂在网格外面、独占转录流的
+   一整行。卡片存活期宿主给网格加 .ask-active：若同轮还有其它工具卡，
+   网格退成单列，让每张卡各占一整行——否则剩下那一张会掉进 1/3 列
+   （2026-12-22 真机：ask 卡与 Web Search 并行时后者只剩三分之宽）。 */
+.bubble-row.tool-grid.ask-active {
+  grid-template-columns: 1fr;
+}
 
 .tool-row {
   background: transparent;
