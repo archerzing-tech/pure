@@ -12544,6 +12544,30 @@ button svg,
   box-shadow: 0 14px 44px color-mix(in srgb, var(--accent) 14%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
+/* 插话提交的即时手感（2026-12-22 体验补丁，docs/interject-ux-polish-2026-12.md）：
+   只动输入框自身的短暂动画，不改处理流程、不写文字状态行。
+   interject-sent = 已接收，外扩光环轻亮一下；interject-busy = 上一条还在装配
+   附件（闸门未放行），输入框轻推提醒「稍等」，文字仍留在框里。 */
+#composer-box.interject-sent {
+  animation: composer-interject-sent 0.5s var(--ease-out);
+}
+#composer-box.interject-busy {
+  animation: composer-interject-busy 0.3s ease-in-out;
+}
+@keyframes composer-interject-sent {
+  0%   { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 0; }
+  100% { outline: 2px solid transparent; outline-offset: 6px; }
+}
+@keyframes composer-interject-busy {
+  0%, 100% { transform: translateX(0); }
+  25%      { transform: translateX(-2px); }
+  75%      { transform: translateX(2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #composer-box.interject-sent,
+  #composer-box.interject-busy { animation: none; }
+}
+
 /* Pasted-file chips land INSIDE the frame (mounted into #composer-box), so
    they share the one border instead of floating above a separate strip. */
 #composer-box > .paste-chips {

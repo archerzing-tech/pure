@@ -144,7 +144,8 @@ const pasteChips = new PasteChipManager(() => chat.getSessionId(), () => {
   const has = pasteChips.hasAttachments();
   document.querySelectorAll('.attach-btn').forEach(b => b.classList.toggle('has-attachments', has));
   enableInputIfReady();
-}, () => chat.getWorkspace());  pasteChips.mount(document.getElementById('composer-box')!);
+}, () => chat.getWorkspace());  const composerBox = document.getElementById('composer-box')!;
+  pasteChips.mount(composerBox);
   pasteChips.mount(document.getElementById('landing-input-wrap')!);
 
 // ── App controllers ──
@@ -352,6 +353,17 @@ let queuedWhileStreaming: string | null = null;
 // 插话发送前的附件就绪窗口（prepareForSend 是异步的）：防止连续回车把同一批
 // 粘贴文件重复提交两次。
 let interjectPreparing = false;
+
+/** 插话提交的即时手感：只动输入框自身的短暂动画，不改处理流程、不写文字
+ *  状态行（呈现层契约 2026-10-28）。sent = 已接收轻亮；busy = 上一条还在
+ *  装配附件，轻推提醒稍等（文字保留在框里）。 */
+function pulseComposer(kind: 'sent' | 'busy'): void {
+  const cls = kind === 'sent' ? 'interject-sent' : 'interject-busy';
+  composerBox.classList.remove('interject-sent', 'interject-busy');
+  void composerBox.offsetWidth; // 强制重排以重启动画
+  composerBox.classList.add(cls);
+  window.setTimeout(() => composerBox.classList.remove(cls), kind === 'sent' ? 520 : 320);
+}
 
 // ── Streaming state → update both send buttons ──
 
@@ -2054,12 +2066,19 @@ promptEl.addEventListener('keydown', (e) => {
       // of the old behaviour of dumping it as a follow-up after the run.
       const text = promptEl.value.trim();
       // 纯粘贴文件 chip（无输入文字）同样可以插话；没有文字也没有附件就忽略。
-      if ((text || pasteChips.hasAttachments()) && !interjectPreparing) {
+      if (text || pasteChips.hasAttachments()) {
+        if (interjectPreparing) {
+          // 上一条还在装配附件：闸门保持原样，文字留在框里；只给一个轻推
+          // 的手感，别让第二次回车像按键失灵（不改接收语义）。
+          pulseComposer('busy');
+          return;
+        }
         if (text) promptHistory.remember(text);
         promptEl.value = '';
         composerDrafts.onSent();
         promptEl.style.height = 'auto';
-        promptEl.placeholder = t('input.queued');
+        promptEl.placeholder = t('input.interjectSent');
+        pulseComposer('sent');
         interjectPreparing = true;
         void (async () => {
           try {
@@ -2083,6 +2102,8 @@ promptEl.addEventListener('keydown', (e) => {
             console.error('[pure] interject failed:', err);
           } finally {
             interjectPreparing = false;
+            // 判定/回显落定：placeholder 收回流态真话（等待期间流态可能已变）。
+            promptEl.placeholder = chat.isStreaming() ? t('input.streaming') : t('input.placeholder');
           }
         })();
       }
