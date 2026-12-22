@@ -24,7 +24,7 @@ import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProg
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
 import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge, reasoningCapChars } from '../shared/reasoningNudge';
-import { estimateTextTokens } from '../shared/tokenEstimate';
+import { estimateMessageTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
 import { BudgetManager } from './BudgetManager';
@@ -643,6 +643,9 @@ export class AgentLoopEngine {
     let timeoutCompactionRetried = false;
     // 只有真正的大 payload 值得为超时压缩：小上下文的首块超时是端点卡死，
     // 压掉历史既救不了也白丢现场。5 万 token 级的预填充才可能烧满首块线。
+    // 量的是完整线上载荷（正文 + 图片 + tool_calls 参数）——整文件 write_file
+    // 的正文在 arguments 里，只数 content 会把长任务里最重的一块漏掉，让救援
+    // 永远不触发（2026-12 长会话判例）。
     const TIMEOUT_COMPACTION_MIN_TOKENS = 50_000;
     // 流超时重试退避（2026-10-31）：1s 起步指数增长、8s 封顶、±20% 抖动。
     // 业界 SDK 同款（Rust 传输层已按此实现）；引擎层此前 t=0 立即重发，对
@@ -1482,7 +1485,7 @@ export class AgentLoopEngine {
           const waitedForFirstToken = /first.?token/i.test(err?.message ?? '');
           // 空正文的首块超时先缩小请求再谈重试：无摘要的激进压缩只做数据
           // 手脚、不再雇一次可能同样慢的摘要调用；没缩小就如实走停机。
-          const inputTokensForTimeout = messages.reduce((n, m) => n + (typeof m.content === 'string' ? estimateTextTokens(m.content) : 0), 0);
+          const inputTokensForTimeout = estimateMessageTokens(messages);
           if (waitedForFirstToken && content.length === 0 && !sawToolCall && !timeoutCompactionUsed
             && ctx.contextEngine && inputTokensForTimeout >= TIMEOUT_COMPACTION_MIN_TOKENS) {
             timeoutCompactionUsed = true;
@@ -1529,7 +1532,7 @@ export class AgentLoopEngine {
             // 不打这个针，用户点「继续」后模型不知道上次死在等首块，可能原
             // 样再读一遍同样的大输入再撞同一条线。internal 消息随存档走
             // （进请求不进 UI，TOOL_CALL_RESUME_HINT 同形态）。
-            const inputTokens = messages.reduce((n, m) => n + (typeof m.content === 'string' ? estimateTextTokens(m.content) : 0), 0);
+            const inputTokens = estimateMessageTokens(messages);
             messages.push({ role: 'user', internal: true, content: `系统现状：上一回合因流超时中断——${waitedForFirstToken ? `等待模型第一个输出块等满 ${waitedHuman}，共 ${streamTimeoutRepeats} 次` : `模型输出中途停顿 ${waitedHuman}，共 ${streamTimeoutRepeats} 次`}；中断时上下文约 ${Math.max(1, Math.round(inputTokens / 1000))}k token。` });
             // reasonCode 是 UI 分类的第一依据（prose 正则只是遗留回退）——
             // 引擎散文改写曾让纯文本锚分类失联、全部掉进 generic（2026-10-31）。

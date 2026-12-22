@@ -53,7 +53,7 @@ import { describeModelNote } from './ui/modelNoteLabel';
 import type { Harness } from './harness/Harness';
 import type { MCPClient } from './harness/mcp/MCPClient';
 import { parseMcpPromptCommand, describeMcpPrompt, MCP_PROMPT_COMMAND } from './shared/mcpPrompt';
-import { estimateTextTokens } from './shared/tokenEstimate';
+import { estimateMessageTokens } from './shared/tokenEstimate';
 import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } from './shared/types';
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
@@ -1020,8 +1020,7 @@ async function runOneShot(args: CliArgs) {
     } else {
       // 端点不报 usage 时（火山引擎的流式响应就没有）用同一套估算器量转写体量：
       // 这不是账单数字，只是「每轮要重发多大的上下文」的硬读数，报数时须标注。
-      const estimated = result.messages.reduce(
-        (n, m) => n + (typeof m.content === 'string' ? estimateTextTokens(m.content) : 0), 0);
+      const estimated = estimateMessageTokens(result.messages);
       console.log(dim(`usage: provider reported none — estimated final transcript ${estimated} tokens over ${result.messages.length} messages`));
     }
   }

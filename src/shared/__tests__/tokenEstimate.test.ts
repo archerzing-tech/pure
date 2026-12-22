@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { countCjkChars, estimateTextTokens } from '../tokenEstimate';
+import { countCjkChars, estimateImageTokens, estimateMessageTokens, estimateTextTokens } from '../tokenEstimate';
 
 describe('CJK-aware token estimation', () => {
   it('counts pure CJK text at ~1 token per char, not length/4', () => {
@@ -36,5 +36,26 @@ describe('CJK-aware token estimation', () => {
     // 数值区间实现的边界锁：与旧正则的五个区块逐段对齐。
     expect(countCjkChars('㐀豈')).toBe(2);
     expect(countCjkChars('a中ひ가')).toBe(3);
+  });
+});
+
+describe('estimateMessageTokens (full wire payload)', () => {
+  it('counts tool_calls arguments even when content is empty', () => {
+    // 整文件 write_file 的正文在 arguments 里，content 是空串。
+    const args = JSON.stringify({ path: 'game.html', content: 'a'.repeat(12_000) });
+    const tokens = estimateMessageTokens([
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'write_file', arguments: args } }] },
+    ]);
+    // 名字 ~10 chars + 参数 12k+ chars，4/3 密集 JSON 系数后远超内容正文的估算。
+    expect(tokens).toBeGreaterThan(3_900);
+  });
+
+  it('adds image tokens outside content and counts text content alongside', () => {
+    const image = { dataUrl: '', mimeType: 'image/png', width: 1000, height: 1000 };
+    expect(estimateImageTokens(image)).toBeGreaterThan(0);
+    const tokens = estimateMessageTokens([
+      { role: 'user', content: '看看这张截图', images: [image] },
+    ]);
+    expect(tokens).toBe(estimateTextTokens('看看这张截图') + estimateImageTokens(image));
   });
 });

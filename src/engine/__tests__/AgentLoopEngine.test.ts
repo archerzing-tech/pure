@@ -3935,6 +3935,62 @@ describe('AgentLoopEngine pause semantics (阶段 12)', () => {
     // 停机散文如实说明压缩过（不把没发生的事写成救过）。
     expect(interrupted.payload.reason).toContain('已先压缩上下文再重试');
   }, 20000);
+
+  it('首块超时压缩救援按完整载荷判定：整文件写入在 tool_calls 参数里也算大请求', async () => {
+    // 长会话判例（2026-12）：149 轮里反复整文件重写 UI，正文几乎全是
+    // tool_calls.function.arguments，message.content 只有零星几句。旧闸只数
+    // content → 判定「没到 5 万 token」→ 不压缩 → 原样重发再撞同一道首块线。
+    const attempts: Message[][] = [];
+    const hanging: LLMAdapter = {
+      stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
+        attempts.push(messages.map((m) => ({ ...m })));
+        await new Promise(() => {});
+        yield { type: 'done', content: '', toolCalls: [] };
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const compactCalls: Message[][] = [];
+    const budget: BudgetConfig = { ...STD_BUDGET, firstTokenTimeoutMs: 80 };
+    const bigWriteArgs = JSON.stringify({ path: 'game.html', content: 'a'.repeat(240_000) });
+    const history: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '做一个游戏' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_write', index: 0, function: { name: 'write_file', arguments: bigWriteArgs } }],
+      },
+      { role: 'tool', content: '{"success":true}', toolCallId: 'call_write', toolName: 'write_file' },
+      { role: 'user', content: '不满意，改 UI' },
+    ];
+    const contentOnlyTokens = history.reduce((n, m) => n + Math.ceil(m.content.length / 4), 0);
+    expect(contentOnlyTokens).toBeLessThan(50_000);
+    const events = await collect(new AgentLoopEngine().continue(
+      { sessionId: 's_timeout_compact_tool_args', messages: history, newUserPrompt: '继续', budget },
+      baseCtx({
+        llm: hanging,
+        budget,
+        contextEngine: {
+          compact: async (messages) => {
+            compactCalls.push([...messages]);
+            return {
+              messages: [messages[0]!, messages[messages.length - 1]!],
+              evictedMessages: Math.max(0, messages.length - 2),
+              reclaimedTokens: 999,
+              estimatedTokens: 10,
+            };
+          },
+        },
+      }),
+    ));
+
+    const interrupted = events.find(e => e.type === 'Interrupted')!;
+    expect(interrupted.payload.reasonCode).toBe('stream_timeout_first_token');
+    expect(compactCalls.length).toBeGreaterThanOrEqual(1);
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    expect(attempts[1]!.length).toBeLessThan(attempts[0]!.length);
+    expect(interrupted.payload.reason).toContain('已先压缩上下文再重试');
+  }, 20000);
 });
 
 describe('AgentLoopEngine workspace conventions (read-triggered, 2026-11-15)', () => {

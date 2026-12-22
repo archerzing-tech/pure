@@ -29,7 +29,7 @@
 //      只能整文件重读）。判据是「这个文件的最新一次访问，内容还在窗口里吗」。
 
 import { estimateToolDefinitionTokens } from '../shared/providers';
-import { estimateTextTokens } from '../shared/tokenEstimate';
+import { estimateTextTokens, estimateMessageTokens as estimateTokens } from '../shared/tokenEstimate';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { closeDanglingFence } from '../shared/fenceHygiene';
 import { formatSymbolOutline } from '../shared/symbolOutline';
@@ -45,7 +45,11 @@ import {
   type CacheWindowState,
   type CompactionSchedule,
 } from '../shared/cacheWindow';
-import type { Message, MessageImage, LLMAdapter, ToolDefinition, TokenUsage } from '../shared/types';
+import type { Message, LLMAdapter, ToolDefinition, TokenUsage } from '../shared/types';
+
+// 估算唯一真源在 shared/tokenEstimate（引擎的超时救援与 GUI 预压缩闸门共用）；
+// 这里保留旧导出名，避免两层各自维护一份口径。
+export { DEFAULT_IMAGE_TOKEN_ESTIMATE, estimateImageTokens, estimateMessageTokens as estimateTokens } from '../shared/tokenEstimate';
 
 export interface ContextMicrocompactionConfig {
   /** Count ceiling for the protected tail (default 8). */
@@ -205,16 +209,6 @@ function softFraction(value: number): number {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
 
-/** Vision payload fallback when the snapshot predates width/height. A
- *  ~1100×1100 image lands near this after provider-side resizing; providers
- *  bill images by pixels, so treating them as text/base64 is not an option. */
-export const DEFAULT_IMAGE_TOKEN_ESTIMATE = 1_600;
-
-/** Anthropic downsizes the long edge to 1568 before tokenizing; using the same
- *  cap keeps our estimate comparable across providers instead of billing a 4K
- *  screenshot as 9M pixels. Tokens ≈ width × height / 750. */
-const IMAGE_LONG_EDGE_CAP = 1_568;
-
 /** Below this many tokens a usage report is dominated by chat-template noise
  *  and one-off overhead, so it must not move the calibration. */
 const MIN_USAGE_CALIBRATION_TOKENS = 1_000;
@@ -225,20 +219,6 @@ const USAGE_SCALE_MAX = 3;
 /** EMA weight for a new observation: one sample should move the line, a burst
  *  of cache-hit/cache-miss variance should not make the trigger oscillate. */
 const USAGE_SCALE_SMOOTHING = 0.35;
-
-/** Estimated vision tokens for one inline image. Dimensions win when present;
- *  old snapshots without them get the constant instead of zero, because zero
- *  is exactly the blind spot that let image-heavy sessions overflow. */
-export function estimateImageTokens(image: MessageImage): number {
-  const width = image.width ?? 0;
-  const height = image.height ?? 0;
-  if (width > 0 && height > 0) {
-    const longEdge = Math.max(width, height);
-    const scale = longEdge > IMAGE_LONG_EDGE_CAP ? IMAGE_LONG_EDGE_CAP / longEdge : 1;
-    return Math.max(1, Math.ceil((width * scale * height * scale) / 750));
-  }
-  return DEFAULT_IMAGE_TOKEN_ESTIMATE;
-}
 
 /** L3 defaults (files / per-file chars / total chars). */
 const REHYDRATE_MAX_FILES = 5;
@@ -284,38 +264,6 @@ function summarizeExcerpt(message: Message): string {
   const head = closeDanglingFence(text.slice(0, headLen));
   const tail = closeDanglingFence(text.slice(text.length - tailLen));
   return `${head}\n[...excerpt...]\n${tail}`;
-}
-
-/** Single source for compaction sizing: content + tool-call arguments, shared
- *  with the GUI's background pre-compaction gate so both surfaces blind-spot
- *  the same wire payload or neither does. */
-export function estimateTokens(messages: Message[]): number {
-  let sum = 0;
-  for (const message of messages) {
-    sum += estimateTextTokens(message.content ?? '');
-    // Vision payloads ride outside `content` (adapters map them to native
-    // image blocks), so the old text-only sum counted a screenshot as zero.
-    if (message.images?.length) {
-      for (const image of message.images) sum += estimateImageTokens(image);
-    }
-    // Tool-call arguments ARE wire payload: mapMessages serializes every
-    // assistant tool_calls entry (write_file `content` = a whole file) into
-    // the request body, yet none of it lives in `content`. Blind to it, the
-    // compactor under-counted exactly the heaviest part of a long task,
-    // "trimmed" to a window that still overflowed, and every request came
-    // back 400 (context length) — the session wedged, immune to "继续".
-    if (message.toolCalls) {
-      for (const call of message.toolCalls) {
-        // Dense JSON (quotes, escapes, punctuation) runs ~3 chars/token, not
-        // the Latin-average 4 — pad by 4/3 so the estimator's residue can't
-        // eat the whole safety margin.
-        sum += Math.ceil(
-          (estimateTextTokens(call.function.name) + estimateTextTokens(call.function.arguments)) * 4 / 3,
-        );
-      }
-    }
-  }
-  return sum;
 }
 
 /** 占位前留一小段原结果开头（路径/首行/结论），避免清空后只剩「重新跑」：
