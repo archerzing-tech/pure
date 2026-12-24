@@ -49,15 +49,19 @@
 - `buildTaskContract` 把每条需求作为 `req-N` 验收条目追加（required），bare 工作区不再只剩「1 项通用证据」；`formatTaskContract` 原样列出。
 - 新增测试：真机 5 条编号要求 → 5 条 `req-*`；无编号与小数/版本号不误报；换行编号列表正常拆分。
 
+### 4. 跨回合交接卡（`turnHandoffCard` + 引擎续跑入口）
+- 新增 `src/shared/turnHandoffCard.ts`：从上一轮转录确定性摘录最后一条真实用户请求（截 120 字）、改过的文件（同文件先写后改记 `edit`，最多 8 个）、跑过的命令（去重、最多 5 条）、最后助手回复尾（截 240 字）；纯问答或无写/命令时返回空串（零注入）。
+- `AgentLoopEngine.continue()` 在真实用户回合起手注入为 internal user 事实（`userInternal` 代劳续跑轮不注入），同时计入 token 预算。模型据此直接改/验证，不再先分段重读整文件。
+- 新增测试：`turnHandoffCard.test.ts` 4 例（写改命令摘要、纯问答零注入、重复命令去重、截断与 internal 边界）；`AgentLoopEngine.test.ts` 137 例无回归。
+
 ### 未做（backlog，按优先级）
-1. **回合交接卡**：每轮结束由宿主持有 ≤1KB 的结构化卡片（需求条目/已完成/改动文件/验证结论/未决项），下一轮从卡片起手；老转录可压缩为摘要，不再分段重读整文件。落在 `sessionLedger` 的 `done` 扩展或新模块。
-2. **验证物归位 + 清理**：验证脚本默认写工作区 `tests/`（或明确临时目录并在收尾删除）；headless 进程结束时回收；验收结果按文件哈希缓存，文件没变不重跑。
-3. **模糊反馈先问后改**：只有情绪判断（「不满意」）时先给 2–3 个具体假设选项或只读修改计划，确认后再动；明确区分修复与重设计。
-5. **供应商/缓存可观测**：按会话报告 prompt token、缓存命中率、单轮均摊；0 命中或高均摊时提示；模型/供应商切换（如桥断落回 deepseek）要在会话里显式披露并保留恢复入口。
-6. **重复验证的硬收口**：`PURE_GREEN_GATE` 仍为 `soft`（见 `docs/benchmark-vs-mature-agents-2026-12-11.md` 阶段 5），需要更长尾的同题样本再裁决；本轮样本（单文件游戏 + UI 返工）不足以翻默认。
+1. **验证物归位 + 清理**：验证脚本默认写工作区 `tests/`（或明确临时目录并在收尾删除）；headless 进程结束时回收；验收结果按文件哈希缓存，文件没变不重跑。
+2. **模糊反馈先问后改**：只有情绪判断（「不满意」）时先给 2–3 个具体假设选项或只读修改计划，确认后再动；明确区分修复与重设计。
+3. **供应商/缓存可观测**：按会话报告 prompt token、缓存命中率、单轮均摊；0 命中或高均摊时提示；模型/供应商切换（如桥断落回 deepseek）要在会话里显式披露并保留恢复入口。
+4. **重复验证的硬收口**：`PURE_GREEN_GATE` 仍为 `soft`（见 `docs/benchmark-vs-mature-agents-2026-12-11.md` 阶段 5），需要更长尾的同题样本再裁决；本轮样本（单文件游戏 + UI 返工）不足以翻默认。
 
 ## 四、验证与现场
 
-- 已跑：`bun run typecheck`（通过）、`bun test` 目标 5 文件 133 例（通过）、`src/engine/__tests__/AgentLoopEngine.test.ts` 137 例（通过）。
+- 已跑：`bun run typecheck`（通过）、`bun test` 目标 5 文件 133 例 + `turnHandoffCard` 4 例（通过）、`src/engine/__tests__/AgentLoopEngine.test.ts` 137 例（通过）。
 - 未跑：全量 `bun test`、`bun run build`。
 - 现场：游戏产物与第三轮文案还在用户机器上（`/private/tmp/we/game/index.html`）；`/tmp/dungeon_verify` 未清理；`hy4` 桥（18490）当前无监听。

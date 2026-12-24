@@ -17,6 +17,7 @@ import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, renderGreenRerunRefusal } from '../shared/stopAtGreen';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
+import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
 import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE, WHOLE_FILE_READ_NOTE } from '../shared/reuseNotes';
@@ -529,6 +530,16 @@ export class AgentLoopEngine {
     const messages: Message[] = [...input.messages, { role: 'user' as const, content: input.newUserPrompt, images: input.images, internal: input.userInternal || undefined }];
     budget.addTokens(input.newUserPrompt);
     for (const m of input.messages) budget.addTokens(m.content);
+    // 跨回合交接卡（2026-12-24 判例）：上一轮真做过改动/跑过命令时，在起手处
+    // 递一张短事实卡（请求/改过的文件/跑过的命令/回复尾），下一轮不必把整文件
+    // 分段重读。宿主代劳的续跑轮（userInternal）不注入，避免重复。
+    if (!input.userInternal) {
+      const handoff = buildTurnHandoffCard(input.messages);
+      if (handoff) {
+        messages.push({ role: 'user' as const, content: handoff, internal: true });
+        budget.addTokens(handoff);
+      }
+    }
 
     yield* this.runLoop(messages, ctx, budget, 1, input.sessionId, input.newUserPrompt);
   }
