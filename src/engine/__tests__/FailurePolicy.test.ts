@@ -105,6 +105,22 @@ describe('DefaultFailurePolicy repeated-error detection (v0.11)', () => {
     }
   });
 
+  it('上游瞬时故障短阶梯：3 次同错就停，并说明不是请求被拒 (2026-12-24 判例)', () => {
+    const policy = new DefaultFailurePolicy();
+    const msg = '502 Bad Gateway: {"error":{"message":"WorkBuddy WBIPC 调用失败: write EPIPE","type":"upstream_error"}}';
+    const a1 = policy.decide([llmError(msg)]);
+    const a2 = policy.decide([llmError(msg), llmError(msg)]);
+    const a3 = policy.decide([llmError(msg), llmError(msg), llmError(msg)]);
+    expect(a1.kind).toBe('retry');
+    expect(a2.kind).toBe('reflect');
+    expect(a3.kind).toBe('stop');
+    if (a3.kind === 'stop') {
+      expect(a3.reason).toContain('transient upstream error');
+      expect(a3.reason).toContain('request content was not rejected');
+      expect(a3.reason).toContain('switch to another provider/model');
+    }
+  });
+
   it('分型阶梯：不同类型的失败不凑数，各走各的阶梯', () => {
     const policy = new DefaultFailurePolicy();
     // 2 条工具错误 + 2 条 llm 错误：旧混账口径数出「4 连败」→ reflect；

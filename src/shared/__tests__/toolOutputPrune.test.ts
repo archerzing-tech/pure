@@ -106,6 +106,24 @@ describe('pruneOldToolOutputs — 过半窗口的旧大输出裁剪', () => {
     expect(pruneOldToolOutputs(messages, 0).messages).toBe(messages);
     expect(pruneOldToolOutputs(messages, Number.NaN).messages).toBe(messages);
   });
+
+  it('旧的图片附件会被摘掉（read_file 截图也摘），最近的消息不动', () => {
+    const img = { dataUrl: 'data:image/png;base64,' + 'A'.repeat(8_000), mimeType: 'image/png' };
+    const oldShot: Message = { role: 'tool', content: 'Screenshot saved', toolName: 'read_file', toolCallId: 't_img', images: [img] };
+    const recentShot: Message = { role: 'tool', content: 'Screenshot saved', toolName: 'read_file', toolCallId: 't_img2', images: [img] };
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      oldShot,
+      ...Array.from({ length: TOOL_PRUNE_KEEP_RECENT_MESSAGES - 1 }, () => ({ role: 'assistant' as const, content: 'step' })),
+      recentShot,
+    ];
+    const out = pruneOldToolOutputs(messages, 100);
+    expect(out.prunedCount).toBe(1);
+    const pruned = out.messages[1] as Message;
+    expect(pruned.images).toBeUndefined();
+    expect(String(pruned.content)).toContain('image attachment(s)');
+    expect((out.messages[out.messages.length - 1] as Message).images).toHaveLength(1);
+  });
 });
 
 describe('阶段 4 开关', () => {

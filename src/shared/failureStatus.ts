@@ -36,6 +36,8 @@ export const FAILURE_LADDER = {
   sameTypeStopAt: 8,
   contextStopAt: 2,
   gatewayStopAt: 2,
+  // 上游 5xx / broken pipe：瞬时故障，重试一次仍同错就停，不再磨 5 连败。
+  upstreamStopAt: 3,
 } as const;
 
 /** 同一次死路的身份（工具 + 错误原文）；与 FailurePolicy 的重复检测共用。
@@ -173,7 +175,7 @@ export function takeFailureStatusFacts(sessionKey: string): string {
     s.failureClass === 'generic' ? '' : `${s.classRepeats} of the same class (${s.failureClass})`,
   ].filter(Boolean).join(', ');
   const last = `${s.toolName ?? s.type} — "${excerpt(s.message)}"`;
-  const ceilings = `identical call → quarantine at ${L.identicalQuarantineAt} repeats / stop at ${L.identicalStopAt} (LLM requests stop at ${L.identicalQuarantineAt}); same verification → stop at ${L.verifyStopAt}; same class → degrade at ${L.classDegradeAt}; same type → salvage at ${L.sameTypeSalvageAt} / stop at ${L.sameTypeStopAt}; context or gateway rejections → stop at ${L.contextStopAt}`;
+  const ceilings = `identical call → quarantine at ${L.identicalQuarantineAt} repeats / stop at ${L.identicalStopAt} (LLM requests stop at ${L.identicalQuarantineAt}); same verification → stop at ${L.verifyStopAt}; same class → degrade at ${L.classDegradeAt}; same type → salvage at ${L.sameTypeSalvageAt} / stop at ${L.sameTypeStopAt}; context or gateway rejections → stop at ${L.contextStopAt}; transient upstream 5xx / broken pipe → stop at ${L.upstreamStopAt}`;
   const dead = snap.deadEnds.length
     ? ` Dead ends this streak: ${snap.deadEnds.map(d => `${d.label} ×${d.count} ("${excerpt(d.message, 80)}")`).join('; ')}.`
     : '';

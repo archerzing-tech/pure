@@ -254,6 +254,18 @@ describe('classifyFailure', () => {
     expect(classifyFailure('something inexplicable happened')).toBe('generic');
   });
 
+  it('classifies upstream 5xx / broken pipe as upstream, not network/generic (2026-12-24 真机判例)', () => {
+    // hy4 本地桥真机报文：502 + WBIPC write EPIPE。共同时段 4 次空回合。
+    const wbipc = '502 Bad Gateway: {"error":{"message":"WorkBuddy WBIPC 调用失败: write EPIPE","type":"upstream_error"}}';
+    expect(classifyFailure(wbipc)).toBe('upstream');
+    expect(classifyFailure('HTTP 503 Service Unavailable')).toBe('upstream');
+    expect(classifyFailure('socket hang up')).toBe('upstream');
+    expect(classifyFailure('Error: write EPIPE')).toBe('upstream');
+    // 邻近形态不漂移：普通连接失败仍是 network，普通 4xx 仍是原有分类。
+    expect(classifyFailure('error sending request for url (https://x)')).toBe('network');
+    expect(classifyFailure('HTTP 400 Bad Request: invalid json')).toBe('content');
+  });
+
   it('classifies strict-endpoint schema rejections as schema, not content/generic (2026-11-01 rea 判例)', () => {
     // The exact wire shape from the field: the Rust transport head + the
     // provider's validator body. Deterministic, conversation-independent —

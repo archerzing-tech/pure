@@ -72,6 +72,8 @@ export function estimateTranscriptTokens(messages: Message[]): number {
     if (m.toolCalls?.length) {
       for (const call of m.toolCalls) total += estimateTextTokens(call.function.arguments ?? '');
     }
+    // 旧截图（dataUrl）同样占上下文：截图读进对话后每轮重发，不能只算正文。
+    if (m.images?.length) total += estimateTextTokens(m.images.map((img) => img.dataUrl ?? '').join(''));
   }
   return total;
 }
@@ -89,16 +91,34 @@ export function pruneOldToolOutputs(messages: Message[], windowTokens: number): 
   let prunedCount = 0;
   let reclaimedChars = 0;
   const next = messages.map((m, index) => {
-    if (m.role !== 'tool' || index >= cutoff || isPruneSkippedTool(m.toolName)) return m;
-    const body = typeof m.content === 'string' ? m.content : '';
-    if (body.length <= TOOL_PRUNE_MIN_CHARS) return m;
+    if (m.role !== 'tool' || index >= cutoff) return m;
+    // 旧截图先摘掉（即使来源是 read_file，也在跳过名单里）：图不是源码行，
+    // 头尾裁剪本来就不适用；模型要再看只需重新读图（有换代判据兜底）。
+    let base = m;
+    if (m.images?.length) {
+      const imageChars = m.images.reduce((n, img) => n + (img.dataUrl?.length ?? 0), 0);
+      const body = typeof m.content === 'string' ? m.content : '';
+      base = {
+        ...m,
+        images: undefined,
+        content:
+          `${body}\n\n[... ${m.images.length} image attachment(s) (~${Math.round(imageChars / 1024).toLocaleString('en-US')} KB) ` +
+          `were pruned from this older tool result to keep the context within budget. ` +
+          `Re-read the file if you need to see it again. ...]`,
+      };
+      prunedCount += 1;
+      reclaimedChars += imageChars;
+    }
+    if (isPruneSkippedTool(m.toolName)) return base;
+    const body = typeof base.content === 'string' ? base.content : '';
+    if (body.length <= TOOL_PRUNE_MIN_CHARS) return base;
     const head = body.slice(0, TOOL_PRUNE_HEAD_CHARS);
     const tail = body.slice(-TOOL_PRUNE_TAIL_CHARS);
     const removed = body.length - TOOL_PRUNE_HEAD_CHARS - TOOL_PRUNE_TAIL_CHARS;
     prunedCount += 1;
     reclaimedChars += removed;
     return {
-      ...m,
+      ...base,
       content:
         `${head}\n\n[... ${removed.toLocaleString('en-US')} characters of this tool output were pruned from the middle ` +
         `because this session's context is already large. The beginning and end are kept verbatim; re-run the step if the middle matters. ...]\n\n${tail}`,

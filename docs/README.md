@@ -42,6 +42,7 @@
 
 | 文档 | 一句话 |
 |---|---|
+| [audit-2026-12-24-gui-game-eval.md](audit-2026-12-24-gui-game-eval.md) | 游戏返工真机案例复盘（2026-12-24）：16.8 分钟/353 万 prompt、13/30 命令失败、上下文爆炸；已落上游 5xx 短阶梯与 60k 绝对裁剪线，余项见 backlog |
 | [agent-comparison-2026-12.md](agent-comparison-2026-12.md) | pure 与 opencode / Hermes / Codex / Claude Code 的机制面横向对照（2026-12-01，v4.11.7） |
 | [architecture-review-2026-12.md](architecture-review-2026-12.md) | 独立架构审查（2026-12-13，对 v4.13.10 代码面）：现状、四项修复复核与后续关注点 |
 | [capability-audit-2026-12-11.md](capability-audit-2026-12-11.md) | 能力审视（2026-12-11）：方言、业务效率、智能三条链路的现行实现与真机数据 |

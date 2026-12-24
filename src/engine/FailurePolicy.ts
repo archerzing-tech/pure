@@ -172,6 +172,17 @@ export class DefaultFailurePolicy implements FailurePolicy {
       };
     }
 
+    // 上游瞬时故障（5xx / broken pipe，2026-12-24 真机判例）：请求内容没被
+    // 拒绝，重试有机会渡过抖动，但连续 3 次同错就说明上游/桥接持续不可用。
+    // 停在 3，不磨通用 5 连败；停因写清「不是请求被拒」，避免误导用户改内容。
+    const upstreamLlmCount = failures.filter(f => f.type === 'llm_error' && classifyFailure(f.message) === 'upstream').length;
+    if (lastClass === 'upstream' && last.type === 'llm_error' && upstreamLlmCount >= FAILURE_LADDER.upstreamStopAt) {
+      return {
+        kind: 'stop',
+        reason: `${upstreamLlmCount} consecutive failures of the identical call: "${last.message}". The model endpoint (or its local bridge) kept returning a transient upstream error (HTTP 5xx / broken pipe). The request content was not rejected, and this is not a credential problem — the upstream is unavailable right now. Stop here and tell the user plainly: resend after the bridge/provider recovers, or switch to another provider/model.`,
+      };
+    }
+
     // Same call failed 5+ times with the same error: it kept failing even
     // after the skip-it directive below — words alone stopped working, so the
     // engine takes over mechanically (framework-reform 4a, 强制 skip): the

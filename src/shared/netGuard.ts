@@ -609,6 +609,7 @@ export type FailureClass =
   | 'timeout'
   | 'auth'
   | 'gateway'
+  | 'upstream'
   | 'permission'
   | 'not-found'
   | 'rate-limit'
@@ -648,6 +649,13 @@ export function classifyFailure(message: string): FailureClass {
   const m = message.toLowerCase();
   if (isGatewayBlockedText(message)) return 'gateway';
   if (isImagePayloadRejection(message)) return 'image';
+  // 上游/本地桥接的瞬时故障（2026-12-24 GUI 真机判例）：hy4 本地桥连续返回
+  // 「502 Bad Gateway … WorkBuddy WBIPC 调用失败: write EPIPE / upstream_error」，
+  // 请求内容没被拒绝，是上游网关或桥进程暂时不可用。单独归类，才能用短阶梯
+  // + 退避止损，而不是磨满通用 5 连败并穿插空压缩。放在 network 之前：报文
+  // 里常同时带 connection/broken pipe 字样，旧的 network 指引（换镜像/替代来源）
+  // 对上游网关故障不适用。
+  if (/bad gateway|service unavailable|gateway time-?out|upstream[_\s-]?error|broken pipe|\bepipe\b|socket hang up|\b50[0234]\s+(?:bad gateway|service unavailable|gateway time-?out|internal server error)|\bhttp\s+5\d\d\b/.test(m)) return 'upstream';
   if (/error sending request|connection|unable to connect|unable to resolve|unreachable|\bdns\b|econn|reset by peer|fetch failed|network|证书|certificate|tls|连接/.test(m)) return 'network';
   if (/timed?[\s-]?out|超时/.test(m)) return 'timeout';
   // 状态码只在独立 token 处算数（2026-11-23）：provider 错误体常附带 opaque
@@ -680,6 +688,7 @@ export const FAILURE_CLASS_HINTS: Record<FailureClass, string> = {
   timeout: '此类失败 = 操作超时。把任务拆小、换更快路径或改后台执行；不要原样重试。',
   auth: '此类失败 = 凭证缺失或无效。停止重试，向用户索要正确的密钥/登录。',
   gateway: '此类失败 = 请求被中间网络设备（内网安全网关/上网行为管理/代理出口）的策略拦下——不是模型服务故障，与凭证无关。重试与换措辞改变不了网关策略：如实告知用户被拦截的事实与出路（拆小任务/减少附件/换网络/请管理员放行模型服务域名），不要继续重试。',
+  upstream: '此类失败 = 模型上游或本地桥接的瞬时故障（5xx / broken pipe）。不是请求内容被拒绝，也不是凭证问题；短退避后重试一次，仍失败就如实告知用户上游不可用，稍后重发或换 provider/model。',
   permission: '此类失败 = 此环境不允许该操作。不要重试；换合规路径或向用户说明。',
   'not-found': '此类失败 = 目标不存在。核对路径/名称/来源一次，仍失败就换目标或跳过。',
   'rate-limit': '此类失败 = 被限流。换后端或降低频率，不要立即原样重试。',

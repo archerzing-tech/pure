@@ -1367,7 +1367,10 @@ export class AgentLoopEngine {
           // (2026-11-01 rea 判例：坏 pattern 400 不该白烧两轮压缩).
           // image：压缩对话不会删掉那张图（它在 tool 结果里随转写一起重发），
           // 白烧一轮摘要也就改变不了 400。
-          const compactionCanHelp = errClass !== 'schema' && errClass !== 'auth' && errClass !== 'image' && !isPayloadIndependentHttp4xx(errMessage);
+          // upstream（5xx / broken pipe）不烧压缩：故障在上游网关/本地桥，
+          // 摘要调用大概率同样打在坏链路上（2026-12-24 真机判例：502 连续 5 次，
+          // 每次重试前还穿插一次压缩尝试，最后只多花时间没换来成功）。
+          const compactionCanHelp = errClass !== 'schema' && errClass !== 'auth' && errClass !== 'image' && errClass !== 'upstream' && !isPayloadIndependentHttp4xx(errMessage);
           if (ctx.contextEngine && reactiveCompactions < MAX_REACTIVE_COMPACTIONS && compactionCanHelp) {
             reactiveCompactions++;
             // 压缩不是一段可以无声熬过的静默：L2 摘要是一次完整的非流式 LLM
@@ -1603,7 +1606,7 @@ export class AgentLoopEngine {
           if (guidance) messages.push({ role: 'user' as const, content: guidance, internal: true });
           // rate-limit 阶梯重试退避（2026-11-01 审查判例）：429 每轮 t=0 补枪
           // 限流端点是确定性重败，套用流超时同款指数退避。
-          if (errClass === 'rate-limit') {
+          if (errClass === 'rate-limit' || errClass === 'upstream') {
             await new Promise((resolve) => setTimeout(resolve, streamRetryBackoffMs(failures.length)));
           }
           turnCount++; budget.incrementTurn();

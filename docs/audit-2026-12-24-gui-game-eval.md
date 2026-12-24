@@ -1,0 +1,59 @@
+# 游戏返工案例复盘：效率、上下文爆炸与上游故障（2026-12-24）
+
+> 状态：**复盘已记录，首批机制已落地（2026-12-24）** | 锚：真机会话 `session_1798078423350_5`（GUI，`hy4-flash-free` → 桥断后落回 `deepseek-v4-flash`） | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
+
+## 一、实测数据（同一会话，工作区 `/private/tmp/we`）
+
+用户依次发出：① 做像素风地牢探索闯关小游戏（单文件 HTML，3 关、钥匙门匹配、怪物陷阱、精致视觉）→ ② 「当前的项目 UI 和交互我不满意，你来改」→ ③ 第三轮未发出（连接中断，文案停在输入框）。
+
+| 指标 | 第 1 轮 | 第 2 轮 |
+|---|---|---|
+| 模型回合数 | 62 | 28 |
+| 墙钟耗时 | 1008s（16.8 min） | 417s（6.9 min） |
+| prompt token | 3,527,701 | 3,832,209 |
+| cache 命中 | **0** | 3,588,352（93.7%） |
+| completion token | 45,818 | 48,657 |
+| 命令 / 编辑 / 写入 / 读 | 24 / 21 / 12 / 4 | 5 / 25 / 1 / 10 |
+| 产物 | `game/index.html` 42KB | 63.5KB（+50%，1300 行） |
+
+另有 4 个空的失败回合（26s / 25s / 30s / 0.2s），全部由上游 502 引起。
+
+## 二、问题清单
+
+1. **上游瞬时故障重复撞线**：`hy4` 本地桥连续返回 `502 Bad Gateway … WorkBuddy WBIPC 调用失败: write EPIPE / upstream_error`。旧分类落进 `generic`，按通用阶梯磨到 5 连败；每次重试前还尝试一次与故障无关的压缩；用户连续重发 4 次才等来可用的下一轮。模型选择随后被落到 `deepseek-v4-flash`，配置未恢复。
+2. **验证绕路与重复**：为验证一个单文件 HTML，自建 7 个 CDP 诊断脚本到 `/tmp/dungeon_verify`（含 `cdp.js`/`diag.js`/`diag2.js`/`verify.js`/`fullrun.js`/`shot.js`/`ui-check.js`），启动 headless Chrome；同一句 `node verify.js` 跑 9 次，加上 `fullrun.js` 组合又 4 次。全会话 30 条命令中 13 条失败（43%）。
+3. **上下文爆炸**：第 2 轮单次请求平均 prompt 约 13.7 万 token（第 1 轮约 5.7 万）。`compactions=0`：裁剪只在「窗口过半」（300k 窗口的 50% = 150k）才触发，等不到线；但验证日志、5 张 200–400KB 截图、1300 行代码已每轮重发。hy4 桥 0 缓存命中，等于 353 万 token 全量重付。
+4. **跨回合没有交接卡**：第 2 轮直接背着第 1 轮的全部转录、截图与 12 次验证记录继续跑；没有「改了哪些文件 / 验证结论 / 未决项」的短卡可代替重读。
+5. **需求含糊时扩范围**：只说「UI 和交互不满意」，pure 未先问具体不满点，直接改双栏布局、加挥剑战斗、暂停、屏幕方向键，文件涨 50%；只有失败停机后才回头问「具体指哪块」。
+6. **收尾不清理**：验证脚本、`chrome-profile`、`chrome.log` 与 7 张截图留在 `/tmp/dungeon_verify`，工作区里只有产物本身，验证不可复现。
+7. **验收契约被压缩**：日志里 `Contract: 1 项验收标准`，而用户给了 5 条编号要求；契约层没有逐条保留。
+
+## 三、首批落地（本次改动）
+
+只做收益最大、可用确定性判据实现的两项，其余进 backlog。
+
+### 1. 上游瞬时错误单独成类 + 短阶梯（`netGuard` / `FailurePolicy` / `AgentLoopEngine` / `failureStatus`）
+- `classifyFailure` 新增 `upstream` 类：`502/503/504`、`Bad Gateway`、`Service Unavailable`、`Gateway Timeout`、`upstream_error`、`broken pipe`、`EPIPE`、`socket hang up`、`HTTP 5xx`。放在 `network` 之前，避免被「换镜像/换来源」指引抢走。
+- `FAILURE_LADDER.upstreamStopAt = 3`：`llm_error` 连续 3 次同错即停；停因写明「请求内容没被拒、不是凭证问题、是上游/桥接暂不可用；稍后重发或换 provider/model」。
+- 引擎对 `upstream` 退避（与 `rate-limit` 同一退避函数），并**不再做反应式压缩**（摘要调用同样打在坏链路上，只白耗时间）。
+- 新增测试：`netGuard.test.ts`（502+EPIPE 报文、503、socket hang up、邻近形态不漂移）、`FailurePolicy.test.ts`（1 retry → 2 reflect → 3 stop，停因措辞）。
+
+### 2. 大输出更早裁剪 + 旧截图摘除（`toolOutputPrune`）
+- 新增绝对体量线 `TOOL_PRUNE_TRIGGER_TOKENS = 60_000`；触发条件改为 `min(窗口 × 50%, 60k token)`。小窗口仍按比例，大窗口（300k）不再等到 150k 才动手。
+- `estimateTranscriptTokens` 把 `images[].dataUrl` 计入体量；旧工具消息上的截图附件会被摘掉（`read_file` 读图也在跳过名单内，图片不是源码行），附一句「可重新读」指针；最近 6 条消息不动。
+- 裁剪提示语从「under half the window」改为「within budget」（触发条件已不是单一的过半）。
+- 新增测试：60k 绝对线在 1M 窗口下触发；旧截图被摘、最近截图保留。
+
+### 未做（backlog，按优先级）
+1. **回合交接卡**：每轮结束由宿主持有 ≤1KB 的结构化卡片（需求条目/已完成/改动文件/验证结论/未决项），下一轮从卡片起手；老转录可压缩为摘要，不再分段重读整文件。落在 `sessionLedger` 的 `done` 扩展或新模块。
+2. **验证物归位 + 清理**：验证脚本默认写工作区 `tests/`（或明确临时目录并在收尾删除）；headless 进程结束时回收；验收结果按文件哈希缓存，文件没变不重跑。
+3. **验收契约逐条化**：`buildTaskContract` 保留用户编号要求的条数，每条对应验证证据，不再压成「1 项」。
+4. **模糊反馈先问后改**：只有情绪判断（「不满意」）时先给 2–3 个具体假设选项或只读修改计划，确认后再动；明确区分修复与重设计。
+5. **供应商/缓存可观测**：按会话报告 prompt token、缓存命中率、单轮均摊；0 命中或高均摊时提示；模型/供应商切换（如桥断落回 deepseek）要在会话里显式披露并保留恢复入口。
+6. **重复验证的硬收口**：`PURE_GREEN_GATE` 仍为 `soft`（见 `docs/benchmark-vs-mature-agents-2026-12-11.md` 阶段 5），需要更长尾的同题样本再裁决；本轮样本（单文件游戏 + UI 返工）不足以翻默认。
+
+## 四、验证与现场
+
+- 已跑：`bun run typecheck`（通过）、`bun test` 目标 4 文件 98 例（通过）、`src/engine/__tests__/AgentLoopEngine.test.ts` 137 例（通过）。
+- 未跑：全量 `bun test`、`bun run build`。
+- 现场：游戏产物与第三轮文案还在用户机器上（`/private/tmp/we/game/index.html`）；`/tmp/dungeon_verify` 未清理；`hy4` 桥（18490）当前无监听。
