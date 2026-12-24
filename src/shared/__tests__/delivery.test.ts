@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { buildTaskContract, buildVerificationPlan, classifyDeliveryFailure, discoverWorkspace, deliveryVerificationSummary, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, planVerificationResume, resolveGateSpecs, verificationTimeoutFor, isBareWorkspace, parseDeliveryMarkers, type DeliveryVerificationResult, type WorkspaceProfile } from '../delivery';
+import { buildTaskContract, buildVerificationPlan, classifyDeliveryFailure, discoverWorkspace, deliveryVerificationSummary, extractNumberedRequirements, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, planVerificationResume, resolveGateSpecs, verificationTimeoutFor, isBareWorkspace, parseDeliveryMarkers, type DeliveryVerificationResult, type WorkspaceProfile } from '../delivery';
 import { expectNoDefaultParams } from './arityLock';
 import type { ToolAdapter, ToolCall, ToolResult } from '../types';
 
@@ -435,6 +435,22 @@ describe('收尾呈现函数的输入防御（2026-11-10 真机 unhandledrejecti
 
   // 2026-11-14 呈现铁律：需要显示什么、用什么显示都是模型的事。收尾
   // prompt 只喂事实（证据+修复账），裁决措辞留给模型，并禁工具。
+  it('extractNumberedRequirements 把用户编号要求逐条变成验收条目（2026-12-24 判例）', async () => {
+    const request = '帮我做一个像素风地牢探索闯关小游戏，单文件 HTML。要求：1）3 个关卡，越往后地图更大；2）WASD/方向键移动，探索地图、收集钥匙、开门、找到出口过关；3）有怪物或陷阱造成伤害，血量归零则失败可重开；4）视觉效果要惊艳：光影、粒子、屏幕震动或过渡动画至少做出几种；5）通关逻辑合理，不能出现卡关或无解，钥匙数量与门匹配。';
+    const items = extractNumberedRequirements(request);
+    expect(items).toHaveLength(5);
+    expect(items[0]).toContain('3 个关卡');
+    expect(items[4]).toContain('通关逻辑合理');
+    // 旧实现在 bare 工作区只生成「1 项验收标准」，逐条诉求在契约层丢失。
+    const profile = await discoverWorkspace(adapter(''));
+    const contract = buildTaskContract(request, profile);
+    expect(contract.acceptanceCriteria.filter((c) => c.id.startsWith('req-'))).toHaveLength(5);
+    expect(formatTaskContract(contract)).toContain('req-5：通关逻辑合理');
+    // 无编号 / 版本号与小数不是编号。
+    expect(extractNumberedRequirements('帮我修一下 v2.0 的登录页，3.5 小时后再部署')).toHaveLength(0);
+    expect(extractNumberedRequirements('1. 加登录\n2. 加测试')).toEqual(['加登录', '加测试']);
+  });
+
   it('closingPrompt 喂证据与修复账、契约禁工具、坏输入不抛', () => {
     const ok = formatDeliveryClosingPrompt({ passed: true, steps: [{ id: 's1', label: 'typecheck', command: 'bun run typecheck', status: 'passed', output: 'ok', exitCode: 0, durationMs: 12 }] }, ['第 1 轮发现：typecheck 失败']);
     expect(ok).toContain('typecheck');

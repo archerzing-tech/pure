@@ -387,6 +387,43 @@ export function workspaceProfileSummary(profile: WorkspaceProfile): string {
   return `项目类型：${profile.projectType}；包管理器：${profile.packageManager}；${exploration}；验证入口：${commands || '未发现标准验证入口'}`;
 }
 
+/** 从用户原话里提取显式编号要求（1）/(1)/1. 等），作为可核对的验收条目。
+ *  2026-12-24 案例：用户列了 5 条编号要求（3 关 / 钥匙门匹配 / 玩家走位…），
+ *  bare 工作区只生成了「1 项验收标准」，逐条诉求在契约层丢失。只做确定性
+ *  拆分：至少 2 条、编号 1..12、每条去尾标点并截到 160 字；不提要求时返回空。 */
+export function extractNumberedRequirements(request: string): string[] {
+  const text = (request ?? '').trim();
+  if (!text) return [];
+  // 「v2.0」「3.5」不是编号：. 后不许紧跟数字；编号前必须是行首或分隔符。
+  const re = /(?:^|[\s,，;；。:：])(?:(\d{1,2})[）)、]|[（(](\d{1,2})[）)]|(\d{1,2})\.(?!\d))\s*/g;
+  const matches: Array<{ num: number; start: number; end: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const num = Number(m[1] ?? m[2] ?? m[3]);
+    if (!Number.isFinite(num) || num < 1 || num > 12) continue;
+    matches.push({ num, start: m.index, end: re.lastIndex });
+  }
+  // 要求编号从 1 开始、整体递增：过滤掉「第一步/2 小时」类偶发数字。
+  const ordered: typeof matches = [];
+  let expect = 1;
+  for (const hit of matches) {
+    if (hit.num === expect) {
+      ordered.push(hit);
+      expect += 1;
+    }
+  }
+  if (ordered.length < 2) return [];
+  const out: string[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const from = ordered[i].end;
+    const to = i + 1 < ordered.length ? ordered[i + 1].start : text.length;
+    const raw = text.slice(from, to).replace(/^[\s:：]+/, '').replace(/[\s;；。]+$/, '').trim();
+    if (!raw) continue;
+    out.push(raw.length > 160 ? `${raw.slice(0, 160)}…` : raw);
+  }
+  return out.length >= 2 ? out.slice(0, 12) : [];
+}
+
 export function buildTaskContract(request: string, profile: WorkspaceProfile): TaskContract {
   const verification = profile.verification;
   const acceptanceCriteria: TaskAcceptanceCriterion[] = verification.map((spec) => ({
@@ -395,6 +432,15 @@ export function buildTaskContract(request: string, profile: WorkspaceProfile): T
     verification: spec.command,
     required: spec.required,
   }));
+  // 用户逐条列的要求原样成为验收条目：验证命令之外的产物形状（关数、交互、
+  // 视觉）不能只靠仓根测试覆盖，也不能被「1 项通用证据」吸收掉。
+  for (const [index, requirement] of extractNumberedRequirements(request).entries()) {
+    acceptanceCriteria.push({
+      id: `req-${index + 1}`,
+      description: requirement,
+      required: true,
+    });
+  }
   const missingTestInfrastructure = profile.projectType !== 'unknown'
     && (!profile.scripts.test || !profile.testFilesFound);
   if (missingTestInfrastructure) {
