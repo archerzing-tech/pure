@@ -2844,6 +2844,8 @@ function renderSessionStats() {
       reuseHits: stats.commandReuseHits ?? 0,
       subagentReuseHits: stats.subagentCommandReuseHits ?? 0,
       compactions: stats.compactions ?? 0,
+      usage: stats.usage,
+      turns: stats.totalTurns,
     }));
   }
 

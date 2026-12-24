@@ -85,4 +85,45 @@ describe('buildSessionNarrative', () => {
     expect(text).toContain('改动了 4 个文件');
     expect(text).toContain('上下文被压缩 1 次');
   });
+
+  it('有 usage 时报 prompt 总量、缓存命中与单轮均摊', () => {
+    const narrative = buildSessionNarrative({
+      commands: commands([true, true, true, true, true, true]),
+      ...base,
+      usage: { promptTokens: 1_000_000, cacheHitTokens: 250_000, completionTokens: 3_000 },
+      turns: 20,
+    });
+    const text = narrative.bullets.join('\n');
+    expect(text).toContain('prompt 1,000,000 tokens');
+    expect(text).toContain('缓存命中 25%');
+    expect(text).toContain('单轮均摊 50,000 tokens');
+    // 命中率不低时不告警。
+    expect(text).not.toContain('缓存命中偏低');
+  });
+
+  it('高 prompt 量且缓存命中低于 10% 时给告警', () => {
+    // 2026-12-24 复测会话形态：1,179 万 prompt、1.3% 命中。
+    const narrative = buildSessionNarrative({
+      commands: commands([true, true, true, true, true, true]),
+      ...base,
+      usage: { promptTokens: 11_788_210, cacheHitTokens: 154_944 },
+      turns: 170,
+    });
+    const text = narrative.bullets.join('\n');
+    expect(text).toContain('缓存命中 1.3%');
+    expect(text).toContain('缓存命中偏低');
+  });
+
+  it('供应商没报缓存分账时不编命中率，也不告警', () => {
+    const narrative = buildSessionNarrative({
+      commands: commands([true, true, true, true, true, true]),
+      ...base,
+      usage: { promptTokens: 500_000 },
+      turns: 10,
+    });
+    const text = narrative.bullets.join('\n');
+    expect(text).toContain('prompt 500,000 tokens');
+    expect(text).toContain('缓存命中 —');
+    expect(text).not.toContain('缓存命中偏低');
+  });
 });

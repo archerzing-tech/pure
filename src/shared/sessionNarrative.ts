@@ -12,6 +12,19 @@
 import { t } from './i18n';
 import type { NarrativeTone } from './evolutionNarrative';
 
+/** 用量观测量：只看 prompt 总账与缓存命中（供应商报了多少就用多少，没报就不显示）。 */
+export interface SessionUsageInput {
+  promptTokens?: number;
+  cacheHitTokens?: number;
+  cacheMissTokens?: number;
+  completionTokens?: number;
+}
+
+/** 高均摊/低命中的提示线：2026-12-24 复测会话 prompt 1,179 万、缓存命中 1.3%、
+ *  170 轮均摊 6.9 万——这个量级下每轮都在全量重付，必须让人看见。 */
+export const USAGE_PROMPT_WARN_TOKENS = 200_000;
+export const USAGE_LOW_CACHE_HIT_PERCENT = 10;
+
 /** 判定门槛：一条会话至少要有这么多条命令，前后各半才有 3 条样本。 */
 export const MIN_COMMANDS_FOR_SESSION_VERDICT = 6;
 
@@ -27,6 +40,10 @@ export interface SessionNarrativeInput {
   reuseHits: number;
   subagentReuseHits: number;
   compactions?: number;
+  /** 会话累计用量（stats.usage）：prompt token 总量与缓存命中。 */
+  usage?: SessionUsageInput;
+  /** 本会话累计模型轮数（用于单轮均摊）；缺省时不显示均摊。 */
+  turns?: number;
 }
 
 export interface SessionNarrative {
@@ -151,6 +168,26 @@ export function buildSessionNarrative(input: SessionNarrativeInput): SessionNarr
   if ((input.compactions ?? 0) > 0) {
     bullets.push(t('stats.narrative.compactions', '上下文被压缩 {n} 次——压缩会改写历史，后面的对照要打折看')
       .replace('{n}', String(input.compactions)));
+  }
+  // 用量/缓存观测量：只报供应商真实报过的数，不估算、不编造命中率。
+  const prompt = input.usage?.promptTokens ?? 0;
+  if (prompt > 0) {
+    const hit = input.usage?.cacheHitTokens ?? 0;
+    const cacheKnown = input.usage?.cacheHitTokens !== undefined || input.usage?.cacheMissTokens !== undefined;
+    const rate = cacheKnown ? round1((hit / prompt) * 100) : null;
+    const rateText = rate === null ? '—' : `${num(rate)}%`;
+    let usageLine = t('stats.narrative.usage', '本会话 prompt {prompt} tokens，缓存命中 {rate}')
+      .replace('{prompt}', prompt.toLocaleString('en-US'))
+      .replace('{rate}', rateText);
+    const turns = input.turns ?? 0;
+    if (turns > 0) {
+      const avg = Math.round(prompt / turns);
+      usageLine += t('stats.narrative.usageAvg', '，单轮均摊 {avg} tokens').replace('{avg}', avg.toLocaleString('en-US'));
+    }
+    bullets.push(usageLine);
+    if (prompt >= USAGE_PROMPT_WARN_TOKENS && rate !== null && rate < USAGE_LOW_CACHE_HIT_PERCENT) {
+      bullets.push(t('stats.narrative.cacheWarning', '缓存命中偏低：每轮都在全量重付 prompt，考虑减少上下文变动或换端点'));
+    }
   }
 
   return { headline, verdict: verdict.text, tone: verdict.tone, bullets };
