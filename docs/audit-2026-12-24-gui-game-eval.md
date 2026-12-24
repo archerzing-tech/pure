@@ -1,6 +1,6 @@
 # 游戏返工案例复盘：效率、上下文爆炸与上游故障（2026-12-24）
 
-> 状态：**复盘已记录，首批机制已落地（2026-12-24）** | 锚：真机会话 `session_1798078423350_5`（GUI，`hy4-flash-free` → 桥断后落回 `deepseek-v4-flash`） | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
+> 状态：**复盘已记录，四项机制已落地（2026-12-24）** | 锚：真机会话 `session_1798078423350_5`；落地提交 `9df81e9`（上游短阶梯 + 60k 裁剪）、`d3c225e`（编号要求入契约）、`df0aac2`（跨回合交接卡） | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
 
 ## 一、实测数据（同一会话，工作区 `/private/tmp/we`）
 
@@ -62,6 +62,6 @@
 
 ## 四、验证与现场
 
-- 已跑：`bun run typecheck`（通过）、`bun test` 目标 5 文件 133 例 + `turnHandoffCard` 4 例（通过）、`src/engine/__tests__/AgentLoopEngine.test.ts` 137 例（通过）。
+- 已跑：`bun run typecheck`（通过）、`bun run lint:conventions`（通过）、6 个目标测试文件 137 例（通过）、`src/engine/__tests__/AgentLoopEngine.test.ts` 137 例（通过）。
 - 未跑：全量 `bun test`、`bun run build`。
 - 现场：游戏产物与第三轮文案还在用户机器上（`/private/tmp/we/game/index.html`）；`/tmp/dungeon_verify` 未清理；`hy4` 桥（18490）当前无监听。
