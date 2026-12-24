@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { buildTaskContract, buildVerificationPlan, classifyDeliveryFailure, discoverWorkspace, deliveryVerificationSummary, extractNumberedRequirements, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, planVerificationResume, resolveGateSpecs, verificationTimeoutFor, isBareWorkspace, parseDeliveryMarkers, type DeliveryVerificationResult, type WorkspaceProfile } from '../delivery';
+import { buildTaskContract, buildVerificationPlan, classifyDeliveryFailure, discoverWorkspace, deliveryVerificationSummary, extractNumberedRequirements, formatDeliveryClosingPrompt, formatDeliveryFixPrompt, formatDeliveryPipeline, formatTaskContract, isVagueRedesignFeedback, planVerificationResume, resolveGateSpecs, verificationTimeoutFor, isBareWorkspace, parseDeliveryMarkers, type DeliveryVerificationResult, type WorkspaceProfile } from '../delivery';
 import { expectNoDefaultParams } from './arityLock';
 import type { ToolAdapter, ToolCall, ToolResult } from '../types';
 
@@ -389,6 +389,55 @@ describe('delivery pipeline（2026-11-18 设计先行退役后）', () => {
 
   it('footgun 回归：formatDeliveryPipeline 无默认形参（profile 场景必填）', () => {
     expectNoDefaultParams([['formatDeliveryPipeline', 1, formatDeliveryPipeline]]);
+  });
+
+  it('验证物归位与清理、同哈希不重跑写进交付管线', () => {
+    const pipeline = formatDeliveryPipeline(undefined);
+    expect(pipeline).toContain('不要写到 `/tmp`');
+    expect(pipeline).toContain('清理自己起的临时物');
+    expect(pipeline).toContain('已经跑通过的验证不要重跑');
+  });
+});
+
+describe('模糊反馈先问后改（2026-12-24 审计 backlog 2）', () => {
+  const profile: WorkspaceProfile = {
+    projectType: 'unknown',
+    packageManager: 'unknown',
+    manifests: [],
+    scripts: {},
+    testFilesFound: false,
+    gitRepository: false,
+    relevantFiles: [],
+    verification: [],
+    explorationComplete: true,
+  };
+
+  it('只有情绪判断、没有具体改动点的短句判为含糊', () => {
+    expect(isVagueRedesignFeedback('当前的项目 UI 和交互我不满意，你来改。')).toBe(true);
+    expect(isVagueRedesignFeedback('不好看')).toBe(true);
+    expect(isVagueRedesignFeedback('这个界面太丑了')).toBe(true);
+  });
+
+  it('点名了具体对象或做法的反馈不算含糊', () => {
+    expect(isVagueRedesignFeedback('按钮颜色不好看，改成蓝色')).toBe(false);
+    expect(isVagueRedesignFeedback('game/index.html 的字体不满意，换成等宽')).toBe(false);
+    expect(isVagueRedesignFeedback('间距不满意，加上间距参数')).toBe(false);
+    expect(isVagueRedesignFeedback('这个函数写得很乱')).toBe(false);
+  });
+
+  it('普通请求与超长描述不判含糊', () => {
+    expect(isVagueRedesignFeedback('帮我做一个像素风地牢探索闯关小游戏')).toBe(false);
+    expect(isVagueRedesignFeedback(`不满意。${'细节说明'.repeat(30)}`)).toBe(false);
+    expect(isVagueRedesignFeedback('')).toBe(false);
+  });
+
+  it('命中时契约插入 clarify-first 必选项；未命中不插入', () => {
+    const vague = buildTaskContract('当前的项目 UI 和交互我不满意，你来改。', profile);
+    const criterion = vague.acceptanceCriteria.find((c) => c.id === 'clarify-first');
+    expect(criterion?.required).toBe(true);
+    expect(criterion?.description).toContain('等用户确认后再改文件');
+    const clear = buildTaskContract('把按钮颜色改成蓝色', profile);
+    expect(clear.acceptanceCriteria.some((c) => c.id === 'clarify-first')).toBe(false);
   });
 });
 

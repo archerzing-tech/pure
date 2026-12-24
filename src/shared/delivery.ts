@@ -424,6 +424,21 @@ export function extractNumberedRequirements(request: string): string[] {
   return out.length >= 2 ? out.slice(0, 12) : [];
 }
 
+/** 只有情绪判断、没有具体改动点的反馈（2026-12-24 案例：用户只说「当前的项目
+ *  UI 和交互我不满意，你来改。」，模型直接涨 50% 代码重做）。判定只做确定性
+ *  词面识别：短句、带不满关键词，且没有点名具体控件/文件/做法。命中时宿主
+ *  把「先给 2–3 个具体假设或只读计划再动」写进验收契约，不替模型决定改什么。 */
+export function isVagueRedesignFeedback(request: string): boolean {
+  const text = (request ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 80) return false;
+  const dissatisfied = /(?:不满意|不喜欢|不好看|难看|太丑|很丑|不行|不好|很乱|差劲|垃圾|丑|不咋地)/.test(text);
+  if (!dissatisfied) return false;
+  // 点名了具体对象/做法就不算含糊：文件名、路径、颜色、按钮、字号、间距、
+  // 交互细节、明确动词（改成/换成/加上）都说明用户已经说了要什么。
+  const specific = /(?:[\w.-]+\/(?:[\w.-]+\/)*[\w.-]+|\.[a-z]{2,4}\b|按钮|颜色|字体|字号|间距|布局|动画|文案|标题|位置|文件名|路径|第\s*\d|改成|换成|加上|去掉|删除|重写|行号|函数|接口)/i.test(text);
+  return !specific;
+}
+
 export function buildTaskContract(request: string, profile: WorkspaceProfile): TaskContract {
   const verification = profile.verification;
   const acceptanceCriteria: TaskAcceptanceCriterion[] = verification.map((spec) => ({
@@ -438,6 +453,14 @@ export function buildTaskContract(request: string, profile: WorkspaceProfile): T
     acceptanceCriteria.push({
       id: `req-${index + 1}`,
       description: requirement,
+      required: true,
+    });
+  }
+  // 模糊反馈先问后改：情绪判断不能当成明确需求，确认前不动文件。
+  if (isVagueRedesignFeedback(request)) {
+    acceptanceCriteria.unshift({
+      id: 'clarify-first',
+      description: '反馈只有情绪判断、没有具体改动点：先给出 2–3 个具体的猜测/选项（或一份只读修改计划），等用户确认后再改文件。',
       required: true,
     });
   }
@@ -554,6 +577,8 @@ ${commands}
 - 每一步在回复中给出真实证据（执行的命令 + 关键结果摘要），禁止只说"已通过"。
 - 四类检查全部真实通过，交付才算完成；何时插进工作流、按什么顺序跑，按任务自行安排。
 - 全部通过就收尾交付，验证循环到此为止（2026-11-18 大屏原型判例：31 项全绿后又自磨 30+ 分钟）。之后再冒出问题先归类：真实产品缺陷才修（修完重验）；自己的断言写错或太弱，改断言本身，不算产品问题；环境抖动（网络、瓦片、超时类）如实点名，不算失败。继续打磨美化不是重启循环的理由——想继续，一句话向用户提出，由用户决定。
+- 验证脚本放工作区内可复现的位置（如 \`tests/verify.mjs\`），不要写到 \`/tmp\` 等临时目录（2026-12-24 复测：7 个验证脚本留在 \`/tmp\`，工作区不可复现）。收尾前清理自己起的临时物：无头浏览器进程、临时 profile、一次性截图；工作区只留产物与可复现的验证脚本。
+- 同一份代码已经跑通过的验证不要重跑：文件内容没变，结果不会变；失败过的验证先修根因（改代码）再重跑一次。
 - 工具、权限或网络原因导致某步无法执行时，如实标记为受阻并说明原因，不得伪造通过。
 </delivery_pipeline>`;
 }

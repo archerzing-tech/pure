@@ -14,7 +14,8 @@ import { stripAllPatterns } from '../shared/schemaSanitize';
 import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/schemaQuarantineHeal';
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
-import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, renderGreenRerunRefusal } from '../shared/stopAtGreen';
+import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
+import { createRepeatVerificationGuard, repeatVerificationEnabled } from '../shared/verificationHygiene';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
@@ -685,6 +686,10 @@ export class AgentLoopEngine {
     // 外还拦绿后的重复验收。默认 soft，行为与之前逐字节一致。
     const greenMode = greenGateMode();
     const greenWatch = greenMode === 'off' ? null : createGreenGate(greenMode);
+    // 重复验证硬收口（2026-12-24 审计 backlog 4）：同一条验证命令在没有代码
+    // 改动时反复重跑只会得到同一结果——第 3 次起拦下并喂回拒绝理由。与上面
+    // 绿门互补：绿门只认项目级验证且默认 off，这里默认开、认自建验证脚本。
+    const repeatVerify = repeatVerificationEnabled() ? createRepeatVerificationGuard(isProjectVerificationCommand) : null;
     // 回合级无进展（2026-11-21）：成功重复调用 / 连续无写入各提醒一次。
     // 阈值来自实测基线（shared/turnProgress.ts 头注释），只陈述事实。
     const progressWatch = turnProgressEnabled() ? createTurnProgressWatch() : null;
@@ -1687,13 +1692,18 @@ export class AgentLoopEngine {
         const truncatedCalls: typeof toolCalls = [];
         const executableCalls: typeof toolCalls = [];
         const greenRefusedCalls: typeof toolCalls = [];
+        const repeatRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
           else if (turnTruncated && !parsesAsJson(call.function.arguments)) truncatedCalls.push(call);
           // 阶段 2 硬收口：绿后再跑项目级验收不执行，合成拒绝喂回转录。判定
           // 只看「这条命令是不是项目验收」这一确定性事实，不猜任务是否完成。
           else if (greenWatch?.judgeRerun(call.function.name, call.function.arguments).refuse) greenRefusedCalls.push(call);
-          else executableCalls.push(call);
+          else {
+            const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
+            if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
+            else executableCalls.push(call);
+          }
         }
         const dedupedCalls: Array<{ call: (typeof toolCalls)[number]; key: string }> = [];
         const sameRoundDups: Array<{ call: (typeof toolCalls)[number]; anchorId: string }> = [];
@@ -1846,6 +1856,25 @@ export class AgentLoopEngine {
               result: refusalText,
               success: false,
               error: refusalText,
+              duration: 0,
+            },
+            duration: 0,
+            engineRefusal: true,
+          };
+          executedResults.push(refusal);
+          yield { type: 'ToolResult', payload: refusal, timestamp: Date.now() };
+        }
+        // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
+        for (const { call, message } of repeatRefusedCalls) {
+          const refusal: ExecutedToolResult = {
+            toolCallId: call.id,
+            toolName: call.function.name,
+            result: {
+              id: call.id,
+              toolName: call.function.name,
+              result: message,
+              success: false,
+              error: message,
               duration: 0,
             },
             duration: 0,
@@ -2213,6 +2242,24 @@ export class AgentLoopEngine {
               greenWatch.invalidate();
               break;
             }
+          }
+        }
+        // 重复验证守卫：真写入/编辑发生才作废旧计数（代码变了，下一次验是首次）；
+        // 真执行过的验证命令计数加一。判定口径与拦截时一致（同一条命令）。
+        if (repeatVerify) {
+          for (const tr of toolResults) {
+            if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            const name = call?.function.name ?? tr.toolName;
+            if (name !== 'execute_command' && !isReadOnlyTool(name)) {
+              repeatVerify.invalidate();
+              break;
+            }
+          }
+          for (const tr of toolResults) {
+            if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            repeatVerify.observe(call?.function.name ?? tr.toolName, call?.function.arguments);
           }
         }
         for (const tr of toolResults) {
