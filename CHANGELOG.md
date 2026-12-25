@@ -4,6 +4,14 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.2
+
+**修后台回合界面卡在「正在生成…」、补会话内模型切换披露与恢复、收紧验证脚本绕路写 /tmp**
+
+App Nap 断言改为只要会话在跑就持有，不再等窗口隐藏；回合落定后在前台恢复、页面可见与定时巡检时对照控制器状态重画流式界面，流式回调抛错只记错误台账，不再带走落盘。会话内相邻两轮实际发出的模型不同时，在对话里写一条状态行并挂「恢复」按钮，恢复只写本会话覆盖表，不改全局配置。验证脚本落点拒写覆盖 shell 重定向与自定义写工具，引擎同时接入「已通过复用」，避免同一结论反复真跑。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`cargo check` 通过；相关单元测试通过；在已安装的 macOS 应用中验证落点拦截（含自定义写工具）、模型切换披露与恢复、后台回合完成后界面与落盘完整。WorkBuddy 网关低缓存命中属网关侧，保留会话小结告警。
+
 ## v4.14.1
 
 **修 ask_user / present_options 交互卡与其他工具卡并排时布局变形**
