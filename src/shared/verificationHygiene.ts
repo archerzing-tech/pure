@@ -71,7 +71,7 @@ export function shouldReuseVerification(previous: VerificationOutcome | undefine
 
 /** 自建验证脚本命令（含 /tmp 下的诊断脚本）：node/deno/tsx/bun 跑一个带
  *  verify/e2e/smoke/acceptance/check/diag/test 名字的脚本文件。 */
-const SCRIPT_VERIFICATION = /(?:^|\/)(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+const SCRIPT_VERIFICATION = /(?:^|\/)(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
 /** 验证脚本文件名（用于落点判定：只有验证脚本才管落点，普通临时文件不管）。 */
 const VERIFICATION_SCRIPT_NAME = /^(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
 
@@ -173,7 +173,7 @@ export function normalizeVerificationCommand(command: string, workdir?: string):
   const raw = stripHeredocBodies(command).replace(/\r/g, ' ').trim();
   if (!raw) return '';
   let dir = (workdir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  let body = '';
+  const normalizedSegments: string[] = [];
   for (const piece of raw.split(/\s*&&\s*|\s*;\s*/)) {
     const segment = piece.trim();
     if (!segment) continue;
@@ -185,28 +185,33 @@ export function normalizeVerificationCommand(command: string, workdir?: string):
       continue;
     }
     if (/^set\s+-o\s+pipefail$/.test(segment)) continue;
-    body = segment;
-  }
-  if (!body) return normalizeCommand(command);
-  const head = firstPipelineSegment(body)
-    .replace(/\s+\d?>&\d+/g, ' ')
-    .replace(/\s+\d?>>?\s*[^\s;&|]+/g, ' ')
-    .trim();
-  const tokens = commandTokens(head);
-  let i = 0;
-  while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
-  const runner = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
-  if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
-    for (let j = i + 1; j < tokens.length; j++) {
-      const arg = tokens[j]!;
-      if (arg.startsWith('-')) continue;
-      if (SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/'))) {
-        tokens[j] = resolveRelative(dir, arg.replace(/\\/g, '/'));
+    const head = firstPipelineSegment(segment)
+      .replace(/\s+\d?>&\d+/g, ' ')
+      .replace(/\s+\d?>>?\s*[^\s;&|]+/g, ' ')
+      .trim();
+    const tokens = commandTokens(head);
+    let i = 0;
+    while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
+    const commandWord = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+    // 输出噪音尾巴（echo BOTH_PASSED / printf / true）不改验证结果，却曾改变
+    // 签名绕开复用守卫（2026-12-25 复测第 7 轮判例）。保留验证链上的每一段
+    // （多脚本 `node a && node b`），只丢掉这类无副作用尾巴。
+    if (!commandWord || /^(?:echo|printf|true|:|exit)$/i.test(commandWord)) continue;
+    const runner = commandWord;
+    if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
+      for (let j = i + 1; j < tokens.length; j++) {
+        const arg = tokens[j]!;
+        if (arg.startsWith('-')) continue;
+        if (SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/'))) {
+          tokens[j] = resolveRelative(dir, arg.replace(/\\/g, '/'));
+        }
+        break;
       }
-      break;
     }
+    normalizedSegments.push(tokens.join(' '));
   }
-  return tokens.join(' ');
+  if (normalizedSegments.length === 0) return normalizeCommand(command);
+  return normalizedSegments.join(' && ');
 }
 
 export interface RepeatVerificationDecision {

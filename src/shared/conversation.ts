@@ -39,7 +39,43 @@ export function mergeTranscriptWithTurn(
   const newTurn = preflightNarration && turnMessages.length > 0
     ? [turnMessages[0], preflightNarration, ...turnMessages.slice(1)]
     : turnMessages;
-  return [...system, ...priorConversation, ...newTurn];
+  return [...system, ...priorConversation, ...collapseDuplicateAssistantReplies(newTurn)];
+}
+
+/**
+ * 同一回合里模型复读同一条终态回复（2026-12-25 复测第 2 项判例：只读回合被
+ * completion_audit 提醒后再答一次 ROUND7-OK，界面与存档出现两份）：相邻
+ * assistant 文本完全相同、中间只隔着 internal user 提醒（没有工具消息或新的
+ * 真实用户请求）时只保留第一条。
+ */
+export function collapseDuplicateAssistantReplies(messages: Message[]): Message[] {
+  const out: Message[] = [];
+  let lastAssistantText = '';
+  let barrierSinceAssistant = false;
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      const text = (message.content ?? '').trim();
+      const isPlainText = text.length > 0 && !(message.toolCalls?.length);
+      if (isPlainText && lastAssistantText && !barrierSinceAssistant && text === lastAssistantText) {
+        continue;
+      }
+      out.push(message);
+      lastAssistantText = isPlainText ? text : '';
+      barrierSinceAssistant = false;
+      continue;
+    }
+    if (message.role === 'user') {
+      if (!message.internal) {
+        barrierSinceAssistant = true;
+        lastAssistantText = '';
+      }
+    } else if (message.role === 'tool' || message.role === 'system') {
+      barrierSinceAssistant = true;
+      lastAssistantText = '';
+    }
+    out.push(message);
+  }
+  return out;
 }
 
 /**

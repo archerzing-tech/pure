@@ -16,7 +16,8 @@ import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
 import { createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
-import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
+import { judgeBroadSearch } from '../shared/workspaceSearchGuard';
+import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
@@ -1766,6 +1767,7 @@ export class AgentLoopEngine {
         const greenRefusedCalls: typeof toolCalls = [];
         const repeatRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const locationRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
+        const broadSearchRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const reuseRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
@@ -1774,14 +1776,20 @@ export class AgentLoopEngine {
           // 只看「这条命令是不是项目验收」这一确定性事实，不猜任务是否完成。
           else if (greenWatch?.judgeRerun(call.function.name, call.function.arguments).refuse) greenRefusedCalls.push(call);
           else {
-            // 验证脚本落点在重复守卫之前：写到 /tmp 的验证脚本先拒掉（给 tests/
-            // 落点），不进入后续任何判定与执行。
-            const location = verifyHygiene ? judgeVerificationLocation(call.function.name, call.function.arguments, ctx.workspaceDir) : null;
-            if (location?.refuse) locationRefusedCalls.push({ call, message: location.message });
+            // 宽范围扫主目录/根（新会话未选工作区的判例）先拒掉：不执行扫描，
+            // 让模型回到工作区或问用户要路径。
+            const broadSearch = judgeBroadSearch(call.function.name, call.function.arguments, ctx.workspaceDir);
+            if (broadSearch.refuse) broadSearchRefusedCalls.push({ call, message: broadSearch.message });
             else {
-              const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
-              if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
-              else executableCalls.push(call);
+              // 验证脚本落点在重复守卫之前：写到 /tmp 的验证脚本先拒掉（给 tests/
+              // 落点），不进入后续任何判定与执行。
+              const location = verifyHygiene ? judgeVerificationLocation(call.function.name, call.function.arguments, ctx.workspaceDir) : null;
+              if (location?.refuse) locationRefusedCalls.push({ call, message: location.message });
+              else {
+                const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
+                if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
+                else executableCalls.push(call);
+              }
             }
           }
         }
@@ -1954,9 +1962,9 @@ export class AgentLoopEngine {
         }
         // 验证守卫已经给出确定性结论（别再重跑、改代码或收尾）；模型继续
         // 长篇自检只会白烧时间与 token，余下轮次收紧思考硬顶（本回合有效）。
-        if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0) reasoningNudge.tightenNextRound();
+        if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0 || broadSearchRefusedCalls.length > 0) reasoningNudge.tightenNextRound();
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
-        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...reuseRefusedCalls]) {
+        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...broadSearchRefusedCalls, ...reuseRefusedCalls]) {
           const refusal: ExecutedToolResult = {
             toolCallId: call.id,
             toolName: call.function.name,
@@ -2942,8 +2950,12 @@ export class AgentLoopEngine {
       // 推回动手路径，工具清单为空时它无论如何都动不了手，只会白烧三轮。
       const auditCanAct = Boolean(ctx.tools)
         && ((ctx.toolsDefs?.length ?? 0) > 0 || Boolean(ctx.toolsDefsProvider));
+      const auditRequest = ctx.userRequestText ?? auditUserPrompt;
+      // 只读验证类请求（只读 / 不要修改 / only run）：完成标准是命令真跑过 +
+      // 结果说话，不是改工作区；跳过核查，避免逼模型绕复用重跑（§7.7 第 2 项）。
       if (completionAuditEnabled() && auditCanAct && guardContinues < MAX_GUARD_CONTINUES
-        && !runActed && content.trim() && looksLikeActionRequest(ctx.userRequestText ?? auditUserPrompt)) {
+        && !runActed && content.trim() && !isReadOnlyRequest(auditRequest)
+        && looksLikeActionRequest(auditRequest)) {
         const auditNote = renderCompletionAuditNudge();
         guardContinues++;
         messages.push({ role: 'user' as const, content: auditNote, internal: true });

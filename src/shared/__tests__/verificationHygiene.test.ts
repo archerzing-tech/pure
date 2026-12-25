@@ -186,6 +186,14 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     expect(normalizeVerificationCommand('cd /ws/game && node verify.mjs 2>&1 | tail -35', '/ws')).toBe('node /ws/game/verify.mjs');
   });
 
+  it('多脚本链保留每段验证，echo 尾巴不改变签名（复测第 7 轮绕法）', () => {
+    const base = normalizeVerificationCommand('node tests/run_tests.mjs && node tests/report.test.mjs', '/ws');
+    const bypass = normalizeVerificationCommand('node tests/run_tests.mjs && node tests/report.test.mjs && echo BOTH_PASSED', '/ws');
+    expect(bypass).toBe(base);
+    expect(bypass).toBe('node /ws/tests/run_tests.mjs && node /ws/tests/report.test.mjs');
+    expect(normalizeVerificationCommand('cd /ws && node tests/run_tests.mjs && echo OK', '/other')).toBe('node /ws/tests/run_tests.mjs');
+  });
+
   it('重复守卫按归一化签名计数：换写法不绕过', () => {
     const guard = createRepeatVerificationGuard(() => false);
     const a = JSON.stringify({ command: 'node game/verify.mjs', workdir: '/Users/ericever/.pure/workspace/x' });

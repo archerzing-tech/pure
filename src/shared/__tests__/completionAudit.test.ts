@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'bun:test';
-import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../completionAudit';
+import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, renderCompletionAuditNudge } from '../completionAudit';
 
 describe('looksLikeActionRequest — 动手类请求判定', () => {
   it('中文动作词命中', () => {
@@ -56,6 +56,39 @@ describe('looksLikeActionRequest — 动手类请求判定', () => {
 
   it('空请求不触发', () => {
     expect(looksLikeActionRequest('   ')).toBe(false);
+  });
+});
+
+describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工作区', () => {
+  it('明确只读/不要修改的请求命中', () => {
+    for (const prompt of [
+      '只读运行测试',
+      '请只读运行一下 tests，不要修改任何文件',
+      '别改代码，跑一遍现有测试看看结果',
+      'run the tests only, do not modify files',
+      'read-only check: run the test suite',
+      'just run the tests without changing anything',
+      'no changes needed, only check the test output',
+    ]) {
+      expect(isReadOnlyRequest(prompt)).toBe(true);
+    }
+  });
+
+  it('正常施工请求不误判为只读', () => {
+    for (const prompt of [
+      '帮我修复测试失败的用例',
+      '给 report.mjs 新增 paidOrderCount 字段',
+      '把 A1008 改成 refunded 并补测试',
+      'run the tests and fix whatever fails',
+      '只改 report.mjs 这一处',
+    ]) {
+      expect(isReadOnlyRequest(prompt)).toBe(false);
+    }
+  });
+
+  it('装配后的上下文块先剥掉再判', () => {
+    const wrapped = '<task_context>\nmode: build\nYou may write files.\n</task_context>\n\n只读运行测试';
+    expect(isReadOnlyRequest(wrapped)).toBe(true);
   });
 });
 

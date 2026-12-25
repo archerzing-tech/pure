@@ -72,10 +72,35 @@ export function looksLikeActionRequest(prompt: string): boolean {
   return true;
 }
 
+/**
+ * 只读验证类请求（2026-12-25 复测）：用户明确说「只读」「不要修改」或「only run」
+ * 时，完成标准是命令真跑过 + 结果说话，不是改工作区。落定核查要求「必须有改变」
+ * 会逼模型改命令绕复用或硬凑一次写入（判例：第 7 轮只读跑测试被 completion_audit
+ * 逼成 `&& echo BOTH_PASSED` 重跑，多花 16s / 13.3 万 prompt token，终态回复重复
+ * 两次）。命中时跳过落定核查，让只读结论直接收尾。
+ */
+const READ_ONLY_REQUEST_PATTERNS = [
+  /只读/,
+  /(?:不要|别|无需|不用|不能)(?:修改|改|改动|编辑|动|写)(?:任何)?(?:文件|代码|工作区|项目)?/,
+  /不改(?:任何)?(?:文件|代码|工作区)/,
+  /仅(?:运行|执行|检查|查看|测试)/,
+  /只(?:运行|执行|检查|查看|跑)(?:测试|一下|一遍)?/,
+  /\bread[\s-]?only\b/i,
+  /\b(?:only|just)\s+(?:run|execute|check|read|inspect)\b/i,
+  /\b(?:do\s+not|don'?t|without)\s+(?:modify|modifying|change|changing|edit|editing|write|writing)\b/i,
+  /\bno\s+(?:changes?|edits?|modifications?)\b/i,
+];
+
+export function isReadOnlyRequest(prompt: string): boolean {
+  const text = stripUserTurnContext(prompt).replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  return READ_ONLY_REQUEST_PATTERNS.some((re) => re.test(text));
+}
+
 /** 落定核查的提醒正文：只摆事实与出路，不替模型判任务是否完成。 */
 export function renderCompletionAuditNudge(): string {
   return `<completion_audit>
 This request asked for work to be done, but this run made no successful change to the workspace — no file was written or edited, no command that changes anything was executed. Ending with text alone is not a delivery here.
-If this was actually just a question, say so plainly and answer it. Otherwise do the work now: make the change with the right tools, then report what changed and what you verified. Do not re-read files you already read this session.
+If this was actually just a question or a read-only check, say so plainly and answer it — do not invent a change just to satisfy this reminder. Otherwise do the work now: make the change with the right tools, then report what changed and what you verified. Do not re-read files you already read this session.
 </completion_audit>`;
 }

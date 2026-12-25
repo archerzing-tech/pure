@@ -397,6 +397,9 @@ describe('delivery pipeline（2026-11-18 设计先行退役后）', () => {
     expect(pipeline).toContain('清理自己起的临时物');
     expect(pipeline).toContain('已经跑通过的验证不要重跑');
     expect(pipeline).toContain('不要重写一份与产品等量的 DOM/Canvas stub');
+    // 需求与测试冲突时防硬编码凑绿（2026-12-25 复测第 1 项）
+    expect(pipeline).toContain('硬编码常量');
+    expect(pipeline).toContain('权威来源');
   });
 });
 

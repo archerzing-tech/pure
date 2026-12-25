@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mergeTranscriptWithTurn, relocatePreflightNarration } from '../conversation';
+import { collapseDuplicateAssistantReplies, mergeTranscriptWithTurn, relocatePreflightNarration } from '../conversation';
 import type { Message } from '../types';
 
 describe('conversation history helpers', () => {
@@ -150,5 +150,32 @@ describe('conversation history helpers', () => {
     // 纯 system 开头、没有用户消息：不动。
     const noUser: Message[] = [{ role: 'system', content: 'system' }];
     expect(relocatePreflightNarration(noUser)).toBe(noUser);
+  });
+
+  it('collapseDuplicateAssistantReplies：中间只隔 internal 提醒的复读终态回复只留一条', () => {
+    const messages: Message[] = [
+      { role: 'user', content: '只读运行测试' },
+      { role: 'assistant', content: 'ROUND7-OK' },
+      { role: 'user', content: '<completion_audit>…</completion_audit>', internal: true },
+      { role: 'assistant', content: 'ROUND7-OK' },
+    ];
+    const collapsed = collapseDuplicateAssistantReplies(messages);
+    expect(collapsed.filter((m) => m.role === 'assistant')).toHaveLength(1);
+    expect(collapsed[1]).toEqual({ role: 'assistant', content: 'ROUND7-OK' });
+  });
+
+  it('collapseDuplicateAssistantReplies：有工具调用或新用户请求时不误删', () => {
+    const withTool: Message[] = [
+      { role: 'assistant', content: 'OK' },
+      { role: 'tool', content: 'r', toolCallId: 'c', toolName: 'x' },
+      { role: 'assistant', content: 'OK' },
+    ];
+    expect(collapseDuplicateAssistantReplies(withTool)).toEqual(withTool);
+    const withUser: Message[] = [
+      { role: 'assistant', content: 'OK' },
+      { role: 'user', content: '再来一次' },
+      { role: 'assistant', content: 'OK' },
+    ];
+    expect(collapseDuplicateAssistantReplies(withUser)).toEqual(withUser);
   });
 });

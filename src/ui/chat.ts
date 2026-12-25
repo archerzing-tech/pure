@@ -5170,7 +5170,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     // already watched execute — not glued into the pre-tool bubble that now
     // sits above them (the ordering bug this fixes). Each segment keeps its
     // own raw text for the final markdown pass on Completed.
-    type AssistantSegment = { el: HTMLDivElement; text: string; mayContainToolCallXml: boolean; toolCallXmlTail: string };
+    type AssistantSegment = { el: HTMLDivElement; text: string; mayContainToolCallXml: boolean; toolCallXmlTail: string; startsAfterToolRow: boolean };
     const assistantSegments: AssistantSegment[] = [];
     let currentSegment: AssistantSegment | null = null;
     // Files the agent actually wrote this turn (deduped). Folders created for
@@ -5200,10 +5200,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       }
     };
     let toolRowSinceSegment = false;
-    const createSegment = (): AssistantSegment => {
+    const createSegment = (startsAfterToolRow = false): AssistantSegment => {
       const el = this.addBubble('assistant', '');
       el.classList.add('streaming');
-      const seg = { el, text: '', mayContainToolCallXml: false, toolCallXmlTail: '' };
+      const seg = { el, text: '', mayContainToolCallXml: false, toolCallXmlTail: '', startsAfterToolRow };
       assistantSegments.push(seg);
       currentSegment = seg;
       return seg;
@@ -5221,11 +5221,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // progress" row and the new text reads as a contradiction (a tool still
       // running above content that already continues the turn). Resolve the
       // orphaned rows (⏹ stopped) so they close cleanly beneath the new text.
+      const startsAfterToolRow = toolRowSinceSegment || pendingRows.size > 0 || pendingByName.size > 0;
       if (pendingRows.size > 0 || pendingByName.size > 0) {
         resolvePendingToolRows(toolCallRefresh, pendingRows, pendingByName);
       }
       toolRowSinceSegment = false;
-      return createSegment();
+      return createSegment(startsAfterToolRow);
     };
     // Track pending tool-call rows so we can show "calling… (args)" before
     // execution and "✓/✗ duration" + parsed result preview on ToolResult. The
@@ -7734,6 +7735,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // round's parallel grid so the next batch of tool rows starts
               // its own horizontal group.
               roundGrid = null;
+              // 上一轮文本已结束，下一轮回答另起气泡（判例：completion_audit
+              // 提醒后的第二次终态回复曾直接拼在上一条气泡尾部）。
+              currentSegment = null;
             }
             break;
           }
@@ -8986,11 +8990,19 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               seg.el.classList.remove('streaming');
               seg.text = event.payload.finalOutput;
             }
+            let previousRenderedText = '';
             for (let i = 0; i < assistantSegments.length; i++) {
               const seg = assistantSegments[i];
               const isLast = i === assistantSegments.length - 1;
               const finalText = seg.text || (isLast ? (event.payload.finalOutput || '') : '');
               if (!finalText) continue;
+              // 同一条终态回复复读时只留第一条（中间没有工具行；复测第 7 轮判例）。
+              const trimmedFinal = finalText.trim();
+              if (trimmedFinal && !seg.startsAfterToolRow && trimmedFinal === previousRenderedText) {
+                seg.el.remove();
+                continue;
+              }
+              previousRenderedText = trimmedFinal;
               // 6b 交付直达卡：模型按标记协议自报的产物（「## 产物已就绪：<路径>」）
               // 并进本回合产物收集——工具收集面（write/edit）之外的产物（bash 生成的、
               // 脚本落盘的）也照卡送达，用户不用自己翻目录找。与重放投影共用

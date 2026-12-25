@@ -920,6 +920,60 @@ describe('AgentLoopEngine', () => {
     expect(events.find((e) => e.type === 'Completed')?.payload.finalOutput).toContain('闭包');
   });
 
+  it('阶段 3 落定核查：只读验证任务不逼改工作区（2026-12-25 复测第 2 项）', async () => {
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          yield { type: 'content', content: 'ROUND7-OK' };
+          yield { type: 'done', content: 'ROUND7-OK', toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-readonly', systemPrompt: 'Code.', userPrompt: '只读运行测试，不要修改任何文件', budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'ok', success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [WRITE_TOOL],
+        },
+        toolsDefs: [WRITE_TOOL],
+        userRequestText: '只读运行测试，不要修改任何文件',
+      }),
+    ));
+    expect(round).toBe(1);
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed?.type === 'Completed' && completed.payload.finalOutput).toBe('ROUND7-OK');
+    expect(completed?.type === 'Completed'
+      && (completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
+  });
+
+  it('空工作区扫家目录被拦下：不执行 find，合成拒绝喂回模型（2026-12-25 复测第 3 项）', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL]);
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: 'find /Users/ericever -maxdepth 5 -name package.json' }) }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL],
+      workspaceDir: '/Users/ericever/.pure/workspace/73657373696f6e',
+    });
+    const events = await collect(engine.run(
+      { sessionId: 's-broad-search', systemPrompt: 'X', userPrompt: '找到项目', budget: STD_BUDGET },
+      ctx,
+    ));
+    expect(adapter.executions).toHaveLength(0);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('home directory');
+  });
+
   it('reasoning 硬顶：单轮思考越顶后截断并注入内部提示，第二轮见提示后正常收尾', async () => {
     const prev = process.env.PURE_REASONING_CAP_CHARS;
     process.env.PURE_REASONING_CAP_CHARS = '100';
