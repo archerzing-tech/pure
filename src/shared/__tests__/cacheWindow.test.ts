@@ -50,6 +50,20 @@ describe('planCompaction（A-P1 判定顺序）', () => {
     expect(planCompaction(cold, budget(84_000), {}, CFG).action).toBe('none');
   });
 
+  it('大窗口 + 0% 命中过了冷缓存绝对水位：未到 85% 也压一次', () => {
+    let state = emptyCacheWindowState();
+    state = observeRequestUsage(state, { promptTokens: 110_000, cacheHitTokens: 0, cacheMissTokens: 110_000 }, 0, CFG);
+    const big = { estimatedTokens: 110_000, maxTokens: 300_000, toolTokens: 0 };
+    const schedule = planCompaction(state, big, {}, CFG);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+    expect(schedule.triggerTokens).toBe(CFG.coldFloorTokens);
+    // 有缓存命中（热窗）不因绝对水位打断缓存。
+    expect(planCompaction(warmState(2, 5), big, {}, CFG).action).toBe('none');
+    // 水位可关。
+    expect(planCompaction(state, big, {}, { ...CFG, coldFloorTokens: 0 }).action).toBe('none');
+  });
+
   it('连续命中 + 头寸充足：推迟，披露含 deferred', () => {
     const schedule = planCompaction(warmState(2, 5), budget(86_000), {}, CFG);
     expect(schedule.action).toBe('defer');

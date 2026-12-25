@@ -396,6 +396,7 @@ describe('delivery pipeline（2026-11-18 设计先行退役后）', () => {
     expect(pipeline).toContain('不要写到 `/tmp`');
     expect(pipeline).toContain('清理自己起的临时物');
     expect(pipeline).toContain('已经跑通过的验证不要重跑');
+    expect(pipeline).toContain('不要重写一份与产品等量的 DOM/Canvas stub');
   });
 });
 

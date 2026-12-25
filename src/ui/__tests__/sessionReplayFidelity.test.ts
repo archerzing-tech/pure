@@ -312,8 +312,9 @@ describe('规划叙述时序（2026-09-27 用户报「切历史会话 pure 先�
 
   it('自动续跑的代劳「继续」打 internal：send 的四处 user 消息构造 + 引擎轮入全链同款（丢了恢复渲染就冒充用户发言）', () => {
     const chatSource = readFileSync(new URL('../chat.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-    // 押账提交、提交即落盘、暂停快照、中断部分输出快照——isAuto 的消息每条都得带标记。
-    expect(chatSource.split('internal: isAuto || undefined').length - 1).toBe(4);
+    // 押账提交、提交即落盘、暂停快照、中断部分输出快照、事件处理器异常兜底落盘
+    // ——isAuto 的消息每条都得带标记。
+    expect(chatSource.split('internal: isAuto || undefined').length - 1).toBe(5);
     // 引擎链路（GUI 测试集 [39] 实证）：存档的回合段取引擎副本（merge 取
     // modelMessages.slice(turnStart)），chat 侧标记到不了存档——isAuto 必须
     // 穿进 continueTurn，由引擎把 internal 打在它自己的轮入消息上。

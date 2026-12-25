@@ -35,6 +35,7 @@ import { closeDanglingFence } from '../shared/fenceHygiene';
 import { formatSymbolOutline } from '../shared/symbolOutline';
 import {
   DEFAULT_CACHE_WINDOW_CONFIG,
+  coldCompactionFloorTokens,
   emptyCacheWindowState,
   noteCompaction,
   observeRequestUsage as observeCacheWindowUsage,
@@ -928,7 +929,7 @@ export class ContextEngine {
         toolTokens,
       },
       { force: opts.force, staleWrite: opts.staleWrite ?? this.hasStaleWritePressure(messages) },
-      DEFAULT_CACHE_WINDOW_CONFIG,
+      { ...DEFAULT_CACHE_WINDOW_CONFIG, coldFloorTokens: coldCompactionFloorTokens() },
     );
     // 跨回合递话（A-P2 补）：defer 的事实带进下一回合的 envFacts；一旦决定
     // 压缩（或未到软线）就把旧披露清掉——它描述的前缀已经作废。

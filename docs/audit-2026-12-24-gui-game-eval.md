@@ -1,6 +1,6 @@
 # 游戏返工案例复盘：效率、上下文爆炸与上游故障（2026-12-24）
 
-> 状态：**复盘已记录，三批机制已落地（2026-12-25）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）；第二批见 §5；复测新增问题与缓存低命中排查结论见 §6，第三批修复见 §7 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
+> 状态：**复盘已记录，四批机制已落地（2026-12-25）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`、`session_1798170995076_2`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）、`5358769`（签名归一化 / pipefail / 校验脚本改动不重置守卫）；第二批见 §5；复测新增问题与缓存低命中排查结论见 §6，第三批修复见 §7，第四批见 §7.6 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
 
 ## 一、实测数据（同一会话，工作区 `/private/tmp/we`）
 
@@ -157,3 +157,19 @@
 - **后台回合 + 界面恢复**：任务为逐个 `write_file` 建 8 个文件再 `node` 校验（回合 30063 ms）。发出后立即切到计算器（pure 在后台）直到 `turn_settled`：8 个文件全部写出、校验 `PASS`，`session.json`（`messageCount=51`、`updatedAt`）已落盘；切回 pure 后界面显示最终答复与 8 张文件卡，没有停在「正在生成…」，状态栏「就绪」，发送键恢复空闲态。
 - **App Nap 断言未能独立观测**：`update_nap_guard` 持有的 `NSProcessInfo` 活动是 `UserInitiatedAllowingIdleSystemSleep`，按设计不产生 `pmset -g assertions` 可列的防休眠电源断言，运行期间 `pmset` 里没有 pure 条目，也没有其它可读的 CLI 句柄；本项只验证了行为（后台回合未被节流、切回后界面与落盘完整）。
 - **收尾**：测试期间对 `~/.pure/config.json` 的临时改动（`model`、`providerModels.WorkBuddy`、`customProviders` 的 `hy4-flash`、`workspace`）已用备份 `/tmp/pure-config-before-e2e.json` 还原并重启应用，落地页回到 `hy4-flash-free` / 未设置工作区；测试产物留在 `~/.pure/workspace/73657373696f6e5f313739383136383735303230305f31`（`tests/verify_sum*.js`、`docs/e2e/part*.md`）。
+
+### 6. 4.14.2 复测暴露的剩余问题（`session_1798170995076_2`，11:56–14:47）
+
+同一案例四轮：prompt 合计 10.34M、cache 命中 0%、compactions=2；第 1 轮 `node game/verify.mjs` 跑 8 次（7 次失败，反复改自写 DOM stub）；第 3 轮改写成 `node verify.mjs 2>&1 | tail -40` 绕开守卫、管道把失败吞成成功；写 20KB 后尾部缺失；第 1 轮尾段在 UI 已显示，但 `session.json`/`messages.jsonl`/`events.jsonl` 停在 12:00，尾段只在 `turn.journal.jsonl`。
+
+前四项在 `5358769` 已补签名归一化、失败也计数、pipefail 与校验脚本改动不重置守卫；剩余根因在 §7.6 续修。
+
+### 7.6 第四批落地（复测剩余根因，2026-12-25，工作区未提交、待真机复测）
+
+- **会话落盘滞后（真因）**：`createSerializingSink` 只有 reject 的 `.catch`，没有 never-settle 看门狗；一次 `append_session_event` invoke 挂死就把串行链后续事件全部无限排队，`events.jsonl` 停更后检查点（`turn_messages`）与 `session.json`/`messages.jsonl` 一起冻结，而 UI 与 `turn.journal.jsonl` 继续走——与 12:00 三文件同时停更的形状一致。新增 15s 单笔看门狗（超时一次性记入诊断账并续链），失败/超时都不升级为回合失败；`chat.ts` 事件处理器异常时再补一次截断快照落盘兜底，避免落定分支被跳过时尾段只留 journal。
+- **0% 命中 + 大窗口不压缩**：`cacheWindow.planCompaction` 在未到 85% 软线时增加冷缓存绝对水位（100k token，`PURE_COLD_COMPACT_FLOOR_TOKENS` 可覆盖/置 0 关）：没有可保前缀时按绝对量压一次，有命中/热窗仍走原排期。针对单步 11 万、compactions 停在 2 的形状。
+- **过度思考**：验证守卫（重复验证 / 已通过复用）拦下后，`tightenReasoningCapForTurn()` 把本回合余下轮次的思考硬顶从 32k 收紧到 6k，回合结束复位；env 显式 `PURE_REASONING_CAP_CHARS` 仍优先。针对「守卫已给结论仍在脑内演算 stub 帧时间 31s」的判例。
+- **改校验脚本仍重置跨回合账**：`AgentLoopEngine` 的世界代判定排除「只改校验脚本」，与重复验证守卫、已通过复用口径一致；`delivery` 管线规则补「自建验证脚本保持精简、不要重写与产品等量的 DOM/Canvas stub」。
+- **pipefail 补齐 sandbox 分支**：`sh_with_pipefail` 统一覆盖 `execute_command` 与 `spawn_shell_command` 的非 sandbox 与 sandbox-exec 两条 Unix 路径，避免换执行分支又让 `tail` 吞掉失败退出码。
+- **取证边界**：`write_file` 写后字节数比对（`5358769`）能抓磁盘短写，但 20KB 判例里 Rust 实收 `content` 就是 20,099 字节、缺尾发生在上游工具调用生成/传输截断，无法由客户端确定性还原预期长度；保留落盘校验，不作「已根治」声明。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、全量 `bun test`（6604 通过 / 4 跳过）、`cargo check`（`src-tauri`，仅 3 条既有无关告警）通过；同案例真机复测待完成。

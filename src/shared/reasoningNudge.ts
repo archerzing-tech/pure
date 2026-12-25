@@ -24,18 +24,30 @@ const REASONING_NUDGE_CHARS = 12_000;
  */
 export function reasoningCapChars(): number {
   const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_REASONING_CAP_CHARS;
-  if (raw === undefined) return 32_000;
+  if (raw === undefined) return tightenedThisTurn ? GUARD_TIGHTENED_CAP_CHARS : 32_000;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 32_000;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : (tightenedThisTurn ? GUARD_TIGHTENED_CAP_CHARS : 32_000);
 }
+
+/** 被验证守卫拦下后的思考硬顶（2026-12-25 复测判例）：守卫已经给出「别再
+ *  重跑、改代码或收尾」的确定性理由，模型却继续在脑内演算测试 stub 的帧
+ *  时间（单步 31s）。此时把余下轮次的思考收紧到 6k 字符，逼它动手或收手。 */
+const GUARD_TIGHTENED_CAP_CHARS = 6_000;
 
 let pending: string | null = null;
 let deliveredThisTurn = false;
+let tightenedThisTurn = false;
 
 /** 回合边界清场：引擎每次 run 开始时调用。 */
 export function beginReasoningNudgeTurn(): void {
   pending = null;
   deliveredThisTurn = false;
+  tightenedThisTurn = false;
+}
+
+/** 本回合出现验证守卫拒绝后调用：生效到本回合结束，不跨回合污染深推理任务。 */
+export function tightenReasoningCapForTurn(): void {
+  tightenedThisTurn = true;
 }
 
 /** 单轮结束后记账：reasoning 字符数越阈且本回合尚未送达时落一条处方。 */

@@ -5,6 +5,7 @@ import {
   resetReasoningNudgeForTests,
   takeReasoningNudge,
   reasoningCapChars,
+  tightenReasoningCapForTurn,
 } from '../reasoningNudge';
 
 beforeEach(() => resetReasoningNudgeForTests());
@@ -47,6 +48,16 @@ describe('reasoningCapChars 硬顶', () => {
     process.env.PURE_REASONING_CAP_CHARS = 'abc';
     expect(reasoningCapChars()).toBe(32_000);
     process.env.PURE_REASONING_CAP_CHARS = '-5';
+    expect(reasoningCapChars()).toBe(32_000);
+  });
+  it('验证守卫拒绝后本回合收紧到 6K，新回合恢复；env 显式覆盖仍优先', () => {
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    tightenReasoningCapForTurn();
+    expect(reasoningCapChars()).toBe(6_000);
+    process.env.PURE_REASONING_CAP_CHARS = '100';
+    expect(reasoningCapChars()).toBe(100);
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    beginReasoningNudgeTurn();
     expect(reasoningCapChars()).toBe(32_000);
   });
 });

@@ -51,6 +51,10 @@ export interface CacheWindowConfig {
   hardMarginTokens: number;
   /** 默认 12，与 endpointCacheQuality 的滑窗同量级。 */
   maxSamples: number;
+  /** 冷缓存绝对压缩水位（provider 单位）：0% 命中且大窗口下 85% 软线可能
+   *  始终够不着，每步都在全价重付膨胀转录（2026-12-25 复测：单步 11 万、
+   *  compactions 停在 2）。0 = 关。 */
+  coldFloorTokens: number;
 }
 
 export const DEFAULT_CACHE_WINDOW_CONFIG: CacheWindowConfig = {
@@ -59,7 +63,16 @@ export const DEFAULT_CACHE_WINDOW_CONFIG: CacheWindowConfig = {
   deferHeadroomRatio: 0.05,
   hardMarginTokens: 4_000,
   maxSamples: 12,
+  coldFloorTokens: 100_000,
 };
+
+/** env 可覆盖（A/B 与回退用）；缺省 10 万 token，约等于 11 万/步判例的线。 */
+export function coldCompactionFloorTokens(): number {
+  const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_COLD_COMPACT_FLOOR_TOKENS;
+  if (raw === undefined) return 100_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 100_000;
+}
 
 export interface CacheWindowState {
   /** 最近若干次请求的命中序列（最旧在前，长度受 maxSamples 约束）。 */
@@ -313,7 +326,18 @@ export function planCompaction(
   if (opts.staleWrite) return emit('compact-now', softTrigger, softTarget, 'stale-write');
 
   // 3. 未到软线：不压，也不披露成本动作。
-  if (!overSoft) return emit('none', softTrigger, softTarget, 'below-soft');
+  if (!overSoft) {
+    // 冷缓存绝对水位（2026-12-25 复测）：大窗口 + 0% 命中时 85% 软线可能
+    // 永远不到（单步 11 万 token 对 300k 窗口只有 37%），上下文却每步全价
+    // 重付。没有可保前缀时按绝对量压一次，与 toolOutputPrune 的 60k 绝对线
+    // 同理；有命中或热窗时仍按原排期，不打断缓存。
+    const cold = !state.samples.some((s) => s.cacheReported && s.hitTokens > 0);
+    const floor = cfg.coldFloorTokens;
+    if (cold && floor > 0 && consumed >= floor) {
+      return emit('compact-now', softTrigger, softTarget, 'cache-cold', floor);
+    }
+    return emit('none', softTrigger, softTarget, 'below-soft');
+  }
 
   // 回退开关（2026-12-03）：`PURE_CACHE_WINDOW_DEFER=0` 时「缓存还热」不再
   // 推迟，软线以上照旧按 85% 压——引入 defer 之前的行为。只关这一条：

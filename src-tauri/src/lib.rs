@@ -5206,6 +5206,14 @@ fn resolve_command_work_dir(workspace: &str, cwd: Option<&str>) -> Result<std::p
     }
 }
 
+/// Unix 下给所有 `sh -c` 入口前置 pipefail：管道里左侧命令失败时把退出码
+/// 传出来，不被 tail/head 的 0 掩盖成成功（2026-12-25 复测判例）。
+/// sandbox 与流式路径共用同一口径，避免换一条执行分支就漏网。
+#[cfg(unix)]
+fn sh_with_pipefail(command: &str) -> String {
+    format!("set -o pipefail 2>/dev/null || true; {}", command)
+}
+
 #[tauri::command]
 async fn execute_command(
     workspace: String,
@@ -5228,7 +5236,7 @@ async fn execute_command(
     let output = {
         #[cfg(unix)]
         let mut cmd = if sandbox_arg_enabled(&workspace, sandbox) {
-            let (argv, _wrapped) = sandbox::wrap_command(std::path::Path::new(&workspace), &command);
+            let (argv, _wrapped) = sandbox::wrap_command(std::path::Path::new(&workspace), &sh_with_pipefail(&command));
             let mut parts = argv.into_iter();
             let program = parts.next().unwrap_or_else(|| "sh".into());
             let mut c = silent_child_tokio(TokioCommand::new(program));
@@ -5237,10 +5245,7 @@ async fn execute_command(
         } else {
             let mut c = silent_child_tokio(TokioCommand::new("sh"));
             c.arg("-c");
-            // pipefail：管道里左侧命令失败时把退出码传出来（2026-12-25 复测：
-            // `node verify.mjs 2>&1 | tail -30` 让 tail 的 0 掩盖了失败）。用
-            // `2>/dev/null || true` 兼容不支持 pipefail 的 /bin/sh。
-            c.arg(format!("set -o pipefail 2>/dev/null || true; {}", command));
+            c.arg(sh_with_pipefail(&command));
             c
         };
         #[cfg(windows)]
@@ -6452,7 +6457,7 @@ fn spawn_shell_command(
     // network); otherwise the command runs exactly as before.
     #[cfg(unix)]
     let mut cmd = if sandbox_arg_enabled(workspace, sandbox) {
-        let (argv, _wrapped) = sandbox::wrap_command(std::path::Path::new(workspace), command);
+        let (argv, _wrapped) = sandbox::wrap_command(std::path::Path::new(workspace), &sh_with_pipefail(command));
         let mut parts = argv.into_iter();
         let program = parts.next().unwrap_or_else(|| "sh".into());
         let mut c = silent_child_tokio(TokioCommand::new(program));
@@ -6490,7 +6495,7 @@ fn spawn_shell_command(
     // 的 argv 已含完整命令，不再追加（否则会多一个孤儿参数）。
     #[cfg(not(windows))]
     if !sandbox_arg_enabled(workspace, sandbox) {
-        cmd.arg(format!("set -o pipefail 2>/dev/null || true; {}", command));
+        cmd.arg(sh_with_pipefail(command));
     }
     // A Finder-launched app inherits a minimal PATH; inject the extended
     // probe PATH so `node` / `bun` / `python3` / nvm / Homebrew commands

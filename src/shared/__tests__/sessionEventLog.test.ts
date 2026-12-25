@@ -50,6 +50,27 @@ describe('createSerializingSink', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0].includes('\n')).toBe(false);
   });
+
+  it('watchdogs a never-settling append so later events still reach disk', async () => {
+    const lines: string[] = [];
+    const errors: unknown[] = [];
+    let calls = 0;
+    const sink = createSerializingSink(
+      (line) => {
+        calls += 1;
+        if (calls === 1) return new Promise<void>(() => {}); // invoke 永不 settle
+        lines.push(line);
+        return Promise.resolve();
+      },
+      (e) => errors.push(e),
+      20,
+    );
+    await sink.append(event('a', 1));
+    await sink.append(event('b', 2));
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain('timed out');
+    expect(lines.map((l) => (JSON.parse(l) as { kind: string }).kind)).toEqual(['b']);
+  });
 });
 
 describe('parseSessionEvents', () => {

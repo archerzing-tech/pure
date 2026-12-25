@@ -853,7 +853,10 @@ function getSessionEventSink(sessionId: string): SessionEventSink {
   let sink = sessionEventSinks.get(sessionId);
   if (!sink) {
     sink = isTauriRuntime()
-      ? createSerializingSink((line) => tauriInvoke('append_session_event', { sessionId, event: line }))
+      ? createSerializingSink(
+          (line) => tauriInvoke('append_session_event', { sessionId, event: line }),
+          (err) => recordGuiDiagnostic(`[session-event-log] ${sessionId} append failed: ${err instanceof Error ? err.message : String(err)}`),
+        )
       : { append: async () => {} };
     sessionEventSinks.set(sessionId, sink);
   }
@@ -5150,6 +5153,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
     let finalMessages: Message[] = [];
     let interruptedMessages: Message[] | undefined;
+    // 事件处理器异常时的兜底落盘只做一次，避免尾段被重复写进转录。
+    let salvagePersisted = false;
     // let：规划叙述押账后要 +1（叙述将占住回合内第一个 assistant 位，
     // 引擎思考段的索引随之顺延，persist 时才能对上同一份 canonical）。
     let thinkingAssistantOffset = this.messages.filter(message => message.role === 'assistant').length;
@@ -9362,6 +9367,48 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           if (gen !== this.generation || turnController.signal.aborted) throw err;
           console.error(`[turn] ${event.type} handler failed — event dropped, turn continues:`, err);
           recordGuiDiagnostic(`[turn] ${event.type} handler failed — event dropped, turn continues: ${err instanceof Error ? err.message : String(err)}`);
+          // 中途抛错会跳过 Completed/Interrupted 分支的 persistSession，而 UI
+          // 已渲染到这一帧；补写一份截断快照，避免退出时尾段只活在
+          // turn.journal.jsonl（2026-12-25 复测判例：三份落盘文件停更）。
+          if (!salvagePersisted && gen === this.generation) {
+            salvagePersisted = true;
+            const partialAssistant = assistantSegments.map(s => s.text).filter(Boolean).join('\n\n');
+            const salvageSnapshot: Message[] = finalMessages.length > 0
+              ? finalMessages
+              : interruptedMessages ?? (partialAssistant || thinkingPhases.length > 0
+                ? limitMessageHistory([
+                    ...this.messages,
+                    { role: 'user', content: userText, internal: isAuto || undefined },
+                    { role: 'assistant', content: partialAssistant },
+                  ])
+                : []);
+            if (salvageSnapshot.length > 0) {
+              this.messages = limitMessageHistory(salvageSnapshot);
+              this.hasHistory = true;
+              if (finalMessages.length > 0) {
+                turnSettledCommitted = true;
+                this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
+                this.setStreaming(false);
+              }
+              void this.persistSession(
+                this.messages,
+                toolResults,
+                thinkingPhases,
+                sendSessionId,
+                sendWorkspace,
+                false,
+                undefined,
+                taskAnalysisText,
+                assistantSegments.map(s => s.text),
+                turnArtifacts,
+                displayUserText,
+                userPathRepairs,
+                deliveredThisTurn,
+              ).catch((persistErr) => {
+                recordGuiDiagnostic(`[turn] salvage persist failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
+              });
+            }
+          }
         }
       }
 

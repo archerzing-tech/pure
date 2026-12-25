@@ -44,6 +44,12 @@ export interface SessionEventSink {
   append(event: SessionEvent): Promise<void>;
 }
 
+/** 单行 append 看门狗：与 save_session 的 60s 看门狗同源——invoke promise
+ *  一旦永不 settle，串行链会把后续所有事件无限排队，events.jsonl 停更后
+ *  检查点与快照跟着一起冻结（2026-12-25 复测判例：三份落盘文件同时停在
+ *  12:00，尾段只留在 turn.journal.jsonl）。一次 O_APPEND 行写不该等 15s。 */
+export const SESSION_EVENT_APPEND_TIMEOUT_MS = 15_000;
+
 /**
  * 串行化追加：同一 sink 上的并发 append 按调用序逐个落行——事件顺序是日志
  * 的生命，调用方的 await 只保证「已入队」，顺序由内部 promise 链保证。
@@ -51,6 +57,7 @@ export interface SessionEventSink {
 export function createSerializingSink(
   writeLine: (line: string) => Promise<void>,
   onRecoverableError?: (err: unknown) => void,
+  timeoutMs: number = SESSION_EVENT_APPEND_TIMEOUT_MS,
 ): SessionEventSink {
   let chain: Promise<void> = Promise.resolve();
   let degraded = false;
@@ -59,8 +66,17 @@ export function createSerializingSink(
       // 单行不变式由 JSON.stringify 保证（控制字符必被转义）——Rust 侧的
       // 多行拒绝是纵深防御，TS 侧无需重复检查。
       const line = JSON.stringify(event);
-      chain = chain.then(() => writeLine(line)).catch((err) => {
-        // 一次性熔断提示 + 静默续链：日志失败不升级为回合失败。
+      chain = chain.then(() => {
+        if (timeoutMs <= 0) return writeLine(line);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const watchdog = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`session event append timed out after ${timeoutMs}ms`)), timeoutMs);
+        });
+        return Promise.race([writeLine(line), watchdog]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+      }).catch((err) => {
+        // 一次性熔断提示 + 静默续链：日志失败或挂死都不升级为回合失败。
         if (!degraded) {
           degraded = true;
           (onRecoverableError ?? ((e) => console.warn('[session-event-log] append failed:', e)))(err);

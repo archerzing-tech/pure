@@ -7,6 +7,7 @@ import { takeSchemaQuarantineFacts, resetSchemaQuarantineForTests } from '../../
 import { createCommandReuseSession } from '../../shared/commandReuseLedger';
 import { resetParallelNudgeForTests, takeBuildParallelNudge } from '../../shared/parallelNudge';
 import { getWriteFeedbackWatch } from '../../shared/writeFeedback';
+import { beginReasoningNudgeTurn, reasoningCapChars } from '../../shared/reasoningNudge';
 import { DefaultHookRouter } from '../HookRouter';
 import { DefaultFailurePolicy } from '../FailurePolicy';
 import { EventFanout } from '../../shared/asyncQueue';
@@ -3028,6 +3029,72 @@ describe('AgentLoopEngine', () => {
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
     expect(refusals).toHaveLength(1);
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+  });
+
+  it('只改校验脚本不作废产品代码的命令复用与验证守卫 (2026-12-25 retest)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const writeProduct = JSON.stringify({ path: 'game/index.html', content: 'A' });
+    const editVerify = JSON.stringify({ path: 'game/verify.mjs', content: 'B' });
+    const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'write_file', toolArgs: writeProduct }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        [{ toolName: 'write_file', toolArgs: editVerify }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL],
+    });
+
+    await collect(engine.run(
+      { sessionId: 's-verify-script-edit', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+    // 产品写入 + 首次验证 + 校验脚本写入；第二次验证直接复用，不再真跑。
+    expect(adapter.executions).toHaveLength(3);
+  });
+
+  it('验证守卫拒绝后收紧本回合思考硬顶，不跨回合 (2026-12-25 retest)', async () => {
+    const origCap = process.env.PURE_REASONING_CAP_CHARS;
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    try {
+      const engine = new AgentLoopEngine();
+      const base = countingToolAdapter([EXECUTE_COMMAND_TOOL]);
+      const adapter: ToolAdapter = {
+        ...base,
+        // 失败的重跑不被同参成功缓存短路，正好复现「反复改 stub 再跑」判例。
+        execute: async (tc) => {
+          const r = await base.execute(tc);
+          return { ...r, success: false, result: undefined, error: 'verification failed' };
+        },
+      };
+      const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+      const ctx = baseCtx({
+        llm: parallelRoundsLLM([
+          [{ toolName: 'execute_command', toolArgs: verify }],
+          [{ toolName: 'execute_command', toolArgs: verify }],
+          [{ toolName: 'execute_command', toolArgs: verify }],
+        ], 'done'),
+        tools: adapter,
+        toolsDefs: [EXECUTE_COMMAND_TOOL],
+      });
+
+      const events = await collect(engine.run(
+        { sessionId: 's-guard-cap', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+        ctx,
+      ));
+      expect(adapter.executions).toHaveLength(2);
+      const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+      expect(refusals).toHaveLength(1);
+      expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already ran');
+      expect(reasoningCapChars()).toBe(6_000);
+    } finally {
+      if (origCap === undefined) delete process.env.PURE_REASONING_CAP_CHARS;
+      else process.env.PURE_REASONING_CAP_CHARS = origCap;
+      beginReasoningNudgeTurn();
+    }
   });
 
   // 整文件读变体（2026-12-13 hy4 判例）：同回合 Get-Content -Raw 后接不同处理

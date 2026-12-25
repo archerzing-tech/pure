@@ -25,7 +25,7 @@ import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMM
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
-import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge, reasoningCapChars } from '../shared/reasoningNudge';
+import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge, reasoningCapChars, tightenReasoningCapForTurn } from '../shared/reasoningNudge';
 import { estimateMessageTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
@@ -1898,6 +1898,9 @@ export class AgentLoopEngine {
           executedResults.push(refusal);
           yield { type: 'ToolResult', payload: refusal, timestamp: Date.now() };
         }
+        // 验证守卫已经给出确定性结论（别再重跑、改代码或收尾）；模型继续
+        // 长篇自检只会白烧时间与 token，余下轮次收紧思考硬顶（本回合有效）。
+        if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0) tightenReasoningCapForTurn();
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
         for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...reuseRefusedCalls]) {
           const refusal: ExecutedToolResult = {
@@ -2035,7 +2038,10 @@ export class AgentLoopEngine {
         const worldChangingResult = (deferred: boolean) => executedResults.some((tr) =>
           !tr.engineRefusal && !tr.synthetic && tr.result.success === true
           && (tr.result.deferred === true) === deferred
-          && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName));
+          && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName)
+          // 只改校验脚本不算产品代码变了：不换代、不把上一轮读过的产品文件
+          // 与已通过验证的结论一并作废（2026-12-25 复测判例）。
+          && !isVerificationScriptWrite(tr.toolName, toolCalls.find(c => c.id === tr.toolCallId)?.function.arguments));
         const batchChangedWorld = worldChangingResult(false);
         const batchDispatchedDelegation = worldChangingResult(true);
         // 落定核查的记账口径：写入/编辑这类改世界工具，或成功跑过一条 shell。
