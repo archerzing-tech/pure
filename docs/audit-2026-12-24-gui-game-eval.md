@@ -186,3 +186,19 @@
   3. **新会话工作区继承可疑**：先在旧会话选好 `eval-business-20261225`，点「+ 新对话」后新会话 `workspace` 为空；第 1 轮连续 3 次相对路径读失败后执行 `find /Users/ericever -maxdepth 5` 找项目，再以绝对路径重读同一批文件，放大探索成本。需确认是否预期不继承工作区；若非预期应修复，若预期应限制空工作区下的宽范围搜索。
   4. **缓存命中仍极低**：与 §6.3 的网关判断一致，客户端侧本轮无新结论；7 轮仅 1.1% 命中，且第 7 轮单次只读测试即消耗 248,160 prompt token，需结合网关/前缀稳定性继续观察。
   5. **低优先级**：第 3 轮对已读过的 `orders.csv` 用整文件 `write_file` 重写（工具已提示优先 `edit_file`）；有一次因旧注释上下文过期导致 `edit_file` 失败；第 1 轮在非 git 目录执行 `git status` 失败一次。
+
+### 7.8 第五批落地与真机复测（2026-12-25，提交 `d24bc5fd`）
+
+- **只读回合免核查 + 重复回复折叠**：`completionAudit.ts` 新增 `isReadOnlyRequest`（中英文“只读/不要修改/只运行测试”等），`AgentLoopEngine` 落定核查跳过只读请求；`conversation.ts` 新增 `collapseDuplicateAssistantReplies` 并在 `mergeTranscriptWithTurn` 应用；`chat.ts` 回答气泡按 THINK 边界分段并对相邻同文段去重。真机第 5、6 轮只读请求各 2–3 个引擎回合落定，未再出现 `completion_audit` 逼重跑，终态回复均只有一条；第 6 轮同工作区只读复测耗时 17.1s、completion 51 token。
+- **宽范围搜索收口**：新增 `src/shared/workspaceSearchGuard.ts`，拦住 `find /Users/...`、`dir /s`、`Get-ChildItem -Recurse`、`grep -r` 等扫家目录/根目录命令，以及 `list_files`/`glob_files` 等列目录工具对家目录/根目录和应用临时工作区祖先目录的访问；工作区本身在根目录时放行。复测先发现模型绕道 `list_files C:\Users\ericever\.pure\workspace`（会话 `session_1798205864740_2`，5 回合 / 132,816 prompt token），收紧后重测（会话 `session_1798206424250_2`）：家目录 `Get-ChildItem` 被拒后模型不再向上列目录，直接请用户给路径或选工作区，3 回合 / 19.1s / 72,304 prompt token。
+- **需求/测试冲突防硬编码**：`delivery.ts` 的 `buildTaskContract.constraints` 与 `formatDeliveryPipeline` 明确禁止数据特例硬编码，要求指出冲突并按权威来源实现；`verificationHygiene.ts` 的验证命令签名保留多段 `&&` 链并忽略 `echo/printf/true/exit` 尾巴，放宽 `run_tests.mjs`/`report.test.mjs` 类脚本名识别。
+- **真机多轮业务复测（Windows 新构建 `pure-app.exe`，会话 `session_1798206100000_1`）**：同一项目 `eval-business-20261225`（小微书店经营报表）连续 7 轮：
+  1. 修 `analytics.mjs` 口径且不改测试：正确按 README 修改，指出 `tests/analytics.test.mjs` 旧期望 `netSales=100` 与 README（应 40）冲突，无数据特例硬编码；45.1s / 179,465 prompt / 2,172 completion。
+  2. 更新过时测试并新增 `report.mjs` 与 `tests/report.test.mjs`：3 例全过，`out/summary.json` 指标 9/2/717/172/545 正确；35.1s / 122,241 prompt / 3,842 completion。
+  3. 新增 `bySku`（只统计 paid，按收入降序、sku 升序）：首次自写测试数据缺 sku/title 导致断言失败，自行修正并写齐 README/测试；48.2s / 289,190 prompt / 3,905 completion。
+  4. 订单新增 `discount` 列并改实收口径：同步改 CSV（12 行）、README、解析/汇总、测试与 summary；`gross=685`、`refund=165`、`net=520`、`refundRate=165/850`、`bySku` 合计 685 正确；48.2s / 294,012 prompt / 5,677 completion。
+  5. 只读运行测试并查看 summary：19.1s / 156,282 prompt / 395 completion，未修改文件，未触发核查。
+  6. 同工作区再次只读运行测试：17.1s / 106,420 prompt / 51 completion，答复“4 通过，0 失败”，命令复用命中。
+  7. 新增标准 CSV 引号解析（逗号/双引号/CRLF/空行/BOM）：字符级解析器与 5 例测试全过，summary 指标保持 9/2/685/165/520；42.2s / 248,019 prompt / 3,012 completion。
+- **本轮合计**：7 轮 prompt `1,395,629`、completion `19,054`、`totalTurns=34`、`compactions=0`、provider 上报 cacheHit 仍为 `0`；未发现硬编码、重复执行或重复终态回复。
+- **仍未解决/待观察**：① cacheHit 由网关侧上报 0，客户端无法修复；单轮只读仍因全量历史重发消耗 10–15 万 prompt token，需结合网关缓存/压缩策略继续观察；② 模型在需求明确时表现正确，未在“未提醒防硬编码”的反例上复测；③ `tests/analytics.test.mjs` 旧期望修复属于夹具内模型行为，非 pure 产品代码问题。
