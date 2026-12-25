@@ -12,6 +12,7 @@ import {
   isVerificationScriptCommand,
   judgeVerificationLocation,
   shouldReuseVerification,
+  normalizeVerificationCommand,
   suggestVerificationScriptPath,
 } from '../verificationHygiene';
 
@@ -166,6 +167,24 @@ describe('验证脚本落点拒写（生产判据）', () => {
   });
 });
 
+describe('验证命令归一化（同一脚本的不同写法视为同一条）', () => {
+  it('折叠 cd 前缀、管道尾巴、2>&1 与 workdir', () => {
+    expect(normalizeVerificationCommand('node game/verify.mjs', '/ws')).toBe('node /ws/game/verify.mjs');
+    expect(normalizeVerificationCommand('cd /ws/game && node verify.mjs 2>&1 | tail -30', '/ws')).toBe('node /ws/game/verify.mjs');
+    expect(normalizeVerificationCommand('cd game && node verify.mjs 2>&1 | tail -40', '/ws')).toBe('node /ws/game/verify.mjs');
+    expect(normalizeVerificationCommand('cd /ws/game && node verify.mjs 2>&1 | tail -35', '/ws')).toBe('node /ws/game/verify.mjs');
+  });
+
+  it('重复守卫按归一化签名计数：换写法不绕过', () => {
+    const guard = createRepeatVerificationGuard(() => false);
+    const a = JSON.stringify({ command: 'node game/verify.mjs', workdir: '/Users/ericever/.pure/workspace/x' });
+    const b = args('cd /Users/ericever/.pure/workspace/x/game && node verify.mjs 2>&1 | tail -30');
+    guard.observe('execute_command', a);
+    guard.observe('execute_command', b);
+    expect(guard.judge('execute_command', args('cd /Users/ericever/.pure/workspace/x/game && node verify.mjs 2>&1 | tail -40')).refuse).toBe(true);
+  });
+});
+
 describe('已通过验证的结论复用（生产判据）', () => {
   const isProject = (c: string) => c.includes('bun test');
   const writeA = JSON.stringify({ path: 'game/index.html', content: 'A' });
@@ -192,6 +211,22 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(guard.judge('execute_command', raw).refuse).toBe(true);
     guard.noteResult('execute_command', raw, false);
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
+  });
+
+  it('只改验证脚本本身不算代码改动：指纹不变、仍可复用', () => {
+    const guard = createVerificationReuseGuard(() => false);
+    guard.noteWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'A' }));
+    guard.noteResult('execute_command', args('node game/verify.mjs'), true);
+    // 只改 verify.mjs（校验脚本）——不能让「已通过」失效。
+    guard.noteWrite('edit_file', JSON.stringify({ path: 'game/verify.mjs', oldString: 'a', newString: 'b' }));
+    const decision = guard.judge('execute_command', args('node game/verify.mjs'));
+    expect(decision.refuse).toBe(true);
+  });
+
+  it('不同写法命中同一条已通过结论（归一化签名）', () => {
+    const guard = createVerificationReuseGuard(() => false);
+    guard.noteResult('execute_command', args('cd /ws/game && node verify.mjs 2>&1 | tail -30'), true);
+    expect(guard.judge('execute_command', args('node /ws/game/verify.mjs')).refuse).toBe(true);
   });
 
   it('坚持拒绝两次后放行一次；invalidate 清空；非验证命令不管', () => {

@@ -76,17 +76,123 @@ const SCRIPT_VERIFICATION = /(?:^|\/)(?:verify|e2e|smoke|acceptance|check|diag|t
 const VERIFICATION_SCRIPT_NAME = /^(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
 
 export function isVerificationScriptCommand(command: string): boolean {
-  const text = command.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
-  // 跳过包装词/env 赋值，找运行时。
-  let i = 0;
-  while (i < text.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(text[i]!))) i++;
-  const runner = (text[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
-  if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
-  return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
+  // 先按命令分隔符切段（cd 前缀、管道、分号、&& 都可能包住真正的验证命令），
+  // 任一段认出「运行时跑一个 verify/e2e/... 脚本」就算。2026-12-25 复测：旧实现
+  // 把整串当 token 流，`cd /x && node verify.mjs` 的运行时被 cd 挡住，整条不算
+  // 验证命令——守卫与绿门都不会认它，管道掩码也就漏网了。
+  const segments = command
+    .replace(/\r?\n/g, ' ')
+    .split(/&&|\|\||;|\||\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return segments.some((segment) => {
+    const text = segment.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
+    let i = 0;
+    while (i < text.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(text[i]!))) i++;
+    const runner = (text[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+    if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
+    return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
+  });
+}
+
+/** 写入目标是不是验证脚本本身（按文件名认，与落点判据同一张表）。
+ *  只改校验脚本不算产品代码改动：守卫的计数/指纹不因它重置（2026-12-25 复测：
+ *  模型反复改 verify.mjs 再重跑，同一脚本 8 次里 7 次在修测试自己）。 */
+export function isVerificationScriptPath(path: string): boolean {
+  const base = path.trim().replace(/\\/g, '/').split('/').pop() ?? '';
+  return VERIFICATION_SCRIPT_NAME.test(base);
 }
 
 function normalizeCommand(command: string): string {
   return command.replace(/\s+/g, ' ').trim();
+}
+
+/** 取第一条管道段（未加引号的单个 `|`；`||` 不算管道）。 */
+function firstPipelineSegment(text: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '|') {
+      if (text[i + 1] === '|') {
+        i++;
+        continue;
+      }
+      return text.slice(0, i);
+    }
+  }
+  return text;
+}
+
+/** 词法单元：空白切分并去掉成对引号（只用于定位运行时与脚本参数）。 */
+function commandTokens(segment: string): string[] {
+  return segment.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
+}
+
+/** 相对路径按目录前缀拼成归一化路径；`..` 与重复斜杠折叠。 */
+function resolveRelative(dir: string, rel: string): string {
+  if (!rel || rel.startsWith('/')) return rel;
+  if (!dir) return rel;
+  const parts: string[] = [];
+  for (const piece of `${dir.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}`.split('/')) {
+    if (!piece || piece === '.') continue;
+    if (piece === '..') parts.pop();
+    else parts.push(piece);
+  }
+  return `/${parts.join('/')}`;
+}
+
+/**
+ * 验证命令签名（2026-12-25 复测）：同一份脚本换个写法就绕过了守卫——
+ * `node game/verify.mjs`（workdir=工作区）与 `cd .../game && node verify.mjs 2>&1 | tail -40`
+ * 在字面上完全不同，实际跑的是同一个文件。签名把 `cd` 前缀折叠进脚本路径、
+ * 切掉管道右侧与 `2>&1` 这类重定向，只留下「哪个运行时跑哪个脚本」这个事实。
+ */
+export function normalizeVerificationCommand(command: string, workdir?: string): string {
+  const raw = stripHeredocBodies(command).replace(/\r/g, ' ').trim();
+  if (!raw) return '';
+  let dir = (workdir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  let body = '';
+  for (const piece of raw.split(/\s*&&\s*|\s*;\s*/)) {
+    const segment = piece.trim();
+    if (!segment) continue;
+    const cd = /^(?:cd|pushd)\s+(.+)$/.exec(segment);
+    if (cd) {
+      const target = cd[1]!.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/\/+$/, '');
+      if (target.startsWith('/')) dir = target;
+      else if (dir) dir = resolveRelative(dir, target);
+      continue;
+    }
+    if (/^set\s+-o\s+pipefail$/.test(segment)) continue;
+    body = segment;
+  }
+  if (!body) return normalizeCommand(command);
+  const head = firstPipelineSegment(body)
+    .replace(/\s+\d?>&\d+/g, ' ')
+    .replace(/\s+\d?>>?\s*[^\s;&|]+/g, ' ')
+    .trim();
+  const tokens = commandTokens(head);
+  let i = 0;
+  while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
+  const runner = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
+    for (let j = i + 1; j < tokens.length; j++) {
+      const arg = tokens[j]!;
+      if (arg.startsWith('-')) continue;
+      if (SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/'))) {
+        tokens[j] = resolveRelative(dir, arg.replace(/\\/g, '/'));
+      }
+      break;
+    }
+  }
+  return tokens.join(' ');
 }
 
 export interface RepeatVerificationDecision {
@@ -105,14 +211,19 @@ function verificationCommandOf(
 ): string {
   if (toolBaseName(toolName) !== 'execute_command' || !rawArgs) return '';
   let command = '';
+  let workdir: string | undefined;
   try {
-    const parsed = JSON.parse(rawArgs) as { command?: unknown };
-    if (typeof parsed.command === 'string') command = normalizeCommand(parsed.command);
+    const parsed = JSON.parse(rawArgs) as { command?: unknown; workdir?: unknown; cwd?: unknown };
+    if (typeof parsed.command === 'string') command = parsed.command;
+    if (typeof parsed.workdir === 'string') workdir = parsed.workdir;
+    else if (typeof parsed.cwd === 'string') workdir = parsed.cwd;
   } catch {
     return '';
   }
-  if (!command) return '';
-  return isProjectVerification(command) || isVerificationScriptCommand(command) ? command : '';
+  if (!command.trim()) return '';
+  const normalized = normalizeCommand(command);
+  if (!isProjectVerification(normalized) && !isVerificationScriptCommand(normalized)) return '';
+  return normalizeVerificationCommand(command, workdir);
 }
 
 /**
@@ -262,6 +373,8 @@ export function createVerificationReuseGuard(
     try {
       const parsed = JSON.parse(rawArgs) as { path?: unknown };
       if (typeof parsed.path !== 'string' || !parsed.path.trim()) return null;
+      // 只改校验脚本不改变被测代码：不计入输入指纹，也不清复用拒绝计数。
+      if (isVerificationScriptPath(parsed.path)) return null;
       return { path: parsed.path.trim().replace(/\\/g, '/'), content: rawArgs };
     } catch {
       return null;
@@ -310,7 +423,7 @@ export function createVerificationReuseGuard(
       refusals.clear();
     },
     hasPassed(command) {
-      return passed.has(normalizeCommand(command));
+      return passed.has(normalizeVerificationCommand(command));
     },
   };
 }
@@ -371,7 +484,7 @@ export function createRepeatVerificationGuard(
       refusals.clear();
     },
     runCount(command) {
-      return runs.get(normalizeCommand(command)) ?? 0;
+      return runs.get(normalizeVerificationCommand(command)) ?? 0;
     },
   };
 }

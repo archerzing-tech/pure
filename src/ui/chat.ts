@@ -9361,6 +9361,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           // the outer catch so the interrupted-turn semantics stay untouched.
           if (gen !== this.generation || turnController.signal.aborted) throw err;
           console.error(`[turn] ${event.type} handler failed — event dropped, turn continues:`, err);
+          recordGuiDiagnostic(`[turn] ${event.type} handler failed — event dropped, turn continues: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
 

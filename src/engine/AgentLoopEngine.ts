@@ -15,7 +15,7 @@ import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/s
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
-import { createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
+import { createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
@@ -155,6 +155,19 @@ const READ_REPEAT_TOOLS = new Set([
 function isReadRepeatTool(name: string): boolean {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
   return READ_REPEAT_TOOLS.has(base);
+}
+/** 这次写入是不是只改了验证脚本本身（按文件名认）：不算产品代码改动，
+ *  重复验证计数与「已通过」指纹都不因它作废（2026-12-25 复测判例）。 */
+function isVerificationScriptWrite(toolName: string, argsJson: string | undefined): boolean {
+  const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
+  if (base !== 'write_file' && base !== 'edit_file') return false;
+  if (!argsJson) return false;
+  try {
+    const parsed = JSON.parse(argsJson) as { path?: unknown } | null;
+    return typeof parsed === 'object' && parsed !== null && typeof parsed.path === 'string' && isVerificationScriptPath(parsed.path);
+  } catch {
+    return false;
+  }
 }
 /** execute_command 的 background 调用是常驻服务（重启 dev server / 拉起 watcher
  *  都是合法意图）：不参与同回合重复短路——复用上一支的受理结果等于把「重起」
@@ -2266,22 +2279,35 @@ export class AgentLoopEngine {
           }
         }
         // 重复验证守卫：真写入/编辑发生才作废旧计数（代码变了，下一次验是首次）；
-        // 真执行过的验证命令计数加一。判定口径与拦截时一致（同一条命令）。
+        // 真执行过的验证命令计数加一（2026-12-25 复测：失败的重复跑同样计数——
+        // 旧口径只计成功，7 次失败重跑全漏网）。验证命令本身不改代码、只改校验
+        // 脚本也不算代码改动，都不作废计数。判定口径与拦截时一致（同一条签名）。
         if (repeatVerify) {
           for (const tr of toolResults) {
-            if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+            if (tr.engineRefusal || tr.synthetic) continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);
             const name = call?.function.name ?? tr.toolName;
-            if (name !== 'execute_command' && !isReadOnlyTool(name)) {
+            const args = call?.function.arguments;
+            if (name === 'execute_command') {
+              const command = commandFromArgs(args);
+              if (isProjectVerificationCommand(command) || isVerificationScriptCommand(command)) continue;
+              if (tr.result.success === true) {
+                repeatVerify.invalidate();
+                break;
+              }
+              continue;
+            }
+            if (!isReadOnlyTool(name) && tr.result.success === true) {
+              if ((name === 'write_file' || name === 'edit_file') && isVerificationScriptWrite(name, args)) continue;
               repeatVerify.invalidate();
               break;
             }
           }
-                  for (const tr of toolResults) {
-          if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
-          const call = toolCalls.find((c) => c.id === tr.toolCallId);
-          repeatVerify.observe(call?.function.name ?? tr.toolName, call?.function.arguments);
-        }
+          for (const tr of toolResults) {
+            if (tr.engineRefusal || tr.synthetic) continue;
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            repeatVerify.observe(call?.function.name ?? tr.toolName, call?.function.arguments);
+          }
         }
         // 验证卫生账：成功写/改的文件记入输入指纹；可信地通过的验证命令记下
         // 「已通过」；其它可能改树的成功操作（非验证 shell/写类工具）作废结论。
@@ -2293,7 +2319,7 @@ export class AgentLoopEngine {
             const name = call?.function.name ?? tr.toolName;
             const args = call?.function.arguments;
             if (name === 'write_file' || name === 'edit_file') {
-              verifyReuse.noteWrite(name, args);
+              if (!isVerificationScriptWrite(name, args)) verifyReuse.noteWrite(name, args);
               continue;
             }
             if (name === 'execute_command') {

@@ -2313,7 +2313,14 @@ fn write_file_impl(
         Ok(format!("Appended {} bytes to {} (file now {} bytes)", content.len(), path, total))
     } else {
         fs::write(&full, &content).map_err(|e| format!("write_file: {}", e))?;
+        let expected = content.as_bytes().len() as u64;
         let total = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        if total != expected {
+            return Err(format!(
+                "write_file: size mismatch after write (expected {} bytes, file on disk {} bytes): {}",
+                expected, total, path
+            ));
+        }
         Ok(format!("Wrote {} bytes to {} (file now {} bytes)", content.len(), path, total))
     }
 }
@@ -2516,10 +2523,17 @@ fn write_file_stream_inner_blocking(
         let evt = serde_json::json!({ "type": "progress", "written": total, "total": total });
         let _ = on_progress.send(evt.to_string());
     }
+    let on_disk = fs::metadata(&full).map(|m| m.len()).unwrap_or(total as u64);
+    if !append && on_disk != total as u64 {
+        return Err(format!(
+            "write_file: size mismatch after write (expected {} bytes, file on disk {} bytes): {}",
+            total, on_disk, path
+        ));
+    }
     Ok(if append {
-        format!("Appended {} bytes to {} (file now {} bytes)", total, path, fs::metadata(&full).map(|m| m.len()).unwrap_or(total as u64))
+        format!("Appended {} bytes to {} (file now {} bytes)", total, path, on_disk)
     } else {
-        format!("Wrote {} bytes to {} (file now {} bytes)", total, path, total)
+        format!("Wrote {} bytes to {} (file now {} bytes)", total, path, on_disk)
     })
 }
 
@@ -5223,7 +5237,10 @@ async fn execute_command(
         } else {
             let mut c = silent_child_tokio(TokioCommand::new("sh"));
             c.arg("-c");
-            c.arg(&command);
+            // pipefail：管道里左侧命令失败时把退出码传出来（2026-12-25 复测：
+            // `node verify.mjs 2>&1 | tail -30` 让 tail 的 0 掩盖了失败）。用
+            // `2>/dev/null || true` 兼容不支持 pipefail 的 /bin/sh。
+            c.arg(format!("set -o pipefail 2>/dev/null || true; {}", command));
             c
         };
         #[cfg(windows)]
@@ -6469,8 +6486,12 @@ fn spawn_shell_command(
             c
         }
     };
+    // 非 sandbox 的 sh -c 分支：命令在这里作为 -c 的参数传入；sandbox 分支
+    // 的 argv 已含完整命令，不再追加（否则会多一个孤儿参数）。
     #[cfg(not(windows))]
-    cmd.arg(command);
+    if !sandbox_arg_enabled(workspace, sandbox) {
+        cmd.arg(format!("set -o pipefail 2>/dev/null || true; {}", command));
+    }
     // A Finder-launched app inherits a minimal PATH; inject the extended
     // probe PATH so `node` / `bun` / `python3` / nvm / Homebrew commands
     // actually resolve (see probe_extra_path_dirs).
