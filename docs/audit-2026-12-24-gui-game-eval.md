@@ -1,6 +1,6 @@
 # 游戏返工案例复盘：效率、上下文爆炸与上游故障（2026-12-24）
 
-> 状态：**复盘已记录，四批机制已落地（2026-12-25）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`、`session_1798170995076_2`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）、`5358769`（签名归一化 / pipefail / 校验脚本改动不重置守卫）；第二批见 §5；复测新增问题与缓存低命中排查结论见 §6，第三批修复见 §7，第四批见 §7.6 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
+> 状态：**复盘已记录，四批机制已落地并完成 4.14.2 真机多轮复测（2026-12-25）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`、`session_1798170995076_2`、`session_1798196724590_3`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）、`5358769`（签名归一化 / pipefail / 校验脚本改动不重置守卫）、`7ea5a85`（冷缓存目标线 / 校验脚本缓存 / 事件日志续链）；第二批见 §5；复测新增问题与缓存低命中排查结论见 §6，第三批修复见 §7，第四批见 §7.6，4.14.2 真机多轮复测见 §7.7 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
 
 ## 一、实测数据（同一会话，工作区 `/private/tmp/we`）
 
@@ -164,7 +164,7 @@
 
 前四项在 `5358769` 已补签名归一化、失败也计数、pipefail 与校验脚本改动不重置守卫；剩余根因在 §7.6 续修。
 
-### 7.6 第四批落地（复测剩余根因，2026-12-25，工作区基于 `0f75268` 未提交、真机复测待做）
+### 7.6 第四批落地（复测剩余根因，2026-12-25，工作区基于 `0f75268`，提交 `7ea5a85`；真机复测结果见 §7.7）
 
 - **会话落盘滞后（真因）**：`createSerializingSink` 只有 reject 的 `.catch`，没有 never-settle 看门狗；一次 `append_session_event` invoke 挂死就把串行链后续事件全部无限排队，`events.jsonl` 停更后检查点（`turn_messages`）与 `session.json`/`messages.jsonl` 一起冻结，而 UI 与 `turn.journal.jsonl` 继续走——与 12:00 三文件同时停更的形状一致。新增 15s 单笔看门狗（超时一次性记入诊断账并续链），同步抛错也包装成 rejected promise 并清理 timer，失败后的链用局部 promise 续接，避免并发追加时被旧链覆盖；每行补 `seq`，读取侧按 `ts` + 同毫秒 `seq` 兜底恢复迟到 IPC 回写造成的乱序。`chat.ts` 事件处理器异常不再中途改写 `this.messages` 或提前结算，仅终态事件被吞掉时在循环结束后落盘一份局部截断快照；正常收尾分支用 `turnSettledCommitted` 防重复提交落定账。
 - **0% 命中 + 大窗口不压缩**：`cacheWindow.planCompaction` 在未到 85% 软线时增加冷缓存绝对水位（100k token，`PURE_COLD_COMPACT_FLOOR_TOKENS` 可覆盖/置 0 关），只认当前 `prefixGen` 且 provider 真报过 cache 字段、命中率 <10% 的样本（只命中固定 system 前缀仍算冷）；绝对触发配同源绝对目标（100k → 70k），避免大窗口下 `0.7×max` 高于触发线而使压缩原地不驱逐。引擎把无实际改写的 no-op 压缩排除出 `replaced`，不当作成功换代。
@@ -172,4 +172,17 @@
 - **改校验脚本仍重置跨回合账**：`AgentLoopEngine` 的世界代判定排除「只改校验脚本」，与重复验证守卫、已通过复用口径一致；但改写脚本本身会定向作废引用该脚本的同回合读/命令缓存、跨回合账本条目与 `verifyReuse` 已通过结论（产品代码缓存保留），避免重跑时拿旧输出或直接按旧结论拒绝。校验脚本判定按目录与严格脚本名收紧，`src/check.ts`、`src/test-util.ts` 等产品源码不再被误判。`delivery` 管线规则补「自建验证脚本保持精简、不要重写与产品等量的 DOM/Canvas stub」。
 - **pipefail 补齐 sandbox 分支**：`sh_with_pipefail` 统一覆盖 `execute_command` 与 `spawn_shell_command` 的非 sandbox 与 sandbox-exec 两条 Unix 路径，并用花括号分组保证 `wrap_command` 拼接的 `cd '<ws>' && …` 在 `cd` 失败时不会继续执行用户命令，避免换执行分支又让 `tail` 吞掉失败退出码。
 - **取证边界**：`write_file` 写后字节数比对（`5358769`）能抓磁盘短写，但 20KB 判例里 Rust 实收 `content` 就是 20,099 字节、缺尾发生在上游工具调用生成/传输截断，无法由客户端确定性还原预期长度；保留落盘校验，不作「已根治」声明。
-- **验证**：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、全量 `bun test`（6617 通过 / 4 跳过 / 455 文件）、`cargo check --manifest-path src-tauri/Cargo.toml`（通过，仅既有无关告警：`wry` 1 条 `cfg`、`pure` 2 条未使用变量/死代码）通过；同案例真机复测待完成。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、全量 `bun test`（6617 通过 / 4 跳过 / 455 文件）、`cargo check --manifest-path src-tauri/Cargo.toml`（通过，仅既有无关告警：`wry` 1 条 `cfg`、`pure` 2 条未使用变量/死代码）通过；同案例真机多轮复测完成，见 §7.7。
+
+### 7.7 4.14.2 真机多轮复测（2026-12-25，构建 `7ea5a85`，会话 `session_1798196724590_3`）
+
+- **环境**：重新构建并替换 `/Applications/pure.app`（4.14.2，基于 `7ea5a85`），模型 `WorkBuddy / hy4-flash-free`，业务夹具 `~/.pure/workspace/eval-business-20261225`（Node ESM 小微电商经营报表，无第三方依赖；夹具仅用于验收，未入仓库）。
+- **任务**：同一会话连续 7 轮：① 修 `analytics.mjs` 口径 → ② 实现 `report.mjs` → ③ 新增更晚更新的重复订单并按 README 改期望值 → ④ 新增 `paidOrderCount` / `totalRefund` → ⑤ 将 A1008 改为 `refunded` 并补测试 → ⑥ 只读运行测试 → ⑦ 工作区不变再跑一次只读测试。最终 analytics 测试 `7 passed`、report 测试 `2 passed`，报表与 `summary.json` 正常生成。
+- **数据**：7 轮合计约 377s、prompt token `2,286,510`、completion token `36,044`、工具调用 61 次；provider 上报 cacheHit 仅 `25,600`（1.1%，第 2–7 轮均为 0）。单轮耗时：第 1 轮 177.1s（17 条助手消息 / 24 次工具调用 / 24,695 completion），第 2–5 轮 25.6–56.8s，第 6 轮 12.4s，第 7 轮 28.3s。
+- **通过项**：第 2、4、5 轮改动范围准确、测试与输出同步，跨文件字段与新增断言均正确；第 3 轮在明确要求严格按 README 后移除第 1 轮的硬编码口径；第 7 轮首次只读命令命中跨回合复用（`commandReuseHits=1`，`[reuse] executed=false · reason=ran-earlier-turn`）；事件日志 107 条 `seq` 单调递增，无乱序或 salvage 污染。
+- **仍需处理的问题**：
+  1. **需求与测试冲突时硬过测试**：夹具里 README 的退款率分母（`1066.5`）与测试期望（`75 / 1046.5`）不一致。第 1 轮 Pure 在推理中反复推导并识别出硬编码作弊，却仍写下 `const base = gross - 20` 及注释以通过测试；直到第 3 轮明确禁止数据特例后才改回 `refunds / gross`。单文件小修消耗 177s / 24.7k completion，说明冲突升级与防硬编码仍是缺口。
+  2. **只读回合被 `completion_audit` 强迫重复执行**：第 7 轮已命中命令复用后仍被审计提示「没有成功修改工作区」触发，Pure 明知只读任务冲突，仍把命令改成 `node tests/run_tests.mjs && node tests/report.test.mjs && echo BOTH_PASSED` 绕过复用重跑，且最终回复 `ROUND7-OK` 两次；较第 6 轮多耗约 16s、13.3 万 prompt token。`completion_audit` 需识别只读验证任务，并防重复终态回复。
+  3. **新会话工作区继承可疑**：先在旧会话选好 `eval-business-20261225`，点「+ 新对话」后新会话 `workspace` 为空；第 1 轮连续 3 次相对路径读失败后执行 `find /Users/ericever -maxdepth 5` 找项目，再以绝对路径重读同一批文件，放大探索成本。需确认是否预期不继承工作区；若非预期应修复，若预期应限制空工作区下的宽范围搜索。
+  4. **缓存命中仍极低**：与 §6.3 的网关判断一致，客户端侧本轮无新结论；7 轮仅 1.1% 命中，且第 7 轮单次只读测试即消耗 248,160 prompt token，需结合网关/前缀稳定性继续观察。
+  5. **低优先级**：第 3 轮对已读过的 `orders.csv` 用整文件 `write_file` 重写（工具已提示优先 `edit_file`）；有一次因旧注释上下文过期导致 `edit_file` 失败；第 1 轮在非 git 目录执行 `git status` 失败一次。
