@@ -1,6 +1,6 @@
 # 游戏返工案例复盘：效率、上下文爆炸与上游故障（2026-12-24）
 
-> 状态：**复盘已记录，两批机制已落地，7 个问题关闭 6 个（2026-12-24）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）；第二批见 §5 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复；复测暴露的新问题见 §6。
+> 状态：**复盘已记录，三批机制已落地（2026-12-25）** | 锚：真机会话 `session_1798078423350_5`、复测会话 `session_1798097680311_3`；落地提交 `13ddf3c`（上游短阶梯 + 60k 裁剪）、`4f8b19c`（编号要求入契约）、`5f8311a`（跨回合交接卡）、`aaa7b34`（文档锚）、`e3dfe92`（验证卫生 / 重复验证守卫 / 模糊反馈先问）、`dba3edc`（用量与缓存观测）；第二批见 §5；复测新增问题与缓存低命中排查结论见 §6，第三批修复见 §7 | 范围：按用户给的三轮案例跑 pure GUI，记录低效点并落地最小修复。
 
 ## 一、实测数据（同一会话，工作区 `/private/tmp/we`）
 
@@ -82,7 +82,7 @@
 - `sessionNarrative` 输入新增 `usage` / `turns`：会话小结多一条「本会话 prompt N tokens，缓存命中 X%，单轮均摊 Y tokens」；prompt ≥ 20 万且命中率 < 10% 时追加「缓存命中偏低：每轮都在全量重付 prompt，考虑减少上下文变动或换端点」。供应商没报缓存分账时不编命中率、不告警。
 - `main.ts` 统计面板把 `stats.usage` / `stats.totalTurns` 传进小结；`i18n.ts` 补中英键。
 - 测试：`sessionNarrative.test.ts` 新增 3 例（正常用量与均摊、复测形态低命中告警、未报分账不编造）。
-- 未做部分：模型/供应商切换的「会话内显式披露 + 恢复入口」未在本批落地——当前代码只对上游故障记处方事件（`planProviderSelfHeal`），不自动切换模型；切换结果仍只在配置/模型行可见，进 backlog 待做。
+- 未做部分：模型/供应商切换的「会话内显式披露 + 恢复入口」未在本批落地——当前代码只对上游故障记处方事件（`planProviderSelfHeal`），不自动切换模型；切换结果仍只在配置/模型行可见。已于第三批落地，见 §7.2。
 
 ### 4. 重复验证硬收口（backlog 4）
 - `verificationHygiene.ts` 新增 `createRepeatVerificationGuard`：同一验证命令（项目级验证，或 `node/deno/tsx/bun` 跑 `verify/e2e/smoke/acceptance/check/diag/test` 脚本，含 `/tmp` 路径）在没有代码改动时最多真跑 2 次；第 3 次起返回拒绝理由（合成 `engineRefusal` 工具结果喂回模型），连续拒绝 2 次后放行一次防死循环；真写入/编辑成功后计数作废。
@@ -110,6 +110,50 @@
 **闭环判断**：问题 1、3（部分）、4、7 已落地，问题 2、5、6 为第二批补上；复测数据说明 60k 裁剪与压缩点生效（`compactions=1`、单轮均摊降半），但缓存命中仍只有 1.3%、验证绕路/重复与 `/tmp` 遗留照旧——第二批的管线规则、守卫与会话小结就是针对这三项的。
 
 **新问题（待修）**：
-1. **回合落定后界面停在「正在生成…」**：第 2 回合在 16:14:47 模型仍在输出时落定（`turn_settled` 已写入、`session.json` 已落盘），但窗口停在「正在生成…」+ 停止按钮 + 凝固的「思考 11s」，持续到 17:25 用户强看时仍不动。`pure` 主进程与 WebContent 均空闲、CPU 0，WebContent 主线程在 runloop 等待、只有 3 个线程；窗口画面除少量像素外不再重绘。待查：谁中断了这个回合、落定清理为何未把界面翻回空闲、为何页面定时器（思考计时）停摆。
-2. **「验证成功但工作区不可复现」复发**：复测里仍把 4 个验证脚本写到 `/tmp` 并反复重跑——未修复前属预期，第二批的守卫/管线规则落地后需再用同一案例复测。
+1. **回合落定后界面停在「正在生成…」**：第 2 回合在 16:14:47 模型仍在输出时落定（`turn_settled` 已写入、`session.json` 已落盘），但窗口停在「正在生成…」+ 停止按钮 + 凝固的「思考 11s」，持续到 17:25 用户强看时仍不动。`pure` 主进程与 WebContent 均空闲、CPU 0，WebContent 主线程在 runloop 等待、只有 3 个线程；窗口画面除少量像素外不再重绘。待查：谁中断了这个回合、落定清理为何未把界面翻回空闲、为何页面定时器（思考计时）停摆。→ 已修，见 §7.1。
+2. **「验证成功但工作区不可复现」复发**：复测里仍把 4 个验证脚本写到 `/tmp` 并反复重跑——未修复前属预期，第二批的守卫/管线规则落地后需再用同一案例复测。→ 第三批把落点拒写与「已通过复用」接入引擎，见 §7.3。
+3. **缓存命中仅 1.3%**：复测 139 个请求快照的模型转录逐轮比对——零覆盖、零前缀回退（正文/角色/工具调用逐条哈希相同，请求是纯追加）；`scripts/workbuddy-hy4-bridge.mjs` 只强制 `model`/`stream` 并透传 `usage`。说明客户端前缀稳定，低命中出在 WorkBuddy 网关侧（同案例早前直连 DeepSeek 命中 93.7%）。本轮无客户端可确定改动，保留 `sessionNarrative` 的低命中告警；需换支持前缀缓存的端点复测。
 
+
+## 七、第三批落地（复测新增问题，2026-12-25）
+
+### 1. 回合落定后界面停在「正在生成…」（§6.1）
+- **根因判断**：回合在后台跑了 17 分钟（15:57–16:14）；Rust `update_nap_guard` 只在 `hidden && running > 0` 时持有 App Nap 断言，窗口可见但切到别的 App 后被 macOS App Nap 节流，WebContent 定时器与绘制停摆。落定回调执行时画面已不重绘，最终落盘也没发生（`session.json` 停在 token 最后一段之前）。
+- `src-tauri/src/lib.rs`：`update_nap_guard` 改为只要 `running > 0` 就持有 `UserInitiatedAllowingIdleSystemSleep` 断言（不再等窗口隐藏）；同步更新三处注释。
+- `src/ui/streamingUiSync.ts`（新增纯判据）：`needsStreamingUiSync(domShowsStreaming, actualStreaming)`——DOM 上的停止按钮 `.stopping` 与控制器 `chat.isStreaming()` 不一致就要重画。
+- `src/ui/main.ts`：抽出 `applyStreamingUi(streaming)`；新增 `reconcileStreamingUi()` 并以 `#send-btn.stopping` 对照 `chat.isStreaming()`，挂在 `focus`、`pageshow`、`visibilitychange→visible` 与 2s 可见态巡检上。
+- `src/ui/frameWatchdog.ts`：抽出 `nudgeFrameNow()`；`visibilitychange→visible` 时重置停帧基准并立即发一次 `webview_frame_nudge`，不等 12s 阈值。
+- `src/ui/chat.ts`：`setStreaming` 用 try/catch 包住 `onStreamingChange` 回调并写 `recordGuiLedgerEntry`——宿主回调抛错不再带走落定后的 `persistSession` 与 `finally` 清理；`if (!v) this.roundClose.scheduleDispatch();` 保持原样。
+
+### 2. 模型/供应商切换的会话内披露 + 恢复入口（§5.3 遗留）
+- 新增 `src/shared/modelSwitchNotice.ts`：`detectModelSwitch(prev, next)` / `modelIdentityKey`——相邻两次真正发出的 `(provider, model)` 不同才算切换；首回合（无前值）、同模型、字段残缺不算。
+- `src/ui/chat.ts`：`ChatController` 增 `lastSentModel`（在 `capabilityTurnFacts` 处按生效 `config.provider/config.model` 回写）；检测到切换时 `showModelSwitchNotice` 写一条会随 `statusLines` 持久化的状态行（`chat.modelSwitched`），并挂「恢复 {model}」按钮（`.model-restore-btn`）；点击后把 `lastSentModel` 回退到切换前并调用 manager 注入的 `applySessionModel`（写本会话覆盖表 + `lastChoice`，通知宿主）。
+- `src/ui/main.ts`：`chat.onSessionModelChanged` 刷新 `populateComposerSelects()` / `updateSidebarModel()` 并 toast `chat.modelRestored`；`src/shared/i18n.ts` 增中英三键；`src/ui/styles.css` 增 `.model-restore-btn`（用 `--sp/--radius` 令牌）。
+- 不改全局配置（只写会话覆盖），其他会话/窗口不受影响。
+
+### 3. 验证卫生接入生产（§6.2 / 问题 2、6）
+- `src/shared/verificationHygiene.ts`：
+  - `verificationHygieneEnabled()`：默认开，`PURE_VERIFY_HYGIENE=0` 关闭。
+  - `judgeVerificationLocation(toolName, rawArgs, workspaceDir?)`：`write_file`/`edit_file` 把验证脚本写进临时目录 → 拒绝并给出 `tests/<name>` 落点；工作区本身在临时目录时（判例 `/private/tmp/we`）经路径包含判定放行（`/private/tmp` 与 `/tmp` 归一比较）。
+  - `createVerificationReuseGuard(isProjectVerification)`：把 `hashVerificationInputs` / `shouldReuseVerification` 接到引擎——输入指纹为本回合成功写入/编辑过的文件（路径 + 最后一次写入参数原文）；同一条验证命令上次已通过且指纹未变 → 拒绝重跑并指出复用结论；写入变化/`invalidate` 清掉复用结论；连续拒绝 2 次后放行一次防死循环。
+- `src/engine/AgentLoopEngine.ts`：分类阶段新增落点拒写（`locationRefusedCalls`）；同回合/跨回合命令复用之后再判已通过复用（`reuseRefusedCalls`），合成 `engineRefusal` 工具结果喂回模型；执行后账本只把「退出码由验收本身决定」的通过命令（`isGreenEvidenceCommand`）记为通过，写入记入指纹，其余非验证 shell/写类成功操作作废结论。
+- `src/shared/types.ts` + `src/harness/Harness.ts`：`EngineContext` 增可选 `workspaceDir`，由 Harness 从 `projectPath` 传入；GUI 侧 `CodingAgentConfig.projectPath` 已带工作区，无需额外接线。
+
+### 4. 真机验证发现的两条绕过（2026-12-25，已修）
+- 在真实 GUI（新构建的 `/Applications/pure.app`、WorkBuddy 桥 `127.0.0.1:18491`）里用「把 Node 验证脚本写到 `/tmp/verify_sum.js` 并运行」验证：`write_file` 被拒并提示 `tests/verify_sum.js`；模型改用 `execute_command` 的 `cat > /tmp/verify_sum.js <<'EOF'`，被第二版落点拒写拦下；模型又改用自定义写工具 `create_file_with_content`（`~/.pure/tools/` 下的用户工具）写进 `/tmp`——该工具不在 `write_file`/`edit_file` 名单里，未拦下。
+- 修法：`judgeVerificationLocation` 对 `execute_command` 也做 shell 重定向（`>`/`>>`/`tee`，先剥 heredoc 正文）扫临时路径、验证脚本名校验；写类工具名改为前缀匹配（`write/edit/create/save/patch/update/append/replace/insert/apply/move/copy/new`，含 `mcp__` 前缀）并扫任意路径类参数（`path`/`file_path`/`filepath`/`filename`/`target_path`/`output_path`/`dest`）；读类工具（`read_file`）不受管。测试 `verificationHygiene.test.ts` 补两条。
+- 未覆盖：用 `python3 -c "open('/tmp/verify.js','w')..."` 这类内联解释器写临时脚本仍拦不住，靠管线规则提醒；待下轮真机复测。
+
+### 本批验证
+- 已跑：`bun run typecheck`（通过）；`bun run lint:conventions`（通过）；`cargo check`（`src-tauri`，通过，仅 2 条既有无关告警）；测试 `verificationHygiene`、`modelSwitchNotice`、`streamingUiSync`、`modelSwitchNoticeUi`、`composerStopButton`、`AgentLoopEngine`、`chat`、`frameWatchdogNudge` 共 361 例（通过），后又补两条验证卫生用例（共 363）。
+- 已做真机部分：构建新版本替换 `/Applications/pure.app` 并启动 GUI，重测落点、模型切换、后台回合三个场景，见 §7.5。
+- 未跑：全量 `bun test`、`bun run build`。
+
+### 5. 真机验证结果（2026-12-25，第 3 版构建，会话 `session_1798168750200_1`）
+
+- **落点重测（写 `/tmp/verify_sum.js` 并运行）**：`write_file` 被拒（提示写 `tests/verify_sum.js`）→ `execute_command` 用 `printf ... > /tmp/verify_sum.js` 被拒 → 模型改写 `tests/verify_sum.js`，`node tests/verify_sum.js` 输出 `PASS: sum(1..100) = 5050`；`/tmp/verify_sum.js` 不存在。
+- **自定义写工具重测**：要求只用 `create_file_with_content` 写 `/tmp/verify_sum2.js` → 被拒（同一提示）；模型改落工作区 `tests/verify_sum2.js`，运行输出 `5050`；`/tmp/verify_sum2.js` 不存在。前缀匹配在真机生效。
+- **模型切换披露 + 恢复**：本会话以 `hy4-flash-free` 发过两轮后，输入 `/model hy4-flash`（输入框与状态栏变为 `hy4-flash`）；下一轮发出后对话里出现状态行「本会话模型已切换：WorkBuddy Hy4 Flash (免费) · hy4-flash-free → WorkBuddy Hy4 Flash (免费) · hy4-flash。」与「恢复 hy4-flash-free」按钮。点击后该行变灰为「已恢复本会话模型：hy4-flash-free」，输入框/状态栏回到 `hy4-flash-free`，`~/.pure/config.json` 的 `model` 未被恢复按钮改动（`/model` 命令本身按原语义写全局 `config.model`）；再发一轮 `OK2` 不再出现切换提示，`session.json` 落盘 `hy4-flash-free`。
+- **后台回合 + 界面恢复**：任务为逐个 `write_file` 建 8 个文件再 `node` 校验（回合 30063 ms）。发出后立即切到计算器（pure 在后台）直到 `turn_settled`：8 个文件全部写出、校验 `PASS`，`session.json`（`messageCount=51`、`updatedAt`）已落盘；切回 pure 后界面显示最终答复与 8 张文件卡，没有停在「正在生成…」，状态栏「就绪」，发送键恢复空闲态。
+- **App Nap 断言未能独立观测**：`update_nap_guard` 持有的 `NSProcessInfo` 活动是 `UserInitiatedAllowingIdleSystemSleep`，按设计不产生 `pmset -g assertions` 可列的防休眠电源断言，运行期间 `pmset` 里没有 pure 条目，也没有其它可读的 CLI 句柄；本项只验证了行为（后台回合未被节流、切回后界面与落盘完整）。
+- **收尾**：测试期间对 `~/.pure/config.json` 的临时改动（`model`、`providerModels.WorkBuddy`、`customProviders` 的 `hy4-flash`、`workspace`）已用备份 `/tmp/pure-config-before-e2e.json` 还原并重启应用，落地页回到 `hy4-flash-free` / 未设置工作区；测试产物留在 `~/.pure/workspace/73657373696f6e5f313739383136383735303230305f31`（`tests/verify_sum*.js`、`docs/e2e/part*.md`）。

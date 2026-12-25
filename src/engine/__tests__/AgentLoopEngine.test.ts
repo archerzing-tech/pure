@@ -2979,6 +2979,57 @@ describe('AgentLoopEngine', () => {
     expect(results[2]!.payload.notes?.[0]?.raw).toContain('reason=ran-this-turn');
   });
 
+  it('refuses writing a verification script into a temp path and points at tests/ (2026-12-24 audit)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([WRITE_FILE_TOOL]);
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'write_file', toolArgs: JSON.stringify({ path: '/tmp/e2e_dungeon.js', content: 'x' }) }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [WRITE_FILE_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-temp-verify', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    expect(adapter.executions).toHaveLength(0);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('tests/e2e_dungeon.js');
+  });
+
+  it('refuses re-running a verification that already passed on the same written inputs (2026-12-24 audit)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const writeSame = JSON.stringify({ path: 'game/index.html', content: 'A' });
+    const verify = JSON.stringify({ command: 'node tests/e2e.js' });
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'write_file', toolArgs: writeSame }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        // 同内容重写：世界代变了（同回合命令缓存作废），但输入指纹与通过时相同。
+        [{ toolName: 'write_file', toolArgs: writeSame }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-reuse-verify', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    // write + verify + write 真执行；第二次 verify 被复用判据拦下。
+    expect(adapter.executions).toHaveLength(3);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+  });
+
   // 整文件读变体（2026-12-13 hy4 判例）：同回合 Get-Content -Raw 后接不同处理
   // 脚本、参数全异 → 同参复用全绕过；整读 4 次付 4 份上下文。按路径+世界代
   // 复用首读正文（whole-file-read-this-turn），分段读不进表。

@@ -21750,12 +21750,17 @@ struct TrayHandle(StdMutex<Option<tauri::tray::TrayIcon>>);
 struct TraySessions(StdMutex<Vec<TraySessionItem>>);
 
 // ═══ App Nap guard (2026-10-27 后台异步三小片) ═══
-// 窗口藏进托盘后，macOS 的 App Nap 会压低 WKWebView 的定时器节流上限
-// （auto-continue 的 1.2s 排程、收尾派发的 40ms 拍、流式渲染都住在 webview
-// JS 里）——「后台继续跑」就成了碰运气。藏窗且还有会话在跑时持一份
-// user-initiated activity 断言（UserInitiatedAllowingIdleSystemSleep：只免
-// App Nap，不拦系统息屏），窗口回前台或任务清空即释放。非 macOS 没有
-// App Nap，全是空操作。
+// macOS 的 App Nap 会压低 WKWebView 的定时器节流上限（auto-continue 的
+// 1.2s 排程、收尾派发的 40ms 拍、流式渲染都住在 webview JS 里）——「后台继续
+// 跑」就成了碰运气。只要还有会话在跑就持一份 user-initiated activity 断言
+// （UserInitiatedAllowingIdleSystemSleep：只免 App Nap，不拦系统息屏），任务
+// 清空即释放。非 macOS 没有 App Nap，全是空操作。
+//
+// 2026-12-24 复测判例：旧条件只认「窗口不可见 && 有任务」。窗口可见但被别的
+// App 遮住/用户切走时 App 照样会 Nap——那一轮后台跑了 17 分钟，思考计时停在
+// 11s、画面停在「正在生成…」，回合其实早已落定。App Nap 的判据本来就是
+// 「非前台 + 无可见内容更新 + 无 NSProcessInfo 断言」，所以断言必须跟着任务走，
+// 不能跟着窗口可见性走（NSAppSleepDisabled 不足为凭：真机多例证明 macOS 不认）。
 #[cfg(target_os = "macos")]
 struct NapToken(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
 // SAFETY：activity token 是 NSProcessInfo 颁发的透明句柄，beginActivity/
@@ -21776,13 +21781,9 @@ fn update_nap_guard(app: &tauri::AppHandle) {
     {
         use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
         let running = app.state::<TraySessions>().0.lock().map(|s| s.len()).unwrap_or(0);
-        let hidden = app
-            .get_webview_window("main")
-            .map(|w| !w.is_visible().unwrap_or(true))
-            .unwrap_or(true);
         let guard = app.state::<NapGuard>();
         let Ok(mut slot) = guard.inner().0.lock() else { return };
-        if hidden && running > 0 {
+        if running > 0 {
             if slot.is_none() {
                 let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
                     NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
@@ -22112,8 +22113,8 @@ fn update_tray_sessions(
     if let Ok(mut slot) = mirror.0.lock() {
         *slot = sessions.clone();
     }
-    // 在跑任务集合变了就重算 Nap 断言：任务清空（藏窗时）要立刻放回去，
-    // 不能一直占着 user-initiated 名额。
+    // 在跑任务集合变了就重算 Nap 断言：任务清空要立刻放回去，不能一直占着
+    // user-initiated 名额。
     update_nap_guard(&app);
     // The menu is rebuilt WHOLESALE on every push — menu items belong to
     // their menu, so the static entries (显示 / 退出) are recreated here too
@@ -22195,7 +22196,8 @@ fn show_all_windows(app: &tauri::AppHandle) {
             });
         }
     }
-    // 回到前台，App Nap 断言不再需要。
+    // 回到前台时重算 Nap 断言（任务还在跑就继续持有——断言跟任务走，不跟
+    // 窗口可见性走）。
     update_nap_guard(app);
 }
 

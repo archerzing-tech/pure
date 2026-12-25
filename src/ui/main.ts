@@ -83,6 +83,7 @@ import { loadDeferredStyles } from './deferredStyles';
 import { invoke } from '@tauri-apps/api/core';
 import { createErrorLedger, setGuiLedgerSink } from './errorLedger';
 import { startFrameWatchdog } from './frameWatchdog';
+import { needsStreamingUiSync } from './streamingUiSync';
 import { renderSessionNarrative } from './statsNarrative';
 import { buildSessionNarrative } from '../shared/sessionNarrative';
 
@@ -376,7 +377,7 @@ onRunningSessionsChanged(() => {
   sessionSidebar?.refreshIdle();
 });
 
-chat.onStreamingStateChange((streaming) => {
+function applyStreamingUi(streaming: boolean): void {
   document.querySelectorAll<HTMLButtonElement>('.undo-write-btn, .compact-context-btn').forEach((button) => {
     button.disabled = streaming;
   });
@@ -425,6 +426,36 @@ chat.onStreamingStateChange((streaming) => {
     syncTurnVariantBar(); // 流式落：新回合若有变体账（重生成完成）条就回来
     updateContextPanelStage(false);
   }
+}
+
+chat.onStreamingStateChange(applyStreamingUi);
+
+// 流式 UI 对账（2026-12-24 复测判例）：回调是唯一的翻转点，漏一拍（页面在后台
+// 被节流/挂起、回调抛错、控制器切换）界面就停在「正在生成…」+ 停止按钮。停止
+// 按钮的 .stopping 是 DOM 侧的当前呈现，chat.isStreaming() 是唯一事实源；两者
+// 不一致就重画。回前台/重新获得焦点立即对账（此时画面也最可能停在旧帧），
+// 另有一拍低速巡检兜住留在窗口里的漂移。
+function reconcileStreamingUi(): void {
+  const btn = document.getElementById('send-btn');
+  if (!btn) return;
+  const actual = chat.isStreaming();
+  if (needsStreamingUiSync(btn.classList.contains('stopping'), actual)) applyStreamingUi(actual);
+}
+window.addEventListener('focus', reconcileStreamingUi);
+window.addEventListener('pageshow', reconcileStreamingUi);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') reconcileStreamingUi();
+});
+window.setInterval(() => {
+  if (document.visibilityState === 'visible') reconcileStreamingUi();
+}, 2000);
+
+// 模型切换披露的「恢复」落地后（2026-12-24 审计 backlog）：会话覆盖表已写回，
+// 刷新选择器与侧栏/上下文档，并给一声 toast 确认。
+chat.onSessionModelChanged((_provider, model) => {
+  populateComposerSelects();
+  updateSidebarModel();
+  showToast(t('chat.modelRestored', '已恢复本会话模型：{model}').replace('{model}', model));
 });
 
 function onConfigSaved() {

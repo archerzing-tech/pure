@@ -15,6 +15,11 @@ export function repeatVerificationEnabled(): boolean {
   return typeof process === 'undefined' || process.env?.PURE_REPEAT_VERIFY !== '0';
 }
 
+/** 验证卫生开关：默认开，PURE_VERIFY_HYGIENE=0 关闭（验证脚本落点拒写 + 已通过复用）。 */
+export function verificationHygieneEnabled(): boolean {
+  return typeof process === 'undefined' || process.env?.PURE_VERIFY_HYGIENE !== '0';
+}
+
 /** 同一验证命令在无代码改动时最多真跑几次（第 3 次起开始拦）。 */
 export const MAX_IDENTICAL_VERIFICATION_RUNS = 2;
 /** 连续拒绝上限：模型坚持时放行一次，避免死循环。 */
@@ -67,6 +72,8 @@ export function shouldReuseVerification(previous: VerificationOutcome | undefine
 /** 自建验证脚本命令（含 /tmp 下的诊断脚本）：node/deno/tsx/bun 跑一个带
  *  verify/e2e/smoke/acceptance/check/diag/test 名字的脚本文件。 */
 const SCRIPT_VERIFICATION = /(?:^|\/)(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+/** 验证脚本文件名（用于落点判定：只有验证脚本才管落点，普通临时文件不管）。 */
+const VERIFICATION_SCRIPT_NAME = /^(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
 
 export function isVerificationScriptCommand(command: string): boolean {
   const text = command.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
@@ -85,6 +92,227 @@ function normalizeCommand(command: string): string {
 export interface RepeatVerificationDecision {
   refuse: boolean;
   message: string;
+}
+
+function toolBaseName(toolName: string): string {
+  return toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
+}
+
+function verificationCommandOf(
+  toolName: string,
+  rawArgs: string | undefined,
+  isProjectVerification: (command: string) => boolean,
+): string {
+  if (toolBaseName(toolName) !== 'execute_command' || !rawArgs) return '';
+  let command = '';
+  try {
+    const parsed = JSON.parse(rawArgs) as { command?: unknown };
+    if (typeof parsed.command === 'string') command = normalizeCommand(parsed.command);
+  } catch {
+    return '';
+  }
+  if (!command) return '';
+  return isProjectVerification(command) || isVerificationScriptCommand(command) ? command : '';
+}
+
+/**
+ * 验证脚本落点判据（2026-12-24 复测新增问题 2）：`write_file`/`edit_file` 把
+ * 验证脚本写进临时目录 → 拒绝，并给出工作区内的落点（`tests/`）。临时目录里的
+ * 验证脚本不可复现、还会遗留；只判写/改文件这一种确定性动作，shell 里重定向
+ * 写脚本的形态交回管线规则提醒，不在这里猜。
+ */
+/** macOS 的 `/tmp` 是 `/private/tmp` 的软链：比较包含关系前把两边归一。 */
+function canonicalPath(p: string): string {
+  const norm = p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm.replace(/^\/private\/tmp(?=\/|$)/, '/tmp').replace(/^\/private\/var(?=\/|$)/, '/var');
+}
+
+/** 目标路径在给定目录之内（含相等）——工作区本身落在临时目录时（判例的
+ *  `/private/tmp/we`）工作区内的验证脚本仍然可复现，不能当临时脚本拒。 */
+function pathInsideDir(filePath: string, dir: string | undefined): boolean {
+  if (!dir) return false;
+  const file = canonicalPath(filePath);
+  const root = canonicalPath(dir);
+  if (!file || !root) return false;
+  return file === root || file.startsWith(`${root}/`);
+}
+
+/** 去掉 heredoc 正文：正文是脚本内容，不是命令本身——只扫命令行上的重定向。 */
+function stripHeredocBodies(command: string): string {
+  const out: string[] = [];
+  let delim: string | null = null;
+  for (const line of command.split(/\r?\n/)) {
+    if (delim !== null) {
+      if (line.trim() === delim) delim = null;
+      continue;
+    }
+    out.push(line);
+    const m = line.match(/<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/);
+    if (m) delim = m[1]!;
+  }
+  return out.join('\n');
+}
+
+/** shell 命令里往临时目录落的验证脚本目标（重定向 `>`/`>>`、`tee`）。 */
+function shellTempVerificationRedirect(command: string): string[] {
+  const hits: string[] = [];
+  const head = stripHeredocBodies(command);
+  const re = /(?:>>?|tee(?:\s+-a)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(head)) !== null) {
+    // `2>&1` / `>&2` 是 fd 复制，不是文件路径。
+    if (m[0].includes('&') && !m[1] && !m[2] && !m[3]) continue;
+    const target = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!target || !isTemporaryPath(target)) continue;
+    const base = target.replace(/\\/g, '/').split('/').pop() ?? '';
+    if (VERIFICATION_SCRIPT_NAME.test(base)) hits.push(target);
+  }
+  return hits;
+}
+
+/** 写类工具名（含自定义 / MCP 工具，按名字前缀认）。 */
+const WRITE_LIKE_TOOL_NAME = /^(?:write|edit|create|save|patch|update|append|replace|insert|apply|move|copy|new)/i;
+/** 参数里可能装文件路径的字段名。 */
+const PATH_ARG_KEY = /^(?:path|file_?path|filepath|filename|target_?path|output_?path|dest(?:ination)?)$/i;
+
+function judgeTempVerificationPath(path: string, workspaceDir?: string): RepeatVerificationDecision {
+  if (!path || !isTemporaryPath(path)) return { refuse: false, message: '' };
+  if (pathInsideDir(path, workspaceDir)) return { refuse: false, message: '' };
+  const fileName = path.trim().replace(/\\/g, '/').split('/').pop() ?? '';
+  if (!VERIFICATION_SCRIPT_NAME.test(fileName)) return { refuse: false, message: '' };
+  const suggested = suggestVerificationScriptPath(fileName);
+  return {
+    refuse: true,
+    message: `Refused: a verification script written to a temp path will not be reproducible and leaves debris behind. Write it to \`${suggested}\` (relative to the workspace) instead of \`${path}\`, then run it from there — the workspace is the only place a verification artifact counts as part of the work.`,
+  };
+}
+
+export function judgeVerificationLocation(
+  toolName: string,
+  rawArgs: string | undefined,
+  workspaceDir?: string,
+): RepeatVerificationDecision {
+  if (!rawArgs) return { refuse: false, message: '' };
+  const base = toolBaseName(toolName);
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(rawArgs) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { refuse: false, message: '' };
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return { refuse: false, message: '' };
+  }
+  if (base === 'execute_command') {
+    if (typeof parsed.command !== 'string') return { refuse: false, message: '' };
+    // 实机补洞（2026-12-25）：write_file 拒掉 /tmp 后，模型用
+    // `cat > /tmp/verify.js <<'EOF'` 绕过——shell 重定向写验证脚本同样拒。
+    for (const hit of shellTempVerificationRedirect(parsed.command)) {
+      const decision = judgeTempVerificationPath(hit, workspaceDir);
+      if (decision.refuse) return decision;
+    }
+    return { refuse: false, message: '' };
+  }
+  // 写类工具（内置 write_file/edit_file 与自定义写工具，如实机里的
+  // create_file_with_content）把验证脚本写进临时目录同样拒。
+  if (base !== 'write_file' && base !== 'edit_file' && !WRITE_LIKE_TOOL_NAME.test(base)) {
+    return { refuse: false, message: '' };
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!PATH_ARG_KEY.test(key) || typeof value !== 'string') continue;
+    const decision = judgeTempVerificationPath(value, workspaceDir);
+    if (decision.refuse) return decision;
+  }
+  return { refuse: false, message: '' };
+}
+
+export interface VerificationReuseGuard {
+  /** 执行前判定：同一条验证命令上次已通过且写入输入未变 → 复用上次结论，不重跑。 */
+  judge(toolName: string, rawArgs: string | undefined): RepeatVerificationDecision;
+  /** 成功写入/编辑：更新输入指纹（按文件路径记最后一次写入的参数原文）。 */
+  noteWrite(toolName: string, rawArgs: string | undefined): void;
+  /** 执行后记账：可信地通过的验证命令记下「已通过」+ 当时输入指纹；失败则清掉已通过。 */
+  noteResult(toolName: string, rawArgs: string | undefined, passed: boolean): void;
+  /** 其它可能改树的操作（shell 非验证命令/写类工具）：作废所有「已通过」结论。 */
+  invalidate(): void;
+  /** 某条验证命令是否记着「已通过」（测试/观测用）。 */
+  hasPassed(command: string): boolean;
+}
+
+/**
+ * 回合级「验证通过结论复用」：把 hashVerificationInputs / shouldReuseVerification
+ * 接到生产（2026-12-24 复测新增问题 2）。输入指纹 = 本回合成功写入/编辑过的
+ * 文件（路径 + 最后一次写入的参数原文）。同一条验证命令上次已通过、指纹未变
+ * → 直接复用结论并拒绝重跑；模型坚持拒绝达到上限后放行一次，防死循环。
+ * 实例随一次 run 存活（与重复验证守卫同款回合级口径）；跨回合命令复用由
+ * 宿主 sessionReuse 账本负责。
+ */
+export function createVerificationReuseGuard(
+  isProjectVerification: (command: string) => boolean,
+): VerificationReuseGuard {
+  const writes = new Map<string, string>();
+  const passed = new Map<string, VerificationOutcome>();
+  const refusals = new Map<string, number>();
+
+  const fingerprint = (): string =>
+    hashVerificationInputs([...writes.entries()].map(([path, content]) => ({ path, content })));
+
+  const writeKey = (toolName: string, rawArgs: string | undefined): { path: string; content: string } | null => {
+    const base = toolBaseName(toolName);
+    if ((base !== 'write_file' && base !== 'edit_file') || !rawArgs) return null;
+    try {
+      const parsed = JSON.parse(rawArgs) as { path?: unknown };
+      if (typeof parsed.path !== 'string' || !parsed.path.trim()) return null;
+      return { path: parsed.path.trim().replace(/\\/g, '/'), content: rawArgs };
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    judge(toolName, rawArgs) {
+      const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
+      if (!command) return { refuse: false, message: '' };
+      const previous = passed.get(command);
+      if (!previous || !shouldReuseVerification(previous, fingerprint())) return { refuse: false, message: '' };
+      const refused = refusals.get(command) ?? 0;
+      if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
+        // 模型坚持要跑：放行一次并清掉复用记录，让它亲眼看到同一结果，避免拒绝循环。
+        refusals.delete(command);
+        passed.delete(command);
+        return { refuse: false, message: '' };
+      }
+      refusals.set(command, refused + 1);
+      const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
+      return {
+        refuse: true,
+        message: `Refused: \`${shown}\` already passed on this exact code and no files were written or edited since — it will produce the same result. Reuse that passing result. If something still needs fixing, save the change to the workspace first; otherwise stop calling tools and hand the work over with what you have.`,
+      };
+    },
+    noteWrite(toolName, rawArgs) {
+      const key = writeKey(toolName, rawArgs);
+      if (!key) return;
+      writes.set(key.path, key.content);
+      refusals.clear();
+    },
+    noteResult(toolName, rawArgs, passedEvidence) {
+      const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
+      if (!command) return;
+      if (passedEvidence) {
+        passed.set(command, { fingerprint: fingerprint(), passed: true });
+        refusals.delete(command);
+      } else {
+        passed.delete(command);
+      }
+    },
+    invalidate() {
+      passed.clear();
+      writes.clear();
+      refusals.clear();
+    },
+    hasPassed(command) {
+      return passed.has(normalizeCommand(command));
+    },
+  };
 }
 
 export interface RepeatVerificationGuard {
@@ -110,19 +338,8 @@ export function createRepeatVerificationGuard(
   const runs = new Map<string, number>();
   const refusals = new Map<string, number>();
 
-  const guardedCommand = (toolName: string, rawArgs: string | undefined): string => {
-    const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
-    if (base !== 'execute_command' || !rawArgs) return '';
-    let command = '';
-    try {
-      const parsed = JSON.parse(rawArgs) as { command?: unknown };
-      if (typeof parsed.command === 'string') command = normalizeCommand(parsed.command);
-    } catch {
-      return '';
-    }
-    if (!command) return '';
-    return isProjectVerification(command) || isVerificationScriptCommand(command) ? command : '';
-  };
+  const guardedCommand = (toolName: string, rawArgs: string | undefined): string =>
+    verificationCommandOf(toolName, rawArgs, isProjectVerification);
 
   return {
     judge(toolName, rawArgs) {

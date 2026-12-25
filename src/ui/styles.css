@@ -2315,6 +2315,20 @@ body.window-maximized .win-resize-zone { display: none; }
   animation: statusPulse 1.6s ease-in-out infinite;
 }
 
+/* 状态行内联动作（模型切换披露的「恢复」入口）：跟气泡同字号的小胶囊按钮。 */
+.model-restore-btn {
+  margin-left: var(--sp-4);
+  padding: 1px var(--sp-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.model-restore-btn:hover:not(:disabled) { border-color: var(--accent); }
+.model-restore-btn:disabled { opacity: 0.6; cursor: default; }
+
 /* 可展开的状态行（仓库骨架图）：摘要是引用气泡本身的那行字，关着的时候
    与普通状态行等高；展开的正文按等宽字体截断显示，不把一屏高的地图直接
    摊在对话里。 */

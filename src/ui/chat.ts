@@ -7,7 +7,7 @@ import { sanitizeInterruptedReason, isConfirmationReply, isExplicitContinuation 
 import { bindAssistantBubbleCopy, bindUserBubbleSelectAll, openUserImageViewer, renderUserImageAttachments, parseToolCallBuffer } from './chatBubbles';
 export { assistantBubbleTextForCopy, shouldCopyAssistantBubbleTarget, copyAssistantBubbleText, bindAssistantBubbleCopy, bindUserBubbleSelectAll, openUserImageViewer, renderUserImageAttachments, parseToolCallBuffer } from './chatBubbles';
 export { sanitizeInterruptedReason, isConfirmationReply } from './chatText';
-import { recordGuiDiagnostic } from './errorLedger';
+import { recordGuiDiagnostic, recordGuiLedgerEntry } from './errorLedger';
 import { planProviderSelfHeal, recordProviderHealEvent, takeProviderHealFacts } from '../shared/providerSelfHeal';
 import { takeCacheWindowDisclosure } from '../shared/cacheWindow';
 import { takeFailureStatusFacts } from '../shared/failureStatus';
@@ -16,7 +16,8 @@ import { takeSchemaQuarantineFacts } from '../shared/schemaQuarantineHeal';
 import { abortPaused, upgradeToHardStop, abortReenter } from '../shared/pauseSignal';
 import { settleWithin } from '../shared/timing';
 import { currentTimeContext, formatTimeContextLine } from '../shared/timeContext';
-import { defaultModelFor, baseURLFor, isDeepSeekFamily, customProviderFor, customBaseURL, customDefaultModel, isCustomKeyless, providerOverrideFor, providerDef, promptBudgetForProvider, imageGenEnabled, imageGenModelFor, estimatePromptTokens, estimateToolDefinitionTokens, resolveProviderProtocol, firstTokenHintTimeoutMs, resolveReasoningEffort, resolveAnthropicThinkingBudget, planThinkingOffExtraBody, type ReasoningEffortSetting } from '../shared/providers';
+import { defaultModelFor, baseURLFor, isDeepSeekFamily, customProviderFor, customBaseURL, customDefaultModel, customProviderLabel, isCustomKeyless, providerOverrideFor, providerDef, promptBudgetForProvider, imageGenEnabled, imageGenModelFor, estimatePromptTokens, estimateToolDefinitionTokens, resolveProviderProtocol, firstTokenHintTimeoutMs, resolveReasoningEffort, resolveAnthropicThinkingBudget, planThinkingOffExtraBody, type ReasoningEffortSetting } from '../shared/providers';
+import { detectModelSwitch, type ModelIdentity, type ModelSwitch } from '../shared/modelSwitchNotice';
 import { saveSession, loadLastSession, loadSession, flushSessionSaves, saveSessionStats, loadSessionStats, refreshSessionStatsFromDisk, addRunTurns, dedupeFileWrites, upsertFileWrite, limitConversationMessages, mergeSessionSnapshotMetadata, createSessionSnapshot, createSessionPlanProgressPersistence, createSessionTaskScriptPersistence, MAX_PERSISTED_MESSAGES, extractTitle, turnCheckpointGateMs, lastPersistedSnapshotBytes, lastSavedTranscript, type TranscriptDraft, type ToolExecMeta, type SessionSnapshotV2, type SessionSnapshot, type SessionEvent, type SessionStats, type TurnTiming, type PlanCardSnapshot, type SessionPlanProgressPersistence, type SessionTaskScriptPersistence, type StatusLineRecord } from './store';
 import { mergeTokenUsage, readDelegationUsage } from '../shared/usage';
 import { recordEndpointCacheOutcome } from '../shared/endpointCacheQuality';
@@ -1959,6 +1960,9 @@ export interface ChatControllerOptions {
   readWindowModelOverride?: () => { provider: string; model: string } | null;
   /** 首发定型写入口（manager 注入，幂等：表里已有条目则不写）。 */
   pinSessionModel?: (provider: string, model: string) => void;
+  /** 会话内模型恢复入口（manager 注入）：把指定 provider/model 写回本会话覆盖表，
+   *  并通知宿主刷新选择器/侧栏（2026-12-24 审计 backlog：切换披露的「恢复」按钮）。 */
+  applySessionModel?: (provider: string, model: string) => void;
 }
 
 // ── Agent activity host layout ──
@@ -2092,6 +2096,7 @@ export class ChatController {
   /** 窗口级模型覆盖读取口（manager 注入）：null = 未覆盖，回退全局 config。 */
   private readonly readWindowModelOverride: () => { provider: string; model: string } | null;
   private readonly pinSessionModel: (provider: string, model: string) => void;
+  private readonly applySessionModel?: (provider: string, model: string) => void;
   private messages: Message[] = [];
   private hasHistory = false;
   // Cross-turn complex-task workflow state. The plan and cursor survive the
@@ -2149,6 +2154,8 @@ export class ChatController {
   // W1b-4：上次实际发出的 provider::model。装配时对比出「模型切换」事件；
   // 只在请求真正装配时推进（改配置没发话不触发）。
   private lastSentModelKey?: string;
+  /** 上一回合真正发出的 provider/model（切换披露的对比基准，2026-12-24）。 */
+  private lastSentModel?: ModelIdentity;
   /** 四期 4b 分区化渲染器（worldStateRender.ts）：世界状态分区逐回合 diff，
    *  状态不变只发指针。控制器即会话作用域——每个会话自己的账，冷恢复/新建
    *  控制器自然重置；历史被压缩替换时显式 reset（见 preCompactedMessages
@@ -2591,6 +2598,7 @@ export class ChatController {
     this.viewActive = options.viewActive ?? true;
     this.readWindowModelOverride = options.readWindowModelOverride ?? (() => null);
     this.pinSessionModel = options.pinSessionModel ?? (() => {});
+    this.applySessionModel = options.applySessionModel;
     this.liveTranscript = new LiveTranscriptWindow({ root: this.transcriptHost, scrollRoot: this.scrollRoot() });
     this.wireFollowupChips();
     // 代理健康常态探测（期2 路由脑）：启动 + 每 5 分钟。幂等，多会话共享。
@@ -7524,6 +7532,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         lastSentModelKey: this.lastSentModelKey,
       });
       this.lastSentModelKey = capabilityTurn.currentKey;
+      // 模型/供应商切换披露（2026-12-24 审计 backlog）：相邻两次真正发出的模型
+      // 不同就在对话里明说并挂「恢复」入口；首回合无前值不提示。
+      const sentModel: ModelIdentity = { provider: config.provider, model: config.model };
+      const modelSwitch = detectModelSwitch(this.lastSentModel, sentModel);
+      this.lastSentModel = sentModel;
+      if (modelSwitch) this.showModelSwitchNotice(modelSwitch);
       // 仓库符号地图（2026-11-21）：只给动手类回合。问答轮不需要骨架；采集
       // 本身按清单指纹缓存，同一仓库首回合之后只是一次 list_files。
       // 验证入口与骨架图同一回合收集、并行跑：两者都走工具面，都不阻断回合
@@ -10481,6 +10495,35 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     return bubble;
   }
 
+  /** 会话内模型切换的状态行披露 + 「恢复」按钮（2026-12-24 审计 backlog）：
+   *  用户不知道这个会话换了模型时，至少有一条在对话里可回看的明说；点恢复
+   *  把本会话覆盖写回切换前的 provider/model。状态行文本随 statusLines 持久化。 */
+  private showModelSwitchNotice(sw: ModelSwitch): void {
+    const cfg = loadConfig();
+    const label = (id: ModelIdentity) =>
+      `${customProviderLabel(cfg?.customProviders, id.provider, cfg?.providerOverrides)} · ${id.model}`;
+    const text = t('chat.modelSwitched', '本会话模型已切换：{from} → {to}。')
+      .replace('{from}', label(sw.from))
+      .replace('{to}', label(sw.to));
+    const bubble = this.addStatusBubble(text, false, false, 'info');
+    if (!this.applySessionModel || typeof document === 'undefined') return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'model-restore-btn';
+    button.textContent = t('chat.modelRestore', '恢复 {model}').replace('{model}', sw.from.model);
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = t('chat.modelRestored', '已恢复本会话模型：{model}').replace('{model}', sw.from.model);
+      // 基准跟着回到切换前：否则恢复后的下一回合会再报一次同义的「切换」。
+      this.lastSentModel = { ...sw.from };
+      this.applySessionModel?.(sw.from.provider, sw.from.model);
+    });
+    bubble.appendChild(document.createTextNode(' '));
+    bubble.appendChild(button);
+  }
+
   // Fallback tool-result status bubble (no live tool row existed for this
   // call): render the tool name highlighted, matching .tool-row-name.
   private addToolStatusBubble(toolName: string, status: string, duration: number) {
@@ -10510,7 +10553,20 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
   private setStreaming(v: boolean) {
     this.streaming = v;
-    this.onStreamingChange?.(v);
+    // 流式 UI 回调是宿主回调，抛错不得带走收尾链（落定后的 persistSession、
+    // finally 里的 ownsTurn 清理都排在它后面）。2026-12-24 复测判例：界面停在
+    // 「正在生成…」时最容易怀疑的就是这里打断了收尾；兜住并进错误台账，界面
+    // 由 main.ts 的对账巡检拉回。
+    try {
+      this.onStreamingChange?.(v);
+    } catch (err) {
+      console.error('[turn] streaming UI callback failed:', err);
+      recordGuiLedgerEntry({
+        kind: 'error',
+        message: `streaming UI callback failed (streaming=${v}): ${err instanceof Error ? err.message : String(err)}`,
+        stack: err instanceof Error ? err.stack : undefined,
+      });
+    }
     // 空闲即扫除（2026-09-27 排队事故的第三层）：落到 false 是"回合结束"的
     // 权威时刻——以前只有 send() finally 末尾一处 scheduleDeferred，任何一段
     // 收尾代码先抛了（或被上位的 try 提前带走），排队任务的派发定时器就永远
@@ -10695,6 +10751,12 @@ export class SessionChatManager {
   private restoreDraftCb?: (text: string) => void;
   private activeSessionCb?: (sessionId: string) => void;
   private turnVariantsCb?: (reason: 'regenerated' | 'switched') => void;
+  private modelChangedCb?: (provider: string, model: string) => void;
+
+  /** 会话内模型切换披露的「恢复」落地后通知宿主刷新选择器/侧栏/toast。 */
+  onSessionModelChanged(fn: (provider: string, model: string) => void): void {
+    this.modelChangedCb = fn;
+  }
 
   /** Register the reap veto (taskQueue ownership check). */
   onReapGuard(fn: (sessionId: string) => boolean): void {
@@ -10886,6 +10948,11 @@ export class SessionChatManager {
         viewActive: false,
         readWindowModelOverride: () => this.sessionModelFor(sessionId),
         pinSessionModel: (provider, model) => this.pinSessionModelIfUnset(sessionId, provider, model),
+        applySessionModel: (provider, model) => {
+          this.sessionModels.set(sessionId, { provider, model });
+          this.lastChoice = { provider, model };
+          this.modelChangedCb?.(provider, model);
+        },
       });
       // Bind the fresh controller to the REAL session id (the constructor only
       // mints a placeholder) before it goes live, so persistence, stats and

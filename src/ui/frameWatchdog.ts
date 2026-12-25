@@ -28,6 +28,17 @@ export function shouldNudge(
   return deltaFrames === 0 && stalledMs >= FRAME_NUDGE_AFTER_MS && msSinceLastNudge >= FRAME_NUDGE_EVERY_MS;
 }
 
+/** 发一次原生重布局重绘请求（尽力而为；非 Tauri 环境静默跳过）。
+ *  帧停巡检与「回到前台」补拍共用同一条路。 */
+export function nudgeFrameNow(): void {
+  void (async () => {
+    try {
+      const core = await loadTauriCore();
+      await core?.invoke('webview_frame_nudge');
+    } catch { /* 尽力而为 */ }
+  })();
+}
+
 export function startFrameWatchdog(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
@@ -41,6 +52,17 @@ export function startFrameWatchdog(): void {
     requestAnimationFrame(raf);
   };
   requestAnimationFrame(raf);
+
+  // 回到前台补一拍（2026-12-24 复测判例）：页面在后台被系统节流/挂起时，
+  // 回合可能已经落定、DOM 已经翻面，画面却停在旧帧。回前台先重置停帧基准，
+  // 立刻发一次原生重绘请求，不等 12s 阈值（那时可能已经过了用户紧盯的窗口）。
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    lastFrames = frames;
+    stalledSince = 0;
+    lastNudgeAt = 0;
+    nudgeFrameNow();
+  });
 
   setInterval(() => {
     const visible = document.visibilityState === 'visible';
@@ -60,12 +82,7 @@ export function startFrameWatchdog(): void {
       const sinceLast = lastNudgeAt === 0 ? Number.MAX_SAFE_INTEGER : Date.now() - lastNudgeAt;
       if (!shouldNudge(deltaFrames, stalledMs, sinceLast)) return;
       lastNudgeAt = Date.now();
-      void (async () => {
-        try {
-          const core = await loadTauriCore();
-          await core?.invoke('webview_frame_nudge');
-        } catch { /* 尽力而为 */ }
-      })();
+      nudgeFrameNow();
       return;
     }
     if (stalledSince !== 0) {

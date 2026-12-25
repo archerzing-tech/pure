@@ -585,6 +585,9 @@ export interface EngineContext {
   workspaceConventions?: (
     paths: string[],
   ) => Promise<{ source: string; text: string }[]>;
+  /** 工作区根（可选）：验证脚本落点判定用——工作区本身落在临时目录时（判例的
+   *  `/private/tmp/we`），工作区内的验证脚本仍算可复现，不算临时脚本。 */
+  workspaceDir?: string;
   /** 本轮装配时已经跟着请求文本并入 system prompt 的下层约定源（与
    *  workspaceConventions 同一个 source 口径）。引擎把它们从注入里剔掉：
    *  同一份规则一轮只付一次 token，靠两条口子各说一遍等于白花钱。

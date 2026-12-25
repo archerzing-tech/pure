@@ -14,8 +14,8 @@ import { stripAllPatterns } from '../shared/schemaSanitize';
 import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/schemaQuarantineHeal';
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
-import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
-import { createRepeatVerificationGuard, repeatVerificationEnabled } from '../shared/verificationHygiene';
+import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
+import { createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
 import { completionAuditEnabled, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
@@ -690,6 +690,11 @@ export class AgentLoopEngine {
     // 改动时反复重跑只会得到同一结果——第 3 次起拦下并喂回拒绝理由。与上面
     // 绿门互补：绿门只认项目级验证且默认 off，这里默认开、认自建验证脚本。
     const repeatVerify = repeatVerificationEnabled() ? createRepeatVerificationGuard(isProjectVerificationCommand) : null;
+    // 验证卫生（2026-12-24 复测新增问题 2）：验证脚本只能落在工作区（写临时目录
+    // 直接拒并给 tests/ 落点）；已通过且输入未变的验证命令不重跑，复用上次结论。
+    // PURE_VERIFY_HYGIENE=0 可关。
+    const verifyHygiene = verificationHygieneEnabled();
+    const verifyReuse = verifyHygiene ? createVerificationReuseGuard(isProjectVerificationCommand) : null;
     // 回合级无进展（2026-11-21）：成功重复调用 / 连续无写入各提醒一次。
     // 阈值来自实测基线（shared/turnProgress.ts 头注释），只陈述事实。
     const progressWatch = turnProgressEnabled() ? createTurnProgressWatch() : null;
@@ -1693,6 +1698,8 @@ export class AgentLoopEngine {
         const executableCalls: typeof toolCalls = [];
         const greenRefusedCalls: typeof toolCalls = [];
         const repeatRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
+        const locationRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
+        const reuseRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
           else if (turnTruncated && !parsesAsJson(call.function.arguments)) truncatedCalls.push(call);
@@ -1700,9 +1707,15 @@ export class AgentLoopEngine {
           // 只看「这条命令是不是项目验收」这一确定性事实，不猜任务是否完成。
           else if (greenWatch?.judgeRerun(call.function.name, call.function.arguments).refuse) greenRefusedCalls.push(call);
           else {
-            const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
-            if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
-            else executableCalls.push(call);
+            // 验证脚本落点在重复守卫之前：写到 /tmp 的验证脚本先拒掉（给 tests/
+            // 落点），不进入后续任何判定与执行。
+            const location = verifyHygiene ? judgeVerificationLocation(call.function.name, call.function.arguments, ctx.workspaceDir) : null;
+            if (location?.refuse) locationRefusedCalls.push({ call, message: location.message });
+            else {
+              const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
+              if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
+              else executableCalls.push(call);
+            }
           }
         }
         const dedupedCalls: Array<{ call: (typeof toolCalls)[number]; key: string }> = [];
@@ -1788,6 +1801,14 @@ export class AgentLoopEngine {
               continue;
             }
           }
+          // 已通过且输入未变（2026-12-24 复测新增问题 2）：同回合/跨回合命令复用
+          // 先认（那会带着真实输出与 ran-this-turn 注回给模型）；到这一步仍是真
+          // 执行候选的验证命令，若上次已通过且写入指纹未变，就复用结论不重跑。
+          const reuse = verifyReuse?.judge(call.function.name, call.function.arguments);
+          if (reuse?.refuse) {
+            reuseRefusedCalls.push({ call, message: reuse.message });
+            continue;
+          }
           runKey = key;
           runAnchorId = call.id;
           toExecute.push(call);
@@ -1865,7 +1886,7 @@ export class AgentLoopEngine {
           yield { type: 'ToolResult', payload: refusal, timestamp: Date.now() };
         }
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
-        for (const { call, message } of repeatRefusedCalls) {
+        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...reuseRefusedCalls]) {
           const refusal: ExecutedToolResult = {
             toolCallId: call.id,
             toolName: call.function.name,
@@ -2256,10 +2277,33 @@ export class AgentLoopEngine {
               break;
             }
           }
+                  for (const tr of toolResults) {
+          if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+          const call = toolCalls.find((c) => c.id === tr.toolCallId);
+          repeatVerify.observe(call?.function.name ?? tr.toolName, call?.function.arguments);
+        }
+        }
+        // 验证卫生账：成功写/改的文件记入输入指纹；可信地通过的验证命令记下
+        // 「已通过」；其它可能改树的成功操作（非验证 shell/写类工具）作废结论。
+        // 「可信地通过」= 退出码由验收本身决定（管道/尾巴换码不算，同绿门口径）。
+        if (verifyReuse) {
           for (const tr of toolResults) {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);
-            repeatVerify.observe(call?.function.name ?? tr.toolName, call?.function.arguments);
+            const name = call?.function.name ?? tr.toolName;
+            const args = call?.function.arguments;
+            if (name === 'write_file' || name === 'edit_file') {
+              verifyReuse.noteWrite(name, args);
+              continue;
+            }
+            if (name === 'execute_command') {
+              const command = commandFromArgs(args);
+              if (isGreenEvidenceCommand(command)) verifyReuse.noteResult(name, args, true);
+              else if (isProjectVerificationCommand(command) || isVerificationScriptCommand(command)) verifyReuse.noteResult(name, args, false);
+              else verifyReuse.invalidate();
+              continue;
+            }
+            if (!isReadOnlyTool(name)) verifyReuse.invalidate();
           }
         }
         for (const tr of toolResults) {

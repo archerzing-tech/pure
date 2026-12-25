@@ -6,9 +6,11 @@ import { describe, expect, it } from 'bun:test';
 import {
   MAX_IDENTICAL_VERIFICATION_RUNS,
   createRepeatVerificationGuard,
+  createVerificationReuseGuard,
   hashVerificationInputs,
   isTemporaryPath,
   isVerificationScriptCommand,
+  judgeVerificationLocation,
   shouldReuseVerification,
   suggestVerificationScriptPath,
 } from '../verificationHygiene';
@@ -111,6 +113,98 @@ describe('验证命令识别与重复验证守卫', () => {
     // 换一条命令不受牵连。
     expect(guard.judge('execute_command', args('node /tmp/diag_gen.js')).refuse).toBe(false);
     // 非 execute_command 工具不受管。
+    expect(guard.judge('read_file', rawFile).refuse).toBe(false);
+  });
+});
+
+describe('验证脚本落点拒写（生产判据）', () => {
+  it('write_file/edit_file 往临时目录写验证脚本被拒，并给 tests/ 落点', () => {
+    const write = judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/e2e_dungeon.js', content: 'x' }));
+    expect(write.refuse).toBe(true);
+    expect(write.message).toContain('tests/e2e_dungeon.js');
+    const edit = judgeVerificationLocation('edit_file', JSON.stringify({ path: '/private/tmp/diag_exit.js', oldText: 'a', newText: 'b' }));
+    expect(edit.refuse).toBe(true);
+    expect(edit.message).toContain('tests/diag_exit.js');
+  });
+
+  it('普通临时文件、工作区内文件、非写工具不受管', () => {
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/notes.txt', content: 'x' })).refuse).toBe(false);
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: 'tests/verify_dungeon.js', content: 'x' })).refuse).toBe(false);
+    expect(judgeVerificationLocation('read_file', JSON.stringify({ path: '/tmp/e2e_dungeon.js' })).refuse).toBe(false);
+    expect(judgeVerificationLocation('execute_command', args('node /tmp/e2e_dungeon.js')).refuse).toBe(false);
+  });
+
+  it('工作区本身落在临时目录时（判例 /private/tmp/we），工作区内的验证脚本放行', () => {
+    const inside = JSON.stringify({ path: '/private/tmp/we/tests/e2e.js', content: 'x' });
+    const outside = JSON.stringify({ path: '/tmp/dungeon_verify/e2e.js', content: 'x' });
+    expect(judgeVerificationLocation('write_file', inside, '/tmp/we').refuse).toBe(false);
+    expect(judgeVerificationLocation('write_file', outside, '/private/tmp/we').refuse).toBe(true);
+  });
+
+  it('execute_command 往临时目录重定向写验证脚本（含 heredoc）也被拒，普通重定向放行', () => {
+    const heredoc = args("cat > /tmp/verify_sum.js <<'EOF'\nconst sum = 5050;\nEOF\nnode /tmp/verify_sum.js");
+    const heredocDecision = judgeVerificationLocation('execute_command', heredoc);
+    expect(heredocDecision.refuse).toBe(true);
+    expect(heredocDecision.message).toContain('tests/verify_sum.js');
+    expect(judgeVerificationLocation('execute_command', args('printf "x" > /tmp/e2e_dungeon.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('echo hi | tee /tmp/diag_gen.js')).refuse).toBe(true);
+    // 管道/输出日志/工作区内重定向不算写验证脚本。
+    expect(judgeVerificationLocation('execute_command', args('node tests/verify.js > /tmp/verify.out')).refuse).toBe(false);
+    expect(judgeVerificationLocation('execute_command', args('node tests/e2e.js 2>&1 | head -20')).refuse).toBe(false);
+    expect(judgeVerificationLocation('execute_command', args('cat > tests/verify.js <<\'EOF\'\n1\nEOF')).refuse).toBe(false);
+  });
+
+  it('自定义写工具（create_file_with_content）与 mcp__ 前缀写工具同样受管，读工具不受管', () => {
+    const custom = JSON.stringify({ path: '/tmp/e2e_custom.js', content: 'x' });
+    expect(judgeVerificationLocation('create_file_with_content', custom).refuse).toBe(true);
+    expect(judgeVerificationLocation('mcp__fs__write_file', custom).refuse).toBe(true);
+    expect(judgeVerificationLocation('mcp__fs__create_file', JSON.stringify({ file_path: '/tmp/verify.js' })).refuse).toBe(true);
+    // 读类工具（read_file 等）看到临时验证脚本不算写，放行。
+    expect(judgeVerificationLocation('read_file', JSON.stringify({ path: '/tmp/e2e_custom.js' })).refuse).toBe(false);
+    // 写类工具搁工作区内也放行。
+    expect(judgeVerificationLocation('create_file_with_content', JSON.stringify({ path: 'tests/e2e.js', content: 'x' })).refuse).toBe(false);
+  });
+});
+
+describe('已通过验证的结论复用（生产判据）', () => {
+  const isProject = (c: string) => c.includes('bun test');
+  const writeA = JSON.stringify({ path: 'game/index.html', content: 'A' });
+  const writeB = JSON.stringify({ path: 'game/index.html', content: 'B' });
+
+  it('上次通过、写入指纹未变 → 拒绝重跑并指出复用结论', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    guard.noteWrite('write_file', writeA);
+    guard.noteResult('execute_command', args('node tests/e2e_dungeon.js'), true);
+    expect(guard.hasPassed('node tests/e2e_dungeon.js')).toBe(true);
+    const decision = guard.judge('execute_command', args('node tests/e2e_dungeon.js'));
+    expect(decision.refuse).toBe(true);
+    expect(decision.message).toContain('already passed');
+  });
+
+  it('写入变了放行；写回同一内容（指纹回到通过时）再拒；失败清掉已通过', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    const raw = args('node tests/e2e.js');
+    guard.noteWrite('write_file', writeA);
+    guard.noteResult('execute_command', raw, true);
+    guard.noteWrite('write_file', writeB);
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
+    guard.noteWrite('write_file', writeA);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    guard.noteResult('execute_command', raw, false);
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
+  });
+
+  it('坚持拒绝两次后放行一次；invalidate 清空；非验证命令不管', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    const raw = args('bun test');
+    guard.noteResult('execute_command', raw, true);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
+    guard.noteResult('execute_command', raw, true);
+    guard.invalidate();
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
+    expect(guard.judge('execute_command', args('ls -la')).refuse).toBe(false);
     expect(guard.judge('read_file', rawFile).refuse).toBe(false);
   });
 });
