@@ -9,9 +9,31 @@
 // 体量事实，引擎在下一个工具配平点作为 internal user 消息送达一次（每回合
 // 至多一次）。裁决权仍在模型——它可以说证据确实不够，也可以立刻动手。
 // shared 层不碰存储，不读 i18n。
+//
+// 状态按 run 持有（2026-12-25 审计）：模块级单例会在同进程并行会话/子代理
+// 之间清场与互相收紧，且「本回合余下轮次」的收紧会跨长子回合一直压着
+// 后续合法深推理；run 级 tracker 把收紧限定在下一个 THINK 轮。
 
 /** 单轮 reasoning 正文到这个量才提醒（≈ 一篇长文的思考；正常编码轮多为 1–5K）。 */
 const REASONING_NUDGE_CHARS = 12_000;
+const DEFAULT_CAP_CHARS = 32_000;
+/** 被验证守卫拦下后的思考硬顶（2026-12-25 复测判例）：守卫已经给出「别再
+ *  重跑、改代码或收尾」的确定性理由，模型却继续在脑内演算测试 stub 的帧
+ *  时间（单步 31s）。此时把下一轮思考收紧到 6k 字符，逼它动手或收手。 */
+const GUARD_TIGHTENED_CAP_CHARS = 6_000;
+
+export interface ReasoningNudgeTracker {
+  /** 本轮 THINK 的 reasoning 硬顶（PURE_REASONING_CAP_CHARS 优先；0 = 关）。 */
+  capChars(): number;
+  /** 验证守卫拒绝后调用：只收紧下一轮 THINK，不再压住余下整回合。 */
+  tightenNextRound(): void;
+  /** 每轮 THINK 开始时调用（推进轮次，上一轮的临时收紧失效）。 */
+  beginRound(): void;
+  /** 单轮结束后记账：reasoning 字符数越阈且本回合尚未送达时落一条处方。 */
+  noteRoundVolume(chars: number): void;
+  /** 读走处方（读即清）。无处方返回空串。 */
+  takeNudge(): string;
+}
 
 /**
  * 思考硬顶（阶段 1）：单轮 reasoning 字符数到这个量就停消费本轮流——不
@@ -22,55 +44,45 @@ const REASONING_NUDGE_CHARS = 12_000;
  * 同一代码跑两个臂，关闸与开闸必须同源，见 stopAtGreenEnabled 判例）。
  * WebView 里没有 process，落到默认分支。
  */
-export function reasoningCapChars(): number {
+function envCapChars(): number | undefined {
   const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_REASONING_CAP_CHARS;
-  if (raw === undefined) return tightenedThisTurn ? GUARD_TIGHTENED_CAP_CHARS : 32_000;
+  if (raw === undefined) return undefined;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : (tightenedThisTurn ? GUARD_TIGHTENED_CAP_CHARS : 32_000);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
 }
 
-/** 被验证守卫拦下后的思考硬顶（2026-12-25 复测判例）：守卫已经给出「别再
- *  重跑、改代码或收尾」的确定性理由，模型却继续在脑内演算测试 stub 的帧
- *  时间（单步 31s）。此时把余下轮次的思考收紧到 6k 字符，逼它动手或收手。 */
-const GUARD_TIGHTENED_CAP_CHARS = 6_000;
+export function createReasoningNudgeTracker(): ReasoningNudgeTracker {
+  let pending: string | null = null;
+  let delivered = false;
+  let round = 0;
+  let tightenedRound = -1;
 
-let pending: string | null = null;
-let deliveredThisTurn = false;
-let tightenedThisTurn = false;
-
-/** 回合边界清场：引擎每次 run 开始时调用。 */
-export function beginReasoningNudgeTurn(): void {
-  pending = null;
-  deliveredThisTurn = false;
-  tightenedThisTurn = false;
-}
-
-/** 本回合出现验证守卫拒绝后调用：生效到本回合结束，不跨回合污染深推理任务。 */
-export function tightenReasoningCapForTurn(): void {
-  tightenedThisTurn = true;
-}
-
-/** 单轮结束后记账：reasoning 字符数越阈且本回合尚未送达时落一条处方。 */
-export function recordReasoningVolume(chars: number): void {
-  if (deliveredThisTurn) return;
-  if (pending !== null) return;
-  if (!(chars >= REASONING_NUDGE_CHARS)) return;
-  const grouped = String(chars).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  pending = `Reasoning volume this round: ${grouped} characters — well past what this step needs. ` +
-    'Tool results you already have answer the open questions: stop re-deriving or re-verifying them, ' +
-    'take the next concrete action with a tool call, and when that passes, report and stop.';
-}
-
-/** 读走处方（读即清）。无处方返回空串。 */
-export function takeReasoningNudge(): string {
-  const p = pending;
-  pending = null;
-  if (p) deliveredThisTurn = true;
-  return p ?? '';
-}
-
-/** 测试与跨回合清场用。 */
-export function resetReasoningNudgeForTests(): void {
-  pending = null;
-  deliveredThisTurn = false;
+  return {
+    capChars(): number {
+      const fromEnv = envCapChars();
+      if (fromEnv !== undefined) return fromEnv;
+      return tightenedRound === round ? GUARD_TIGHTENED_CAP_CHARS : DEFAULT_CAP_CHARS;
+    },
+    tightenNextRound(): void {
+      tightenedRound = round + 1;
+    },
+    beginRound(): void {
+      round += 1;
+    },
+    noteRoundVolume(chars: number): void {
+      if (delivered) return;
+      if (pending !== null) return;
+      if (!(chars >= REASONING_NUDGE_CHARS)) return;
+      const grouped = String(chars).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      pending = `Reasoning volume this round: ${grouped} characters — well past what this step needs. ` +
+        'Tool results you already have answer the open questions: stop re-deriving or re-verifying them, ' +
+        'take the next concrete action with a tool call, and when that passes, report and stop.';
+    },
+    takeNudge(): string {
+      const p = pending;
+      pending = null;
+      if (p) delivered = true;
+      return p ?? '';
+    },
+  };
 }

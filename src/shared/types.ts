@@ -353,6 +353,9 @@ export type EngineLlmPhase = 'THINK' | 'HANDOVER' | 'REFLECT';
 
 export interface ReactiveCompactionOutcome {
   messages: Message[];
+  /** 是否真做了压缩/摘要/驱逐（no-op 排期返回的新数组不算换代）。 */
+  compacted?: boolean;
+  summarized?: boolean;
   evictedMessages?: number;
   reclaimedTokens?: number;
   estimatedTokens?: number;
@@ -459,6 +462,10 @@ export interface CommandReusePort {
   record(key: string, text: string): void;
   /** 世界已变：代 +1，旧代条目一律不再命中。 */
   bumpWorld(): void;
+  /** 定向作废：只丢弃满足条件的条目，推进世界代之外的另一条口子（校验脚本
+   *  改写时不用把产品代码的读/命令缓存一并清掉）。缺席 = 旧端口，调用方退回
+   *  bumpWorld。 */
+  invalidateWhere?(predicate: (key: string, text: string) => boolean): void;
   /** 命中计数（按调用方来源分开）：宿主据此把委派路径的命中单独记一笔。
    *  缺席 = 旧端口实现，宿主退回自己的计数。 */
   hits?(): { main: number; subagent: number };

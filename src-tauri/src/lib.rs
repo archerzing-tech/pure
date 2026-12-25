@@ -5209,9 +5209,12 @@ fn resolve_command_work_dir(workspace: &str, cwd: Option<&str>) -> Result<std::p
 /// Unix 下给所有 `sh -c` 入口前置 pipefail：管道里左侧命令失败时把退出码
 /// 传出来，不被 tail/head 的 0 掩盖成成功（2026-12-25 复测判例）。
 /// sandbox 与流式路径共用同一口径，避免换一条执行分支就漏网。
+/// 用 `{ ...; }` 分组而不是裸 `;`：sandbox::wrap_command 会拼成
+/// `cd <ws> && <command>`，裸分号会让 `cd` 失败被 `|| true` 吞掉后用户命令
+/// 仍在错误目录执行；分组后整个块只在 cd 成功时才跑（2026-12-25 审计）。
 #[cfg(unix)]
 fn sh_with_pipefail(command: &str) -> String {
-    format!("set -o pipefail 2>/dev/null || true; {}", command)
+    format!("{{ set -o pipefail 2>/dev/null || true; {}\n}}", command)
 }
 
 #[tauri::command]

@@ -71,6 +71,88 @@ describe('createSerializingSink', () => {
     expect(String(errors[0])).toContain('timed out');
     expect(lines.map((l) => (JSON.parse(l) as { kind: string }).kind)).toEqual(['b']);
   });
+
+  it('synchronous writeLine throw is reported without leaking the watchdog and later rows still land', async () => {
+    const written: string[] = [];
+    const errors: unknown[] = [];
+    let first = true;
+    const sink = createSerializingSink(
+      (line) => {
+        if (first) {
+          first = false;
+          throw new Error('sync boom');
+        }
+        written.push(line);
+        return Promise.resolve();
+      },
+      (e) => errors.push(e),
+      20,
+    );
+    await sink.append(event('a', 1));
+    await sink.append(event('b', 2));
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain('sync boom');
+    expect(written.map((l) => (JSON.parse(l) as { kind: string }).kind)).toEqual(['b']);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a timed-out append keeps later queued appends in order', async () => {
+    const lines: string[] = [];
+    const errors: unknown[] = [];
+    let first = true;
+    const sink = createSerializingSink(
+      (line) => {
+        if (first) {
+          first = false;
+          return new Promise<void>(() => {});
+        }
+        lines.push(line);
+        return Promise.resolve();
+      },
+      (e) => errors.push(e),
+      20,
+    );
+    const a = sink.append(event('a', 1));
+    const b = sink.append(event('b', 2));
+    const c = sink.append(event('c', 3));
+    await Promise.all([a, b, c]);
+    expect(errors).toHaveLength(1);
+    expect(lines.map((l) => (JSON.parse(l) as { kind: string }).kind)).toEqual(['b', 'c']);
+  });
+
+  it('a late IPC write after timeout is re-ordered by ts/seq so fold still sees causal order', async () => {
+    const lines: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    let first = true;
+    const sink = createSerializingSink(
+      (line) => {
+        if (first) {
+          first = false;
+          return new Promise<void>((resolve) => {
+            releaseFirst = () => {
+              lines.push(line);
+              resolve();
+            };
+          });
+        }
+        lines.push(line);
+        return Promise.resolve();
+      },
+      () => {},
+      20,
+    );
+    await sink.append(event('user_input', 100, { n: 1 }));
+    await sink.append(event('turn_messages', 100, { n: 2 }));
+    // 迟到 invoke 在第二行之后才写盘：物理顺序颠倒，ts 相同靠 seq 恢复。
+    expect(lines).toHaveLength(1);
+    releaseFirst!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lines).toHaveLength(2);
+    const parsed = parseSessionEvents(lines.join('\n'));
+    expect(parsed.map((e) => (e.payload as { n: number }).n)).toEqual([1, 2]);
+    expect(parsed[0]!.seq).toBeLessThan(parsed[1]!.seq!);
+  });
 });
 
 describe('parseSessionEvents', () => {

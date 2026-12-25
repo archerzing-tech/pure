@@ -37,6 +37,9 @@ export interface SessionEvent<K extends string = string> {
   actor: SessionEventActor;
   origin?: SessionEventOrigin;
   payload: unknown;
+  /** 同进程追加序号（sink 写入时补）：迟到 IPC 回写让物理行序颠倒时，读取侧
+   *  以 ts 为主序、seq 为同毫秒兜底恢复事件顺序（2026-12-25 审计）。 */
+  seq?: number;
 }
 
 /** 追加接缝：GUI = Tauri append_session_event，测试 = 内存桩。 */
@@ -54,6 +57,8 @@ export const SESSION_EVENT_APPEND_TIMEOUT_MS = 15_000;
  * 串行化追加：同一 sink 上的并发 append 按调用序逐个落行——事件顺序是日志
  * 的生命，调用方的 await 只保证「已入队」，顺序由内部 promise 链保证。
  */
+let nextAppendSeq = 0;
+
 export function createSerializingSink(
   writeLine: (line: string) => Promise<void>,
   onRecoverableError?: (err: unknown) => void,
@@ -61,36 +66,53 @@ export function createSerializingSink(
 ): SessionEventSink {
   let chain: Promise<void> = Promise.resolve();
   let degraded = false;
+  const report = (err: unknown): void => {
+    // 一次性熔断提示 + 静默续链：日志失败或挂死都不升级为回合失败。
+    if (degraded) return;
+    degraded = true;
+    (onRecoverableError ?? ((e) => console.warn('[session-event-log] append failed:', e)))(err);
+  };
   return {
     append(event: SessionEvent): Promise<void> {
       // 单行不变式由 JSON.stringify 保证（控制字符必被转义）——Rust 侧的
       // 多行拒绝是纵深防御，TS 侧无需重复检查。
-      const line = JSON.stringify(event);
-      chain = chain.then(() => {
-        if (timeoutMs <= 0) return writeLine(line);
+      // 追加序号随行落盘：sink 自己补，不改调用方的对象。
+      const line = JSON.stringify({ ...event, seq: ++nextAppendSeq });
+      const run = chain.then(() => {
+        // 同步抛错也要包成 rejected promise：否则 watchdog timer 泄漏在
+        // Promise.race 之外，且它的迟到 rejection 会变成 unhandled。
+        const attempt = (() => {
+          try {
+            return Promise.resolve(writeLine(line));
+          } catch (err) {
+            return Promise.reject(err);
+          }
+        })();
+        if (timeoutMs <= 0) return attempt;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const watchdog = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`session event append timed out after ${timeoutMs}ms`)), timeoutMs);
         });
-        return Promise.race([writeLine(line), watchdog]).finally(() => {
+        return Promise.race([attempt, watchdog]).finally(() => {
           if (timer !== undefined) clearTimeout(timer);
         });
       }).catch((err) => {
-        // 一次性熔断提示 + 静默续链：日志失败或挂死都不升级为回合失败。
-        if (!degraded) {
-          degraded = true;
-          (onRecoverableError ?? ((e) => console.warn('[session-event-log] append failed:', e)))(err);
-        }
-        chain = Promise.resolve(); // 失败后的链从干净状态续
+        report(err);
       });
-      return chain;
+      // 失败后的链从干净状态续：用本地 run 赋值，绝不回写外部 chain（并发
+      // 追加时回写会覆盖后续排队 promise，让新事件插队）。超时/失败的那一笔
+      // 底层 invoke 若迟到成功仍可能排在后续行之后，这是无法取消 invoke 的
+      // 已知边界；宁可不丢后续事件，也不让一行挂死拖停整份日志。
+      chain = run;
+      return run;
     },
   };
 }
 
 /**
  * 行容错解析：坏行跳过不拖垮整份日志（与 promptObservations 同一纪律）。
- * 输出保持文件序（追加序即因果序的近似；跨进程交错的行内序由 ts 兜底对齐）。
+ * 读取时按 ts 排序、同毫秒按 sink 补的 seq 兜底：迟到 IPC 回写会让物理行序
+ * 与因果序颠倒，fold 依赖事件顺序拼接转录（跨进程旧行无 seq 时保持文件序）。
  */
 export function parseSessionEvents(raw: string): SessionEvent[] {
   const out: SessionEvent[] = [];
@@ -106,11 +128,21 @@ export function parseSessionEvents(raw: string): SessionEvent[] {
           actor: parsed.actor as SessionEvent['actor'],
           ...(parsed.origin ? { origin: parsed.origin } : {}),
           payload: parsed.payload,
+          ...(typeof parsed.seq === 'number' ? { seq: parsed.seq } : {}),
         });
       }
     } catch {
       // 坏行：留档不读。
     }
+  }
+  // 迟到 IPC 回写可能把先发事件落在后写事件后面（物理行序 ≠ 事件时刻序）；
+  // 同进程 seq 兜底同毫秒，保证 turn_messages 的 fold 仍按因果序拼接。
+  if (out.length > 1) {
+    out.sort((a, b) => {
+      if (a.ts !== b.ts) return a.ts - b.ts;
+      if (a.seq !== undefined && b.seq !== undefined) return a.seq - b.seq;
+      return 0;
+    });
   }
   return out;
 }

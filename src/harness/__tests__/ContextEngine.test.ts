@@ -1210,6 +1210,32 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(under.suggestCompaction(over.msgs).action).toBe('none');
   });
 
+  it('大窗口 0% 命中：冷缓存绝对水位压缩后真的驱逐到目标线以下', async () => {
+    const msgs: Message[] = [
+      { role: 'user', content: 'do it' },
+      ...Array.from({ length: 8 }, () => ({ role: 'assistant' as const, content: 'x'.repeat(120_000) })),
+    ];
+    const engine = new ContextEngine({ maxMessages: 100_000, maxTokens: 300_000 });
+    const estimate = estimateTokens(msgs);
+    expect(estimate).toBeGreaterThanOrEqual(100_000);
+    expect(estimate).toBeLessThan(0.85 * 300_000);
+    engine.observeRequestUsage({ promptTokens: estimate, cacheHitTokens: 0, cacheMissTokens: estimate }, msgs);
+
+    const schedule = engine.suggestCompaction(msgs);
+    expect(schedule.action).toBe('compact-now');
+    expect(schedule.reason).toBe('cache-cold');
+    expect(schedule.triggerTokens).toBe(100_000);
+    expect(schedule.targetTokens).toBe(70_000);
+
+    const result = await engine.compactBeforeSend(msgs, schedule);
+    expect(result.compacted).toBe(true);
+    expect(result.messages.length).toBeLessThan(msgs.length);
+    expect(result.evictedMessages).toBeGreaterThan(0);
+    expect(result.estimatedTokens).toBeLessThanOrEqual(70_000);
+    // 压完换代，旧代 0% 命中样本不再让下一发继续触发冷水位。
+    expect(engine.suggestCompaction(result.messages).action).toBe('none');
+  });
+
   it('suggestCompaction stays inert without a token budget (count fallback)', () => {
     const engine = new ContextEngine({ maxMessages: 2 });
     const msgs = Array.from({ length: 9 }, (_, i) => pair(`p${i}`)).flat();

@@ -3107,6 +3107,45 @@ describe('事件循环 per-event 隔离(单事件异常不杀回合)', () => {
   });
 });
 
+// salvage 兜底回归（2026-12-25 审计）：中途事件异常不能改写 this.messages
+// 或提前结算（否则迟到的 Completed 会重复 user/partial、双写落定）；只有
+// 终态事件被吞掉才在循环结束后用局部快照补写盘，正常收尾分支不重复提交。
+describe('事件处理器异常 salvage 兜底（不污染转录、不双写落定）', () => {
+  const src = readSource(new URL('../chat.ts', import.meta.url));
+
+  it('per-event catch 只记终态丢失，不写 this.messages / 不提前 commit/persist', () => {
+    const handler = src.indexOf('[turn] ${event.type} handler failed');
+    const catchStart = src.lastIndexOf('} catch (err) {', handler);
+    const catchBody = src.slice(catchStart, catchStart + 1000).replace(/\/\/.*$/gm, '');
+    expect(catchBody).toContain("event.type === 'Completed' || event.type === 'Interrupted'");
+    expect(catchBody).toContain('droppedTerminalEvent = event.type');
+    expect(catchBody).not.toContain('this.messages');
+    expect(catchBody).not.toContain('commitTurnSettled');
+    expect(catchBody).not.toContain('persistSession');
+    expect(catchBody).not.toContain('salvagePersisted');
+  });
+
+  it('终态 salvage 在循环结束后只落盘局部快照，不改写 this.messages', () => {
+    const gate = src.indexOf('if (droppedTerminalEvent && finalMessages.length === 0 && gen === this.generation)');
+    expect(gate).toBeGreaterThan(-1);
+    const block = src.slice(gate, gate + 1800);
+    expect(block).toContain('const snapshot = limitMessageHistory(salvageSnapshot);');
+    expect(block).not.toContain('this.messages =');
+    expect(block).toContain('await this.persistSession(\n              snapshot,');
+    expect(block).not.toContain('commitTurnSettled');
+  });
+
+  it('正常收尾分支检查 turnSettledCommitted，避免 Completed 抛错后重复提交/落盘', () => {
+    const persistGate = src.indexOf('if (finalMessages.length > 0 && gen === this.generation) {');
+    expect(persistGate).toBeGreaterThan(-1);
+    const block = src.slice(persistGate, persistGate + 1600);
+    expect(block).toContain('if (!turnSettledCommitted) {');
+    expect(block).toContain('this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);');
+    // 终态事件丢失时正常分支不重复写（finalMessages 为空走 salvage）。
+    expect(block).toContain('await this.persistSession(');
+  });
+});
+
 // 会话切换必须同步模型显示链（2026-11-06 真机判例）：每个会话有自己的模型
 // （多窗口隔离），切回旧会话时 composer 下拉/侧栏徽章若不重读当前会话的实
 // 际模型，显示的就是上个会话或全局默认的选择——用户拿着 A 会话的 poolside

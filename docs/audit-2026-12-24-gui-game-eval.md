@@ -164,12 +164,12 @@
 
 前四项在 `5358769` 已补签名归一化、失败也计数、pipefail 与校验脚本改动不重置守卫；剩余根因在 §7.6 续修。
 
-### 7.6 第四批落地（复测剩余根因，2026-12-25，工作区未提交、待真机复测）
+### 7.6 第四批落地（复测剩余根因，2026-12-25，工作区基于 `0f75268` 未提交、真机复测待做）
 
-- **会话落盘滞后（真因）**：`createSerializingSink` 只有 reject 的 `.catch`，没有 never-settle 看门狗；一次 `append_session_event` invoke 挂死就把串行链后续事件全部无限排队，`events.jsonl` 停更后检查点（`turn_messages`）与 `session.json`/`messages.jsonl` 一起冻结，而 UI 与 `turn.journal.jsonl` 继续走——与 12:00 三文件同时停更的形状一致。新增 15s 单笔看门狗（超时一次性记入诊断账并续链），失败/超时都不升级为回合失败；`chat.ts` 事件处理器异常时再补一次截断快照落盘兜底，避免落定分支被跳过时尾段只留 journal。
-- **0% 命中 + 大窗口不压缩**：`cacheWindow.planCompaction` 在未到 85% 软线时增加冷缓存绝对水位（100k token，`PURE_COLD_COMPACT_FLOOR_TOKENS` 可覆盖/置 0 关）：没有可保前缀时按绝对量压一次，有命中/热窗仍走原排期。针对单步 11 万、compactions 停在 2 的形状。
-- **过度思考**：验证守卫（重复验证 / 已通过复用）拦下后，`tightenReasoningCapForTurn()` 把本回合余下轮次的思考硬顶从 32k 收紧到 6k，回合结束复位；env 显式 `PURE_REASONING_CAP_CHARS` 仍优先。针对「守卫已给结论仍在脑内演算 stub 帧时间 31s」的判例。
-- **改校验脚本仍重置跨回合账**：`AgentLoopEngine` 的世界代判定排除「只改校验脚本」，与重复验证守卫、已通过复用口径一致；`delivery` 管线规则补「自建验证脚本保持精简、不要重写与产品等量的 DOM/Canvas stub」。
-- **pipefail 补齐 sandbox 分支**：`sh_with_pipefail` 统一覆盖 `execute_command` 与 `spawn_shell_command` 的非 sandbox 与 sandbox-exec 两条 Unix 路径，避免换执行分支又让 `tail` 吞掉失败退出码。
+- **会话落盘滞后（真因）**：`createSerializingSink` 只有 reject 的 `.catch`，没有 never-settle 看门狗；一次 `append_session_event` invoke 挂死就把串行链后续事件全部无限排队，`events.jsonl` 停更后检查点（`turn_messages`）与 `session.json`/`messages.jsonl` 一起冻结，而 UI 与 `turn.journal.jsonl` 继续走——与 12:00 三文件同时停更的形状一致。新增 15s 单笔看门狗（超时一次性记入诊断账并续链），同步抛错也包装成 rejected promise 并清理 timer，失败后的链用局部 promise 续接，避免并发追加时被旧链覆盖；每行补 `seq`，读取侧按 `ts` + 同毫秒 `seq` 兜底恢复迟到 IPC 回写造成的乱序。`chat.ts` 事件处理器异常不再中途改写 `this.messages` 或提前结算，仅终态事件被吞掉时在循环结束后落盘一份局部截断快照；正常收尾分支用 `turnSettledCommitted` 防重复提交落定账。
+- **0% 命中 + 大窗口不压缩**：`cacheWindow.planCompaction` 在未到 85% 软线时增加冷缓存绝对水位（100k token，`PURE_COLD_COMPACT_FLOOR_TOKENS` 可覆盖/置 0 关），只认当前 `prefixGen` 且 provider 真报过 cache 字段、命中率 <10% 的样本（只命中固定 system 前缀仍算冷）；绝对触发配同源绝对目标（100k → 70k），避免大窗口下 `0.7×max` 高于触发线而使压缩原地不驱逐。引擎把无实际改写的 no-op 压缩排除出 `replaced`，不当作成功换代。
+- **过度思考**：验证守卫（重复验证 / 已通过复用）拦下后，思考硬顶从 32k 收紧到 6k 只作用于下一轮 THINK，不再压住余下整回合；状态改为 run 级 tracker，并行会话/子代理互不清场、互不收紧；env 显式 `PURE_REASONING_CAP_CHARS` 仍优先。针对「守卫已给结论仍在脑内演算 stub 帧时间 31s」的判例。
+- **改校验脚本仍重置跨回合账**：`AgentLoopEngine` 的世界代判定排除「只改校验脚本」，与重复验证守卫、已通过复用口径一致；但改写脚本本身会定向作废引用该脚本的同回合读/命令缓存、跨回合账本条目与 `verifyReuse` 已通过结论（产品代码缓存保留），避免重跑时拿旧输出或直接按旧结论拒绝。校验脚本判定按目录与严格脚本名收紧，`src/check.ts`、`src/test-util.ts` 等产品源码不再被误判。`delivery` 管线规则补「自建验证脚本保持精简、不要重写与产品等量的 DOM/Canvas stub」。
+- **pipefail 补齐 sandbox 分支**：`sh_with_pipefail` 统一覆盖 `execute_command` 与 `spawn_shell_command` 的非 sandbox 与 sandbox-exec 两条 Unix 路径，并用花括号分组保证 `wrap_command` 拼接的 `cd '<ws>' && …` 在 `cd` 失败时不会继续执行用户命令，避免换执行分支又让 `tail` 吞掉失败退出码。
 - **取证边界**：`write_file` 写后字节数比对（`5358769`）能抓磁盘短写，但 20KB 判例里 Rust 实收 `content` 就是 20,099 字节、缺尾发生在上游工具调用生成/传输截断，无法由客户端确定性还原预期长度；保留落盘校验，不作「已根治」声明。
-- **验证**：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、全量 `bun test`（6604 通过 / 4 跳过）、`cargo check`（`src-tauri`，仅 3 条既有无关告警）通过；同案例真机复测待完成。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、全量 `bun test`（6617 通过 / 4 跳过 / 455 文件）、`cargo check --manifest-path src-tauri/Cargo.toml`（通过，仅既有无关告警：`wry` 1 条 `cfg`、`pure` 2 条未使用变量/死代码）通过；同案例真机复测待完成。

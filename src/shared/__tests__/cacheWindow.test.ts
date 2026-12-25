@@ -50,7 +50,7 @@ describe('planCompaction（A-P1 判定顺序）', () => {
     expect(planCompaction(cold, budget(84_000), {}, CFG).action).toBe('none');
   });
 
-  it('大窗口 + 0% 命中过了冷缓存绝对水位：未到 85% 也压一次', () => {
+  it('大窗口 + 0% 命中过了冷缓存绝对水位：未到 85% 也压一次，目标线随绝对触发同源', () => {
     let state = emptyCacheWindowState();
     state = observeRequestUsage(state, { promptTokens: 110_000, cacheHitTokens: 0, cacheMissTokens: 110_000 }, 0, CFG);
     const big = { estimatedTokens: 110_000, maxTokens: 300_000, toolTokens: 0 };
@@ -58,10 +58,48 @@ describe('planCompaction（A-P1 判定顺序）', () => {
     expect(schedule.action).toBe('compact-now');
     expect(schedule.reason).toBe('cache-cold');
     expect(schedule.triggerTokens).toBe(CFG.coldFloorTokens);
+    // 300k 窗口的 0.7*max = 210k 高于触发线 100k，会让执行器原地不驱逐；
+    // 绝对触发必须配绝对目标（100k * 0.7 = 70k）。
+    expect(schedule.targetTokens).toBe(Math.round(CFG.coldFloorTokens * schedule.target));
+    expect(schedule.targetTokens).toBeLessThan(schedule.triggerTokens);
     // 有缓存命中（热窗）不因绝对水位打断缓存。
     expect(planCompaction(warmState(2, 5), big, {}, CFG).action).toBe('none');
     // 水位可关。
     expect(planCompaction(state, big, {}, { ...CFG, coldFloorTokens: 0 }).action).toBe('none');
+  });
+
+  it('冷缓存绝对水位只认当前代次 provider 真报过的低命中样本', () => {
+    const big = { estimatedTokens: 110_000, maxTokens: 300_000, toolTokens: 0 };
+    // provider 不报 cache 字段：不能把「无数据」当成 0% 命中。
+    const unreported = observeRequestUsage(emptyCacheWindowState(), { promptTokens: 110_000 }, 0, CFG);
+    expect(unreported.samples[0]!.cacheReported).toBe(false);
+    expect(planCompaction(unreported, big, {}, CFG).action).toBe('none');
+
+    const lowHit = observeRequestUsage(emptyCacheWindowState(), { promptTokens: 110_000, cacheHitTokens: 0, cacheMissTokens: 110_000 }, 0, CFG);
+    // 压缩换代后旧代次样本不再代表当前前缀。
+    expect(planCompaction({ ...lowHit, prefixGen: lowHit.prefixGen + 1 }, big, {}, CFG).action).toBe('none');
+  });
+
+  it('冷缓存绝对水位只认低命中率（<10%）：只命中固定 system 前缀触发，正文命中不触发', () => {
+    const big = { estimatedTokens: 110_000, maxTokens: 300_000, toolTokens: 0 };
+    // 只命中固定 system 段（5%）：正文没进缓存，绝对水位仍压。
+    const sysOnly = observeRequestUsage(
+      emptyCacheWindowState(),
+      { promptTokens: 100_000, cacheHitTokens: 5_000, cacheMissTokens: 95_000 },
+      0,
+      CFG,
+    );
+    const cold = planCompaction(sysOnly, big, {}, CFG);
+    expect(cold.action).toBe('compact-now');
+    expect(cold.reason).toBe('cache-cold');
+    // 命中率 20%：正文确实进了缓存，不让绝对水位打断缓存。
+    const warmEnough = observeRequestUsage(
+      emptyCacheWindowState(),
+      { promptTokens: 100_000, cacheHitTokens: 20_000, cacheMissTokens: 80_000 },
+      0,
+      CFG,
+    );
+    expect(planCompaction(warmEnough, big, {}, CFG).action).toBe('none');
   });
 
   it('连续命中 + 头寸充足：推迟，披露含 deferred', () => {

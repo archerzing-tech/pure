@@ -5153,8 +5153,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
     let finalMessages: Message[] = [];
     let interruptedMessages: Message[] | undefined;
-    // 事件处理器异常时的兜底落盘只做一次，避免尾段被重复写进转录。
-    let salvagePersisted = false;
+    // 终态事件处理器异常被吞掉后，循环正常退出却没有 Completed/Interrupted
+    // 的落盘；只在回合真正结束后补一次快照，绝不中途改写 this.messages。
+    let droppedTerminalEvent: string | null = null;
     // let：规划叙述押账后要 +1（叙述将占住回合内第一个 assistant 位，
     // 引擎思考段的索引随之顺延，persist 时才能对上同一份 canonical）。
     let thinkingAssistantOffset = this.messages.filter(message => message.role === 'assistant').length;
@@ -9367,47 +9368,48 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           if (gen !== this.generation || turnController.signal.aborted) throw err;
           console.error(`[turn] ${event.type} handler failed — event dropped, turn continues:`, err);
           recordGuiDiagnostic(`[turn] ${event.type} handler failed — event dropped, turn continues: ${err instanceof Error ? err.message : String(err)}`);
-          // 中途抛错会跳过 Completed/Interrupted 分支的 persistSession，而 UI
-          // 已渲染到这一帧；补写一份截断快照，避免退出时尾段只活在
-          // turn.journal.jsonl（2026-12-25 复测判例：三份落盘文件停更）。
-          if (!salvagePersisted && gen === this.generation) {
-            salvagePersisted = true;
-            const partialAssistant = assistantSegments.map(s => s.text).filter(Boolean).join('\n\n');
-            const salvageSnapshot: Message[] = finalMessages.length > 0
-              ? finalMessages
-              : interruptedMessages ?? (partialAssistant || thinkingPhases.length > 0
-                ? limitMessageHistory([
-                    ...this.messages,
-                    { role: 'user', content: userText, internal: isAuto || undefined },
-                    { role: 'assistant', content: partialAssistant },
-                  ])
-                : []);
-            if (salvageSnapshot.length > 0) {
-              this.messages = limitMessageHistory(salvageSnapshot);
-              this.hasHistory = true;
-              if (finalMessages.length > 0) {
-                turnSettledCommitted = true;
-                this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
-                this.setStreaming(false);
-              }
-              void this.persistSession(
-                this.messages,
-                toolResults,
-                thinkingPhases,
-                sendSessionId,
-                sendWorkspace,
-                false,
-                undefined,
-                taskAnalysisText,
-                assistantSegments.map(s => s.text),
-                turnArtifacts,
-                displayUserText,
-                userPathRepairs,
-                deliveredThisTurn,
-              ).catch((persistErr) => {
-                recordGuiDiagnostic(`[turn] salvage persist failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
-              });
-            }
+          // 中途事件失败时回合会继续跑，此时绝不能改写 this.messages 或提前
+          // 结算（否则 Completed 合并会重复 user/partial，并双写 turn_settled）。
+          // 只有终态事件被吞掉才在循环结束后补一次快照（见下方兜底）。
+          if (event.type === 'Completed' || event.type === 'Interrupted') droppedTerminalEvent = event.type;
+        }
+      }
+
+      // 终态事件处理器抛错被吞时，循环正常退出但不会走 Completed/Interrupted
+      // 的落盘路径；这里在回合确定结束后补写一份截断快照，避免尾段只活在
+      // turn.journal.jsonl（2026-12-25 复测判例：三份落盘文件停更）。
+      if (droppedTerminalEvent && finalMessages.length === 0 && gen === this.generation) {
+        const partialAssistant = assistantSegments.map(s => s.text).filter(Boolean).join('\n\n');
+        const salvageSnapshot: Message[] = interruptedMessages ?? (partialAssistant || thinkingPhases.length > 0
+          ? limitMessageHistory([
+              ...this.messages,
+              { role: 'user', content: userText, internal: isAuto || undefined },
+              { role: 'assistant', content: partialAssistant },
+            ])
+          : []);
+        if (salvageSnapshot.length > 0) {
+          // 只把截断快照落盘，不改写 this.messages：终态只是被吞掉，内存
+          // 转录仍由下一次正常收尾维护，避免重复 user/partial。
+          const snapshot = limitMessageHistory(salvageSnapshot);
+          this.hasHistory = true;
+          try {
+            await this.persistSession(
+              snapshot,
+              toolResults,
+              thinkingPhases,
+              sendSessionId,
+              sendWorkspace,
+              false,
+              undefined,
+              taskAnalysisText,
+              assistantSegments.map(s => s.text),
+              turnArtifacts,
+              displayUserText,
+              userPathRepairs,
+              deliveredThisTurn,
+            );
+          } catch (persistErr) {
+            recordGuiDiagnostic(`[turn] ${droppedTerminalEvent} salvage persist failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
           }
         }
       }
@@ -9426,8 +9428,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 派发定时器（40ms），persistSession 写大会话一旦超时，队列 reenter 先
         // bump generation，finally 的提交就被世代守卫杀掉——主任务 SETTLED
         // 消失的病根。此刻同步执行无 await，世代必然还是本回合的。
-        turnSettledCommitted = true;
-        this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
+        if (!turnSettledCommitted) {
+          turnSettledCommitted = true;
+          this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
+        }
         this.setStreaming(false);
         await this.persistSession(
           finalMessages,
@@ -9497,7 +9501,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           userPathRepairs,
           deliveredThisTurn,
         );
-      } else if (thinkingPhases.length > 0 && gen === this.generation) {
+      } else if ((thinkingPhases.length > 0 || assistantSegments.some(segment => segment.text.trim().length > 0))
+        && gen === this.generation) {
         const partialOutput = assistantSegments.map(segment => segment.text).filter(Boolean).join('\n\n');
         // Same commit semantics as the Interrupted event: the paused request +
         // partial answer enter the live history so a follow-up can continue.

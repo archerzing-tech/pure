@@ -25,7 +25,7 @@ import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMM
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
-import { beginReasoningNudgeTurn, recordReasoningVolume, takeReasoningNudge, reasoningCapChars, tightenReasoningCapForTurn } from '../shared/reasoningNudge';
+import { createReasoningNudgeTracker } from '../shared/reasoningNudge';
 import { estimateMessageTokens } from '../shared/tokenEstimate';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
@@ -156,18 +156,65 @@ function isReadRepeatTool(name: string): boolean {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
   return READ_REPEAT_TOOLS.has(base);
 }
-/** 这次写入是不是只改了验证脚本本身（按文件名认）：不算产品代码改动，
- *  重复验证计数与「已通过」指纹都不因它作废（2026-12-25 复测判例）。 */
-function isVerificationScriptWrite(toolName: string, argsJson: string | undefined): boolean {
+/** 写入目标路径（写类工具的 path 字段；解析失败返回 undefined）。 */
+function writtenPath(toolName: string, argsJson: string | undefined): string | undefined {
   const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
-  if (base !== 'write_file' && base !== 'edit_file') return false;
-  if (!argsJson) return false;
+  if (base !== 'write_file' && base !== 'edit_file') return undefined;
+  if (!argsJson) return undefined;
   try {
     const parsed = JSON.parse(argsJson) as { path?: unknown } | null;
-    return typeof parsed === 'object' && parsed !== null && typeof parsed.path === 'string' && isVerificationScriptPath(parsed.path);
+    return typeof parsed === 'object' && parsed !== null && typeof parsed.path === 'string'
+      ? parsed.path
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+/** 这次写入是不是只改了验证脚本本身（按文件名/目录认）：不算产品代码改动，
+ *  重复验证计数与「已通过」指纹都不因它作废（2026-12-25 复测判例）。 */
+function isVerificationScriptWrite(toolName: string, argsJson: string | undefined): boolean {
+  const path = writtenPath(toolName, argsJson);
+  return path !== undefined && isVerificationScriptPath(path);
+}
+/** 已验证脚本改写的路径（成功写入才调用）。 */
+function verificationScriptWritePath(toolName: string, argsJson: string | undefined): string | undefined {
+  const path = writtenPath(toolName, argsJson);
+  return path !== undefined && isVerificationScriptPath(path) ? path : undefined;
+}
+function normalizeMatchPath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+/** 两个路径是否指向同一文件（相对/绝对、前缀目录不同时按边界后缀认）。 */
+function pathsReferSameFile(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  const left = normalizeMatchPath(a);
+  const right = normalizeMatchPath(b);
+  if (!left || !right) return false;
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+}
+/** 命令里是否引用了被改写校验脚本（按完整路径或文件名认）。 */
+function commandMentionsScript(command: string | undefined, scriptPath: string): boolean {
+  if (!command) return false;
+  const norm = command.replace(/\\/g, '/');
+  const full = normalizeMatchPath(scriptPath);
+  const base = full.split('/').pop() ?? full;
+  if (full && norm.includes(full)) return true;
+  return base.length > 0 && norm.includes(base);
+}
+/** 参数里的路径字段（同回合读缓存按路径定位校验脚本条目用）。 */
+function pathFromToolArgs(argsJson: string | undefined): string | undefined {
+  if (!argsJson) return undefined;
+  try {
+    const parsed = JSON.parse(argsJson) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    for (const key of ['path', 'file_path', 'filePath', 'filename', 'target_path']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim()) return value;
+    }
+  } catch {
+    // 非法 JSON：没有可定位的路径。
+  }
+  return undefined;
 }
 /** execute_command 的 background 调用是常驻服务（重启 dev server / 拉起 watcher
  *  都是合法意图）：不参与同回合重复短路——复用上一支的受理结果等于把「重起」
@@ -618,13 +665,13 @@ export class AgentLoopEngine {
     // 此前只有紧邻的同一调用会去重（lastExecuted）加一条提示词纪律；隔了几步的
     // 全量测试重跑照样再跑一遍，同一回合两次 `bun test` 就是两倍 wall time。
     // 工作区代在成功写入/非只读工具后 +1，整表随即作废：改完重跑是合法验证。
-    const turnCommandRuns = new Map<string, { text: string; worldGen: number }>();
+    const turnCommandRuns = new Map<string, { text: string; worldGen: number; command?: string }>();
   // 同回合重复读短路（2026-12-07）：read_file / code_searcher / list_files /
   // glob_files 在本回合成功读过、且之后没有写入时，同一参数再读的结果不可能
   // 变——原来只有「紧邻同调用」会去重，隔几步再读同一路径照样重跑一遍 I/O，
   // 真机判例里同一份规格被 read_file + wc + tail 读了三遍。换代口径与命令表
   // 完全一致：任何成功写入作废整表。
-  const turnReadRuns = new Map<string, { text: string; worldGen: number }>();
+  const turnReadRuns = new Map<string, { text: string; worldGen: number; path?: string }>();
   // 整文件读变体表（2026-12-13）：同回合整读同一文件、参数各异（后接不同
   // 正则/处理脚本）时，按路径+世界代复用首读正文。换代口径与命令表一致：
   // 任意成功写入整表作废。
@@ -733,7 +780,8 @@ export class AgentLoopEngine {
     // 并行提醒的回合账（2026-11-23 收口）：宿主的重复记账已删，统一在这里记。
     const turnWrites = createTurnWriteTracker();
     // 思考体量的回合账（2026-12-06）：单轮 reasoning 越阈 → 下个配平点提醒一次。
-    beginReasoningNudgeTurn();
+    // run 级状态（2026-12-25 审计）：并行会话/子代理不共享清场与收紧。
+    const reasoningNudge = createReasoningNudgeTracker();
     // 机制提醒节流（2026-11-21）：同一段指令 K 轮内只发一次，事实型不受限。
     // 分类依据见 shared/turnNoteBudget.ts 头注释：事件型（流恢复/握手/阶梯）
     // 不经过这里，只有可重复的行为指令走预算。
@@ -762,6 +810,7 @@ export class AgentLoopEngine {
     const schemaQuarantineStrikes = new Map<string, number>();
 
     while (true) {
+      reasoningNudge.beginRound();
       if (ctx.signal?.aborted) {
         yield { type: 'Interrupted', payload: { reason: interruptedReasonFor(ctx.signal), lastState: 'THINK', completedSteps, messages, turnCount }, timestamp: Date.now() };
         interrupted = true;
@@ -1060,7 +1109,12 @@ export class AgentLoopEngine {
             yield { type: 'ContextCompactRetry', payload: { stage: 'start', attempt: 0, evictedMessages: 0, reclaimedTokens: 0, estimatedTokens: 0 }, timestamp: Date.now() };
             try {
               const inspected = await compactBeforeSend.call(compactor, messages, cacheSchedule);
-              const replaced = inspected.messages !== messages;
+              // 无实际改写的 no-op 压缩也会返回新的数组（ordered 每次重建）：
+              // 不能把它当成功换代，否则 stillPressured 会让本回合余下所有
+              // 主动压缩都被关掉（2026-12-25 审计：冷水位目标错配放大）。
+              const replaced = inspected.messages !== messages
+                && (inspected.compacted || inspected.summarized
+                  || (inspected.evictedMessages ?? 0) > 0 || (inspected.reclaimedTokens ?? 0) > 0);
               if (replaced) {
                 messages.length = 0;
                 messages.push(...inspected.messages);
@@ -1170,7 +1224,7 @@ export class AgentLoopEngine {
                 // 还没动手——停消费、salvage 已到手的 content/toolCalls（此刻
                 // toolCalls 通常为空），注入内部提示走既有 resume 缝让模型
                 // 直接动手。截断的不是答案，是无产出的自检循环。cap=0 关闸。
-                const cap = reasoningCapChars();
+                const cap = reasoningNudge.capChars();
                 if (cap > 0 && reasoningText.length >= cap && !sawToolCall) {
                   capTruncated = true;
                   await thinkStream.return?.(undefined);
@@ -1658,7 +1712,7 @@ export class AgentLoopEngine {
 
       budget.addTokens(content + reasoningText);
       // 单轮思考体量记账：阈值以上才落一条处方，配平点送达（见 shared/reasoningNudge）。
-      recordReasoningVolume(reasoningText.length);
+      reasoningNudge.noteRoundVolume(reasoningText.length);
       messages.push({
         role: 'assistant' as const,
         content,
@@ -1900,7 +1954,7 @@ export class AgentLoopEngine {
         }
         // 验证守卫已经给出确定性结论（别再重跑、改代码或收尾）；模型继续
         // 长篇自检只会白烧时间与 token，余下轮次收紧思考硬顶（本回合有效）。
-        if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0) tightenReasoningCapForTurn();
+        if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0) reasoningNudge.tightenNextRound();
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
         for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...reuseRefusedCalls]) {
           const refusal: ExecutedToolResult = {
@@ -2035,12 +2089,20 @@ export class AgentLoopEngine {
         // 真机判例：GUI 默认 detached，继承来的账本一条也用不上）。
         // 本回合的两张表仍然保守作废：分支在并行写，父会话不该拿自己批前的缓存
         // 当最新证据。
+        const scriptWrites: string[] = [];
+        for (const tr of executedResults) {
+          if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) continue;
+          const call = toolCalls.find(c => c.id === tr.toolCallId);
+          const path = verificationScriptWritePath(tr.toolName, call?.function.arguments);
+          if (path) scriptWrites.push(path);
+        }
         const worldChangingResult = (deferred: boolean) => executedResults.some((tr) =>
           !tr.engineRefusal && !tr.synthetic && tr.result.success === true
           && (tr.result.deferred === true) === deferred
           && tr.toolName !== 'execute_command' && !isReadOnlyTool(tr.toolName)
           // 只改校验脚本不算产品代码变了：不换代、不把上一轮读过的产品文件
-          // 与已通过验证的结论一并作废（2026-12-25 复测判例）。
+          // 与已通过验证的结论一并作废（2026-12-25 复测判例）。该脚本自身的
+          // 读/命令缓存与「已通过」结论由下方定向作废（2026-12-25 审计）。
           && !isVerificationScriptWrite(tr.toolName, toolCalls.find(c => c.id === tr.toolCallId)?.function.arguments));
         const batchChangedWorld = worldChangingResult(false);
         const batchDispatchedDelegation = worldChangingResult(true);
@@ -2075,7 +2137,7 @@ export class AgentLoopEngine {
             if (isReadRepeatTool(tr.toolName)) {
               if (branchOutcomeOf(tr) !== undefined) continue;
               const readText = textOfResult(tr).slice(0, 8_000);
-              turnReadRuns.set(key, { text: readText, worldGen: turnWorldGen });
+              turnReadRuns.set(key, { text: readText, worldGen: turnWorldGen, path: pathFromToolArgs(call.function.arguments) });
               // 只把 read_file 记进会话账（与命中范围一致）：记账范围宽于命中范围
               // 只会白占条目，不影响正确性，但会让账本难以解释。
               if (tr.toolName === 'read_file' && sessionReuse?.enabledFor?.('read')) sessionReuse.record(key, readText);
@@ -2092,7 +2154,7 @@ export class AgentLoopEngine {
               sessionReuse?.bumpWorld();
             }
             const text = textOfResult(tr).slice(0, 8_000);
-            turnCommandRuns.set(key, { text, worldGen: turnWorldGen });
+            turnCommandRuns.set(key, { text, worldGen: turnWorldGen, command: commandStringOf(call.function.arguments) });
             // 整文件读记账：输出没被截半（长度 < 8k 记账上限且不带截断标记）
             // 才进表——拿半截正文当全文去重等于骗模型；输出面与上下文同一
             // 截半口径，命中时复用的是模型已见过的那份。
@@ -2106,6 +2168,33 @@ export class AgentLoopEngine {
             // 会话账本同口径记（默认后台/失败/合成已在上方滤掉）：下一回合
             // 同参命令在下一代之前都能命中。
             sessionReuse?.record(key, text);
+          }
+          // 校验脚本改写只作废引用这份脚本的读/命令缓存与已通过结论：脚本
+          // 本体变了，旧输出/旧结论不再成立，但产品代码的缓存与输入指纹仍
+          // 有效（不推进全局世界代）。迟到的同批命令也按引用关系清掉。
+          if (scriptWrites.length > 0) {
+            for (const [key, entry] of [...turnReadRuns]) {
+              if (scriptWrites.some((sp) => pathsReferSameFile(entry.path, sp))) turnReadRuns.delete(key);
+            }
+            for (const wfPath of [...turnWholeFileReads.keys()]) {
+              if (scriptWrites.some((sp) => pathsReferSameFile(wfPath, sp))) turnWholeFileReads.delete(wfPath);
+            }
+            for (const [key, entry] of [...turnCommandRuns]) {
+              if (entry.worldGen === turnWorldGen
+                && (!entry.command || scriptWrites.some((sp) => commandMentionsScript(entry.command, sp)))) {
+                turnCommandRuns.delete(key);
+              }
+            }
+            const dropSessionEntry = (key: string, text: string): boolean => {
+              const hay = `${key}\n${text}`.replace(/\\/g, '/');
+              return scriptWrites.some((sp) => {
+                const full = normalizeMatchPath(sp);
+                const base = full.split('/').pop() ?? full;
+                return (full.length > 0 && hay.includes(full)) || (base.length > 0 && hay.includes(base));
+              });
+            };
+            if (sessionReuse?.invalidateWhere) sessionReuse.invalidateWhere(dropSessionEntry);
+            else sessionReuse?.bumpWorld();
           }
         }
         const executedByCallId = new Map(executedResults.map((tr) => [tr.toolCallId, tr]));
@@ -2337,6 +2426,7 @@ export class AgentLoopEngine {
             }
             if (!isReadOnlyTool(name)) verifyReuse.invalidate();
           }
+          if (scriptWrites.length > 0) verifyReuse.invalidateForScript(scriptWrites);
         }
         for (const tr of toolResults) {
           const call = toolCalls.find((c) => c.id === tr.toolCallId);
@@ -2398,7 +2488,7 @@ export class AgentLoopEngine {
 
         // 思考体量处方（shared/reasoningNudge）：与并行提醒同一缝，每回合至多
         // 一次。指令型提醒也过 noteBudget——同一段文字 K 轮内不重复。
-        const reasoningNote = instructionNote(takeReasoningNudge());
+        const reasoningNote = instructionNote(reasoningNudge.takeNudge());
         if (reasoningNote) {
           messages.push({ role: 'user' as const, content: reasoningNote, internal: true });
           budget.addTokens(reasoningNote);

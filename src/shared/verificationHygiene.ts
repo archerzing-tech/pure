@@ -95,12 +95,26 @@ export function isVerificationScriptCommand(command: string): boolean {
   });
 }
 
-/** 写入目标是不是验证脚本本身（按文件名认，与落点判据同一张表）。
+/** 验证脚本常见目录：工作区 tests/ 或临时目录里的 test/check 名字才算校验脚本；
+ *  src/ 下的 check.ts、test-util.ts 是产品源码，不能被这份判据吞掉（2026-12-25
+ *  审计：宽文件名正则会把它当「只改校验脚本」，编辑后既不换代也不失效缓存）。 */
+const VERIFICATION_SCRIPT_DIR = /^(?:tests?|__tests__|specs?|e2e|verify|verification|smoke|scripts?|tmp)$/i;
+/** 非验证目录里只认明确的验证动词前缀：verify/e2e/smoke/acceptance/diag；
+ *  不认裸 check/test（太容易撞上产品源码 check.ts / test-util.ts）。 */
+const VERIFICATION_SCRIPT_STRICT_NAME = /^(?:verify|e2e|smoke|acceptance|diag)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+
+/** 写入目标是不是验证脚本本身（与落点判据同一张表）。
  *  只改校验脚本不算产品代码改动：守卫的计数/指纹不因它重置（2026-12-25 复测：
  *  模型反复改 verify.mjs 再重跑，同一脚本 8 次里 7 次在修测试自己）。 */
 export function isVerificationScriptPath(path: string): boolean {
-  const base = path.trim().replace(/\\/g, '/').split('/').pop() ?? '';
-  return VERIFICATION_SCRIPT_NAME.test(base);
+  const norm = path.trim().replace(/\\/g, '/');
+  if (!norm) return false;
+  const base = norm.split('/').pop() ?? '';
+  if (!VERIFICATION_SCRIPT_NAME.test(base)) return false;
+  if (isTemporaryPath(norm)) return true;
+  const dirs = norm.split('/').slice(0, -1);
+  if (dirs.some((seg) => VERIFICATION_SCRIPT_DIR.test(seg))) return true;
+  return VERIFICATION_SCRIPT_STRICT_NAME.test(base);
 }
 
 function normalizeCommand(command: string): string {
@@ -345,6 +359,9 @@ export interface VerificationReuseGuard {
   noteResult(toolName: string, rawArgs: string | undefined, passed: boolean): void;
   /** 其它可能改树的操作（shell 非验证命令/写类工具）：作废所有「已通过」结论。 */
   invalidate(): void;
+  /** 校验脚本被改写：只作废引用该脚本的「已通过」结论（脚本本体变了，旧结论
+   *  不再能证明当前脚本会通过），产品代码的输入指纹与其它命令结论照旧。 */
+  invalidateForScript(paths: readonly string[]): void;
   /** 某条验证命令是否记着「已通过」（测试/观测用）。 */
   hasPassed(command: string): boolean;
 }
@@ -421,6 +438,16 @@ export function createVerificationReuseGuard(
       passed.clear();
       writes.clear();
       refusals.clear();
+    },
+    invalidateForScript(paths) {
+      if (paths.length === 0) return;
+      const bases = paths.map((p) => p.trim().replace(/\\/g, '/').split('/').pop() ?? '').filter(Boolean);
+      for (const command of [...passed.keys()]) {
+        if (bases.some((base) => command.includes(base))) {
+          passed.delete(command);
+          refusals.delete(command);
+        }
+      }
     },
     hasPassed(command) {
       return passed.has(normalizeVerificationCommand(command));

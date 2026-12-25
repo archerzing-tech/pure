@@ -10,6 +10,7 @@ import {
   hashVerificationInputs,
   isTemporaryPath,
   isVerificationScriptCommand,
+  isVerificationScriptPath,
   judgeVerificationLocation,
   shouldReuseVerification,
   normalizeVerificationCommand,
@@ -27,6 +28,16 @@ describe('临时路径与验证脚本落点', () => {
     expect(isTemporaryPath('C:\\Users\\me\\AppData\\Local\\Temp\\diag.js')).toBe(true);
     expect(isTemporaryPath('tests/verify_dungeon.js')).toBe(false);
     expect(isTemporaryPath('scripts/e2e/smoke.mjs')).toBe(false);
+  });
+
+  it('验证脚本路径判定收紧：产品源码 check.ts / test-util.ts 不算校验脚本', () => {
+    expect(isVerificationScriptPath('tests/verify_sum.js')).toBe(true);
+    expect(isVerificationScriptPath('game/verify.mjs')).toBe(true);
+    expect(isVerificationScriptPath('/tmp/e2e_dungeon.js')).toBe(true);
+    expect(isVerificationScriptPath('scripts/e2e/smoke.mjs')).toBe(true);
+    expect(isVerificationScriptPath('src/check.ts')).toBe(false);
+    expect(isVerificationScriptPath('src/test-util.ts')).toBe(false);
+    expect(isVerificationScriptPath('game/check.ts')).toBe(false);
   });
 
   it('临时脚本建议落到工作区 tests/ 下，去掉目录与临时前缀', () => {

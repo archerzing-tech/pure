@@ -306,6 +306,7 @@ export function planCompaction(
     target: number,
     reason: CompactionReason,
     absoluteTrigger?: number,
+    absoluteTarget?: number,
   ): CompactionSchedule => ({
     action,
     trigger,
@@ -313,7 +314,9 @@ export function planCompaction(
     triggerTokens: absoluteTrigger !== undefined && absoluteTrigger > 0
       ? Math.round(absoluteTrigger)
       : (max > 0 ? Math.round(trigger * max) : 0),
-    targetTokens: max > 0 ? Math.round(target * max) : 0,
+    targetTokens: absoluteTarget !== undefined && absoluteTarget > 0
+      ? Math.round(absoluteTarget)
+      : (max > 0 ? Math.round(target * max) : 0),
     reason,
     disclosure: disclosureFor(state, budget, action, reason, trigger),
   });
@@ -331,10 +334,20 @@ export function planCompaction(
     // 永远不到（单步 11 万 token 对 300k 窗口只有 37%），上下文却每步全价
     // 重付。没有可保前缀时按绝对量压一次，与 toolOutputPrune 的 60k 绝对线
     // 同理；有命中或热窗时仍按原排期，不打断缓存。
-    const cold = !state.samples.some((s) => s.cacheReported && s.hitTokens > 0);
+    // 只认同一压缩代次里 provider 真正报过的低命中样本：不报 cache 字段的
+    // provider（no hit data）不能当成 0% 命中，只命中固定 system 前缀也不算
+    // 正文有缓存。绝对触发 + 绝对目标同源，避免大窗口下目标 0.7×max 高于
+    // 触发线而原地不驱逐（2026-12-25 审计）。
+    const currentSamples = state.samples.filter(
+      (s) => s.prefixGen === state.prefixGen && s.cacheReported,
+    );
+    const cold = currentSamples.length > 0 && currentSamples.every((s) => {
+      const total = s.hitTokens + s.missTokens;
+      return total > 0 && s.hitTokens / total < 0.1;
+    });
     const floor = cfg.coldFloorTokens;
     if (cold && floor > 0 && consumed >= floor) {
-      return emit('compact-now', softTrigger, softTarget, 'cache-cold', floor);
+      return emit('compact-now', softTrigger, softTarget, 'cache-cold', floor, Math.max(1, floor * softTarget));
     }
     return emit('none', softTrigger, softTarget, 'below-soft');
   }

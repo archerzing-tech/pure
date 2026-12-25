@@ -156,6 +156,10 @@ export function createCommandReuseSession(
       worldGen += 1;
       ledger = clearCommandReuseLedger(ledger, worldGen);
     },
+    invalidateWhere(predicate) {
+      const kept = ledger.entries.filter((e) => e.worldGen !== worldGen || !predicate(e.key, e.text));
+      if (kept.length !== ledger.entries.length) ledger = { ...ledger, entries: kept };
+    },
     enabledFor(surface) {
       return surface === 'read' ? surfaces.read === true : surfaces.command !== false;
     },
