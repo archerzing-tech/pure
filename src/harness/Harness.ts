@@ -29,6 +29,7 @@ import type {
 } from '../shared/types';
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
 import { stripUserTurnContext } from '../shared/promptLayers';
+import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, type ContextMode } from '../shared/contextMode';
 
 /**
  * [2026-11-13 真机判例] continueTurn/run 的 messages 形状守卫。
@@ -82,6 +83,13 @@ import type { UserHooksConfig } from '../shared/userHooks';
 // critical path. A timeout degrades to the plain system prompt (memories are
 // an enhancement, never a prerequisite).
 const MEMORY_SEARCH_TIMEOUT_MS = 1500;
+/** 轻聊档极短偏好摘要上限（2026-12-26 用户确认「轻聊档保留极短摘要」）：
+ *  最多两条用户偏好、合计 240 字符；其余记忆/自适应/教训一律不进轻聊档。 */
+const CHAT_MEMORY_MAX_ENTRIES = 2;
+const CHAT_MEMORY_MAX_CHARS = 240;
+const CHAT_MEMORY_ENTRY_MAX_CHARS = 120;
+const CHAT_MEMORY_OPEN = '<chat_memory>';
+const CHAT_MEMORY_CLOSE = '</chat_memory>';
 // withTimeout 本体已提为共享实现（src/shared/timing.ts）——本文件的这版是
 // 审计批 3 认定的正确样板，七处漏清定时器的同型竞速全部收编到它上面。
 
@@ -134,6 +142,12 @@ export interface HarnessConfig {
   promptAssembler?: PromptAssembler;
   /** Provider/model context budget used for memory injection and history sizing. */
   promptBudget?: PromptBudgetConfig;
+  /** 智能上下文档位（2026-12-26）：chat 跳过记忆检索/反思/漂移探针并把有效
+   *  窗口夹到轻聊档；缺省 work 保持原行为。CLI 同一 Harness 跨回合可经
+   *  setContextMode 动态切换。 */
+  contextMode?: ContextMode;
+  /** 有效窗口封顶（任务档/轻聊档由宿主用 contextBudgetForMode 算出）。 */
+  contextBudgetCapTokens?: number;
   /** Local-first trace collector; records hashes/metadata, never raw prompts by default. */
   observability?: PromptObservability;
   /** Runtime strategy selector; defaults to the shared adaptive control plane. */
@@ -471,6 +485,8 @@ export class Harness {
   private readonly inFlightDrift = new Set<Promise<unknown>>();
   private characterDriftTurn = 0;
   private readonly reflection: Required<ReflectionConfig>;
+  /** 当前回合的上下文档位（智能上下文切换，见 shared/contextMode）。 */
+  private contextMode: ContextMode = 'work';
 
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
@@ -494,11 +510,13 @@ export class Harness {
       ?? config.observability
       ?? promptObservability;
     this.adaptiveControl = config.adaptiveControlPlane ?? adaptiveControlPlane;
+    this.contextMode = config.contextMode ?? 'work';
     if (config.contextEngine && config.promptBudget) {
-      config.contextEngine.configureBudget(
-        resolvePromptBudget(config.promptBudget).availableInputTokens,
-        () => this.currentToolsDefs(),
-      );
+      const available = resolvePromptBudget(config.promptBudget).availableInputTokens;
+      const cap = config.contextBudgetCapTokens
+        ?? (this.contextMode === 'chat' ? contextBudgetForMode('chat', available) : undefined);
+      config.contextEngine.setBudgetCap?.(cap);
+      config.contextEngine.configureBudget(available, () => this.currentToolsDefs());
     }
     if (config.stateStore) {
       this.stateMgr = new StateManager(config.stateStore, config.sessionId);
@@ -522,7 +540,37 @@ export class Harness {
     }
   }
 
+  /** 切换上下文档位（CLI 同一 Harness 跨回合共用时由宿主逐回合调用）。
+   *  档位变化必须解冻 system prompt 与窗口封顶：否则轻聊回合过后仍沿用
+   *  全量编码 prompt，或任务回合仍被 8k 轻聊窗口夹死。 */
+  setContextMode(mode: ContextMode, budgetCapTokens?: number): void {
+    const changed = this.contextMode !== mode;
+    this.contextMode = mode;
+    this.config.contextMode = mode;
+    if (changed) {
+      this.sessionSystemPrompt = undefined;
+      this.sessionMemoryInjection = undefined;
+      this.currentAdaptiveStrategy = undefined;
+    }
+    const available = resolvePromptBudget(this.config.promptBudget).availableInputTokens;
+    const cap = budgetCapTokens
+      ?? (changed || this.config.contextBudgetCapTokens === undefined
+        ? contextBudgetForMode(mode, available)
+        : this.config.contextBudgetCapTokens);
+    this.config.contextBudgetCapTokens = cap;
+    if (this.config.contextEngine) {
+      this.config.contextEngine.setBudgetCap?.(cap);
+      this.config.contextEngine.configureBudget(available, () => this.currentToolsDefs());
+    }
+  }
+
+  getContextMode(): ContextMode {
+    return this.contextMode;
+  }
+
   private currentToolsDefs(): ToolDefinition[] {
+    // 轻聊档不向模型披露任何工具 schema（固定成本里最大的一块）。
+    if (this.contextMode === 'chat') return [];
     return this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
   }
 
@@ -564,7 +612,8 @@ export class Harness {
       liveBranchFacts: this.config.liveBranchFacts,
       tools: this.config.tools,
       toolsDefs: this.currentToolsDefs(),
-      toolsDefsProvider: this.config.toolsDefsProvider,
+      // 包一层当前档位：轻聊档即使底层注册了工具也不向引擎披露 schema。
+      toolsDefsProvider: this.config.toolsDefsProvider ? () => this.currentToolsDefs() : undefined,
       budget: this.config.budget,
       verifier: this.config.verifier,
       hooks: this.config.hooks,
@@ -622,7 +671,7 @@ export class Harness {
   ): AsyncGenerator<EngineEvent, void, void> {
     this.verificationSummary = 'No project-level verification evidence was recorded.';
     this.verificationPassed = false;
-    this.scheduleMemoryDecay();
+    if (this.contextMode !== 'chat') this.scheduleMemoryDecay();
     let runningMessages: Message[] = [];
     let resumed = false;
     if (this.stateMgr) {
@@ -643,7 +692,9 @@ export class Harness {
     // 与惯例，混进检索查询和 Symptom 只会稀释语义、污染跨会话记忆。
     const memoryUserPrompt = stripUserTurnContext(userPrompt);
     this.currentUserRequest = memoryUserPrompt;
-    const composed = await this.composeMemoryPrompt(systemPrompt, memoryUserPrompt);
+    const composed = this.contextMode === 'chat'
+      ? { systemPrompt, injection: await this.composeChatMemorySummary(memoryUserPrompt) }
+      : await this.composeMemoryPrompt(systemPrompt, memoryUserPrompt);
     const effectiveSystemPrompt = composed.systemPrompt;
     // §2.1 cache freeze: this composed prompt is the session's system prompt
     // from now on — continueTurn reuses it instead of recomposing. The
@@ -762,7 +813,7 @@ export class Harness {
         // successful completion becomes a successful_pattern memory; failures
         // the policy retried and that eventually succeeded become error_pattern
         // memories. Failures never block the session.
-        if (this.config.memory) {
+        if (this.config.memory && this.contextMode !== 'chat') {
           const drainedFailures = await ledger.flushDeadEnds(memoryUserPrompt);
           if (event.payload.isComplete) {
             // E1.1 — reflection-triggered turns write their lesson through the
@@ -831,7 +882,7 @@ export class Harness {
   ): AsyncGenerator<EngineEvent, void, void> {
     this.verificationSummary = 'No project-level verification evidence was recorded.';
     this.verificationPassed = false;
-    this.scheduleMemoryDecay();
+    if (this.contextMode !== 'chat') this.scheduleMemoryDecay();
     // §2.1 cache freeze — do NOT recompose here. Re-searching memory against
     // the follow-up prompt (and re-running the adaptive strategy) rewrites the
     // system prompt between turns, which invalidates provider-side cache
@@ -845,6 +896,22 @@ export class Harness {
     // continueTurn 的记忆/教训路径同样剥掉 <task_context> 壳（模型输入不变）。
     const memoryTurnPrompt = stripUserTurnContext(newUserPrompt);
     if (this.sessionSystemPrompt === undefined) {
+      if (this.contextMode === 'chat') {
+        // 轻聊档 system 就是宿主给的极简 prompt；记忆只注入极短偏好摘要
+        // （<chat_memory>，与工作档 <session_memory> 分开，切回任务档时不会
+        // 被误判成「完整记忆已注入」而跳过检索）。
+        this.sessionSystemPrompt = systemPrompt;
+        this.sessionMemoryInjection = undefined;
+        const chatInjected = messages.some(
+          (m) => m.role === 'user' && typeof m.content === 'string'
+            && (m.content.includes('<session_memory>') || m.content.includes(CHAT_MEMORY_OPEN)),
+        );
+        if (!chatInjected) {
+          const brief = await this.composeChatMemorySummary(memoryTurnPrompt);
+          this.sessionMemoryInjection = brief || undefined;
+          if (brief) turnUserPrompt = `${brief}\n\n${newUserPrompt}`;
+        }
+      } else {
       // 真机判例（2026-11-06）：GUI 的 CodingAgent 在 send() 里每回合重建，
       // Harness 实例的冻结域只有一回合宽——「本实例未冻结」不代表「会话未
       // 注入」。注入已随首轮 user 消息活在历史里（P1 契约），历史里已带着
@@ -863,6 +930,7 @@ export class Harness {
         this.sessionSystemPrompt = composed.systemPrompt;
         this.sessionMemoryInjection = composed.injection || undefined;
         if (composed.injection) turnUserPrompt = `${composed.injection}\n\n${newUserPrompt}`;
+      }
       }
     }
     const effectiveSystemPrompt = this.sessionSystemPrompt;
@@ -940,7 +1008,7 @@ export class Harness {
       }
       // §12.3 retried-error write — NOT gated on stateMgr: the GUI runs
       // continuation turns without a state store but with memory.
-      if (event.type === 'Completed' && this.config.memory) {
+      if (event.type === 'Completed' && this.config.memory && this.contextMode !== 'chat') {
         const drainedFailures = await ledger.flushDeadEnds(memoryTurnPrompt);
         if (event.payload.isComplete) {
           // E1.1 — same Completed seam as run(): reflector for triggered
@@ -1038,7 +1106,57 @@ export class Harness {
    * preferences / error patterns into the system prompt. Never throws — a
    * memory failure degrades to the plain system prompt.
    */
+  /** 轻聊档极短偏好摘要：只取最多两条 user_preference，每条截短、合计 ≤240
+   *  字符；搜索超时/失败静默降级，不阻塞寒暄回合，也不注入其余记忆类型。 */
+  private async composeChatMemorySummary(userPrompt: string): Promise<string> {
+    if (!this.config.memory) return '';
+    const queryText = stripUserTurnContext(userPrompt);
+    let memories: Awaited<ReturnType<IMemoryStore['search']>> = [];
+    try {
+      memories = await withTimeout(
+        this.config.memory.search(queryText, { k: 3, projectPath: this.projectPath() }),
+        MEMORY_SEARCH_TIMEOUT_MS,
+        'chat memory search',
+      );
+    } catch {
+      memories = [];
+    }
+    const collect = (entries: Awaited<ReturnType<IMemoryStore['search']>>): string[] => entries
+      .filter(m => m.type === 'user_preference' && m.confidence !== 'low')
+      .map(m => m.content.trim())
+      .filter(Boolean);
+    let preferences = collect(memories);
+    if (preferences.length === 0) {
+      try {
+        preferences = collect(this.config.memory.list({
+          type: 'user_preference',
+          activeOnly: true,
+          projectPath: this.projectPath(),
+        }));
+      } catch {
+        preferences = [];
+      }
+    }
+    const seen = new Set<string>();
+    const picked: string[] = [];
+    let used = 0;
+    for (const raw of preferences) {
+      const entry = raw.length > CHAT_MEMORY_ENTRY_MAX_CHARS
+        ? `${raw.slice(0, CHAT_MEMORY_ENTRY_MAX_CHARS)}…`
+        : raw;
+      if (seen.has(entry)) continue;
+      if (picked.length >= CHAT_MEMORY_MAX_ENTRIES) break;
+      if (used + entry.length > CHAT_MEMORY_MAX_CHARS) break;
+      seen.add(entry);
+      picked.push(entry);
+      used += entry.length;
+    }
+    if (picked.length === 0) return '';
+    return `${CHAT_MEMORY_OPEN}\nUser preferences (brief):\n${picked.map(p => `- ${p}`).join('\n')}\n${CHAT_MEMORY_CLOSE}`;
+  }
+
   private async composeMemoryPrompt(systemPrompt: string, userPrompt: string): Promise<{ systemPrompt: string; injection: string }> {
+    if (this.contextMode === 'chat') return { systemPrompt, injection: await this.composeChatMemorySummary(userPrompt) };
     // 检索查询与策略分类只吃用户原话：调用方可能传入带 <task_context> 壳的
     // 装配后 prompt，壳里的环境事实/惯例会稀释检索语义与策略判形。
     const queryText = stripUserTurnContext(userPrompt);

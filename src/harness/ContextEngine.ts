@@ -818,6 +818,10 @@ export class ContextEngine {
   /** 缓存窗口命中序列（2026-12 A-P2）：provider 每次请求的命中/未命中与
    *  压缩代次。只做排期，不影响估价比（usageScale 仍是独立一路）。 */
   private cacheWindow: CacheWindowState = emptyCacheWindowState();
+  /** 有效窗口封顶（智能上下文档位）：任务/轻聊档把 1M 级窗口夹到工作集大小。
+   *  configureBudget 若来自 provider 反推的真实上限，也必须在封顶内落地——
+   *  否则一次 context 错误会把封顶悄悄抬回 1M，长历史再次全量重发。 */
+  private maxTokensCap?: number;
 
   constructor(config: ContextEngineConfig) {
     this.config = {
@@ -1485,8 +1489,19 @@ export class ContextEngine {
     return this.config.maxTokens;
   }
 
+  /** 设置当前档位的有效窗口封顶（undefined/false 清除封顶）。 */
+  setBudgetCap(maxTokens?: number): void {
+    this.maxTokensCap = maxTokens !== undefined && Number.isFinite(maxTokens) && maxTokens > 0
+      ? Math.floor(maxTokens)
+      : undefined;
+    if (this.maxTokensCap !== undefined && this.config.maxTokens !== undefined) {
+      this.config.maxTokens = Math.min(this.config.maxTokens, this.maxTokensCap);
+    }
+  }
+
   configureBudget(maxTokens: number, toolsProvider?: () => ToolDefinition[]): void {
-    this.config.maxTokens = Math.max(1, maxTokens);
+    const capped = this.maxTokensCap !== undefined ? Math.min(maxTokens, this.maxTokensCap) : maxTokens;
+    this.config.maxTokens = Math.max(1, capped);
     if (toolsProvider) this.config.toolsProvider = toolsProvider;
   }
 

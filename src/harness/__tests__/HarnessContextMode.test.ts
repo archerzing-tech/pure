@@ -1,0 +1,207 @@
+// src/harness/__tests__/HarnessContextMode.test.ts
+// 智能上下文切换的引擎侧接线：chat 档零工具、不检索/注入记忆；切回 work
+// 解冻 system prompt 并恢复工具与记忆；窗口封顶不被 provider 反推上限抬起。
+
+import { describe, expect, it } from 'bun:test';
+import { Harness } from '../Harness';
+import { ContextEngine } from '../ContextEngine';
+import { createDefaultHarnessConfig } from '../../coding-agent/defaultHarnessConfig';
+import type {
+  BudgetConfig,
+  IMemoryStore,
+  LLMAdapter,
+  LLMChunk,
+  MemoryEntry,
+  Message,
+  ToolDefinition,
+} from '../../shared/types';
+
+const BUDGET: BudgetConfig = {
+  maxTurns: 10,
+  maxTotalTokens: 200_000,
+  maxExecutionTime: 600_000,
+  warningThreshold: 0.8,
+  graceTurns: 3,
+};
+
+const READ_TOOL: ToolDefinition = {
+  name: 'read_file',
+  description: 'read a file',
+  input_schema: { type: 'object', properties: {}, required: [] },
+};
+
+const TOOLS = {
+  getTools: () => [READ_TOOL],
+  getMetadata: () => ({ isWrite: false }),
+  execute: async () => ({ id: 'x', toolName: 'read_file', result: 'ok', success: true, duration: 1 }),
+};
+
+class FakeMemoryStore implements IMemoryStore {
+  entries: MemoryEntry[] = [];
+  searchCalls = 0;
+  async add(entry: Omit<MemoryEntry, 'id'>): Promise<string> {
+    const id = `m${this.entries.length}`;
+    this.entries.push({ ...entry, id, decayScore: 1 });
+    return id;
+  }
+  async search(): Promise<MemoryEntry[]> {
+    this.searchCalls++;
+    return this.entries;
+  }
+  async forget(): Promise<void> {}
+  async removeById(): Promise<boolean> { return false; }
+  async decay(): Promise<void> {}
+  async recordHits(): Promise<void> {}
+  list(): MemoryEntry[] { return this.entries; }
+}
+
+function recordingLLM(): LLMAdapter & { calls: Array<{ messages: Message[]; tools: ToolDefinition[] }> } {
+  const calls: Array<{ messages: Message[]; tools: ToolDefinition[] }> = [];
+  return {
+    calls,
+    stream: async function* (messages: Message[], tools: ToolDefinition[] = []): AsyncGenerator<LLMChunk, void, void> {
+      calls.push({ messages: messages.map(m => ({ ...m })), tools });
+      yield { type: 'content', content: 'ok' };
+      yield { type: 'done', content: 'ok', toolCalls: [] };
+    },
+    complete: async () => ({ content: 'ok', toolCalls: [] }),
+  };
+}
+
+async function drain(gen: AsyncGenerator<unknown, void, void>): Promise<void> {
+  for await (const _ of gen) { /* drain */ }
+}
+
+describe('Harness 智能上下文档位', () => {
+  it('chat 档：零工具、只注入极短偏好摘要（<chat_memory>），不注入 <session_memory>', async () => {
+    const memory = new FakeMemoryStore();
+    await memory.add({
+      type: 'user_preference',
+      content: 'User prefers TypeScript',
+      timestamp: Date.now(),
+      sessionId: 'old',
+      projectPath: '/ws',
+    });
+    const llm = recordingLLM();
+    const harness = new Harness({
+      sessionId: 's-chat',
+      llm,
+      tools: TOOLS,
+      toolsDefs: [READ_TOOL],
+      budget: BUDGET,
+      memory,
+      projectPath: '/ws',
+      contextMode: 'chat',
+      contextBudgetCapTokens: 8_000,
+    });
+    await drain(harness.run('CHAT SYS', 'hello'));
+
+    expect(llm.calls.length).toBe(1);
+    expect(llm.calls[0].tools).toEqual([]);
+    const [system, user] = llm.calls[0].messages;
+    expect(system.content).toBe('CHAT SYS');
+    expect(user.content).toContain('<chat_memory>');
+    expect(user.content).toContain('User prefers TypeScript');
+    expect(user.content).not.toContain('<session_memory>');
+    expect(user.content.length).toBeLessThan(400);
+  });
+
+  it('极短偏好摘要最多两条、每条截短、合计 ≤240 字符', async () => {
+    const memory = new FakeMemoryStore();
+    for (const content of ['偏好一 '.repeat(80), '偏好二 '.repeat(80), '偏好三']) {
+      await memory.add({
+        type: 'user_preference',
+        content,
+        timestamp: Date.now(),
+        sessionId: 'old',
+        projectPath: '/ws',
+      });
+    }
+    const llm = recordingLLM();
+    const harness = new Harness({
+      sessionId: 's-brief',
+      llm,
+      toolsDefs: [],
+      budget: BUDGET,
+      memory,
+      projectPath: '/ws',
+      contextMode: 'chat',
+    });
+    await drain(harness.run('CHAT SYS', 'hello'));
+    const user = llm.calls[0].messages.find(m => m.role === 'user')!;
+    const block = user.content.slice(user.content.indexOf('<chat_memory>'), user.content.indexOf('</chat_memory>'));
+    expect(block).toContain('偏好一');
+    expect(block).not.toContain('偏好三');
+    const bulletChars = block.split('\n').filter(l => l.startsWith('- ')).reduce((sum, l) => sum + l.length - 2, 0);
+    expect(bulletChars).toBeLessThanOrEqual(240);
+  });
+
+  it('同一会话切回 work：解冻系统提示词，恢复工具面与记忆注入', async () => {
+    const memory = new FakeMemoryStore();
+    await memory.add({
+      type: 'user_preference',
+      content: 'User prefers TypeScript',
+      timestamp: Date.now(),
+      sessionId: 'old',
+      projectPath: '/ws',
+    });
+    const llm = recordingLLM();
+    const harness = new Harness({
+      sessionId: 's-switch',
+      llm,
+      tools: TOOLS,
+      toolsDefs: [READ_TOOL],
+      budget: BUDGET,
+      memory,
+      projectPath: '/ws',
+      contextMode: 'chat',
+      contextBudgetCapTokens: 8_000,
+    });
+    await drain(harness.run('CHAT SYS', 'hello'));
+    harness.setContextMode('work', 96_000);
+    const history: Message[] = [
+      { role: 'system', content: 'CHAT SYS' },
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: '你好' },
+    ];
+    await drain(harness.continueTurn('WORK SYS', history, '帮我做一个记账应用'));
+
+    // 轻聊首轮查一次极短摘要；切回 work 因历史只有 <chat_memory>（不是
+    // <session_memory>）仍会重新检索并注入完整记忆块。
+    expect(memory.searchCalls).toBe(2);
+    const workCall = llm.calls[1];
+    expect(workCall.messages[0].content).toContain('WORK SYS');
+    expect(workCall.messages[0].content).not.toBe('CHAT SYS');
+    const newUser = workCall.messages.filter(m => m.role === 'user').at(-1)!;
+    expect(newUser.content).toContain('<session_memory>');
+    expect(newUser.content).toContain('User prefers TypeScript');
+    expect(workCall.tools.map(t => t.name)).toEqual(['read_file']);
+  });
+
+  it('provider 反推的真实上限也被档位封顶夹住', () => {
+    const engine = new ContextEngine({ maxMessages: 20, maxTokens: 1_000_000 });
+    engine.setBudgetCap(96_000);
+    engine.configureBudget(1_000_000);
+    expect(engine.inputWindowTokens()).toBe(96_000);
+    // AgentLoopEngine 从报文学到 900k 真实上限时不能把封顶抬回 1M。
+    engine.configureBudget(900_000);
+    expect(engine.inputWindowTokens()).toBe(96_000);
+    // 更小的真实上限仍然生效。
+    engine.configureBudget(30_000);
+    expect(engine.inputWindowTokens()).toBe(30_000);
+  });
+
+  it('默认 Harness 工厂支持 maxTokensCap', () => {
+    const llm: LLMAdapter = {
+      stream: async function* () { yield { type: 'done' as const, content: '', toolCalls: [] }; },
+      complete: async () => ({ content: 'ok', toolCalls: [] }),
+    };
+    const plumbing = createDefaultHarnessConfig({
+      llm,
+      promptBudget: { contextWindowTokens: 1_000_000, outputReserveTokens: 0, safetyMarginTokens: 0 },
+      toolsProvider: () => [],
+      maxTokensCap: 96_000,
+    });
+    expect(plumbing.contextEngine.inputWindowTokens()).toBe(96_000);
+  });
+});

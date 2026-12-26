@@ -34,7 +34,7 @@ describe('fix round status line', () => {
 describe('repo map exploration bubble', () => {
   it('只在动手回合采集，且气泡摘要来自同一份地图', () => {
     const src = readSource(new URL('../chat.ts', import.meta.url));
-    const gate = src.indexOf('const handsOnTurn = effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);');
+    const gate = src.indexOf('const handsOnTurn = !chatTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);');
     expect(gate).toBeGreaterThan(-1);
     const after = src.slice(gate, gate + 1200);
     // 骨架图与验证入口共用这一道闸门、同一次并行采集：问答轮两者都不进提示词。
@@ -2767,7 +2767,7 @@ describe('plan-by-thinking flow', () => {
     expect(src).toMatch(/this\.judgeLlm = judgeModel\s*\?\s*createLLMAdapter\(\{ \.\.\.config, model: judgeModel \}, lightOpts\)\s*:\s*createLLMAdapter\(config, lightOpts\);/);
     // 预判层退役（2026-11-06）：思考档由形态判据落定——寒暄形状（短输入/
     // 无代码/无 URL/历史无工具活动）轻档，其余主档；「不确定就当复杂」。
-    expect(src).toMatch(/const lightTurn = isLightShapedTurn\(turnShape\(userText\), forcedMode, historyHadToolUse\);/);
+    expect(src).toMatch(/const lightTurn = chatTurn \|\| isLightShapedTurn\(turnShape\(userText\), forcedMode, historyHadToolUse\);/);
     // 嘴/手分开（刀 B 细化 1）：主流 THINK 流适配器经 wrapThinkStream 包一层
     // （进流 +1 / finally -1）——isThinkingStreamActive 读这个计数，插话直投
     // 后要不要掐流重入就靠它。裸 createLLMAdapter 会让重入判据永远读到假。

@@ -10,10 +10,12 @@ import { closeDanglingFence } from './fenceHygiene';
 import { detectReplyLanguage, replyLanguageDirective } from './langDetect';
 import { activeCharacterCore, activeCharacterExpression } from '../character';
 import { promptObservability, promptVersion, type PromptObservability } from './promptObservability';
+import type { ContextMode } from './contextMode';
 import {
   BUILD_DELIVERABLE_PROMPT,
   CAPABILITY_GAP_LADDER,
   CHART_DSL_PROMPT,
+  CHAT_MODE_PROMPT,
   MAP_DSL_PROMPT,
   PAINT_DSL_PROMPT,
   COMPLETION_PROMPT,
@@ -88,6 +90,9 @@ export interface PromptAssemblyContext {
    *  事实（needsDeliveryGate），不是从措辞猜的。它同时把回合推成编码回合，
    *  并挂上交付形态规则（build_deliverable）。 */
   buildTurn?: boolean;
+  /** 上下文档位（2026-12-26 智能上下文切换）：chat 只装配人物核心 + 轻聊
+   *  规则，不带编码协议/技能/环境；缺省 work 保持原全量装配。 */
+  contextMode?: ContextMode;
   surface: PromptSurface;
   capabilities: string;
   /** Definitions sent in the provider's separate tools payload. They are
@@ -752,13 +757,6 @@ export class PromptAssembler {
    *  that does not know the request pays nothing for the DSL detail. */
   buildSystemFragments(context: PromptAssemblyContext, userText?: string): PromptFragment[] {
     const capabilities = context.capabilities.trim();
-    // 编码回合的常驻瘦身（2026-11-17）：语气与输出格式换成精简版，呈现类
-    // 纪律（信息价值原则 / 可视指针）不随这一轮进场。理由：这两类在复杂
-    // 工程回合里占常驻预算四成以上，而编码交付物是 diff 不是好看的回答。
-    // buildTurn：宿主从流程闸门传进来的机械事实（工程创作形态/已批准的构建
-    // 计划）。它也是编码回合——否则「做一个原型」这种没有代码动作词的说法
-    // 会继续背完整展示纪律（图表/折叠卡），而这轮的交付物是磁盘上的文件。
-    const codingTurn = wantsCodingTurn(userText ?? '', context.mode) || context.buildTurn === true;
     // null = 显式关闭；未传 / 空白 = 取当前激活内核。空内容经 fragment() 收口。
     const characterCore = context.characterCore === null
       ? ''
@@ -768,6 +766,22 @@ export class PromptAssembler {
     const characterExpression = context.characterExpression === null
       ? ''
       : (context.characterExpression?.trim() || activeCharacterExpression());
+    // 轻聊档（2026-12-26 确认「人格核心可以动」）：省略完整人格核心/表达投影
+    // 与全部编码协议/工具规则/技能/环境，只留模型身份 + 极简短人格/轻聊规则；
+    // 固定成本从 ~17k 降到 ~250 token。工作档的人格投影保持不变。
+    if (context.contextMode === 'chat') {
+      return [
+        fragment('model_identity', buildModelIdentity(context.modelIdentity), 118, true),
+        fragment('chat_mode', CHAT_MODE_PROMPT, 110, true),
+      ].filter((item): item is PromptFragment => item !== null);
+    }
+    // 编码回合的常驻瘦身（2026-11-17）：语气与输出格式换成精简版，呈现类
+    // 纪律（信息价值原则 / 可视指针）不随这一轮进场。理由：这两类在复杂
+    // 工程回合里占常驻预算四成以上，而编码交付物是 diff 不是好看的回答。
+    // buildTurn：宿主从流程闸门传进来的机械事实（工程创作形态/已批准的构建
+    // 计划）。它也是编码回合——否则「做一个原型」这种没有代码动作词的说法
+    // 会继续背完整展示纪律（图表/折叠卡），而这轮的交付物是磁盘上的文件。
+    const codingTurn = wantsCodingTurn(userText ?? '', context.mode) || context.buildTurn === true;
     return [
       // conventions 已随 P2 下沉 user turn（envFacts），system 段不再有
       // project_conventions pinned fragment——项目切换/reflector 更新不再毁缓存。

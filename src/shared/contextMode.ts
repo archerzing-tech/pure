@@ -1,0 +1,164 @@
+// src/shared/contextMode.ts
+// 智能上下文切换（2026-12-26）：按这一轮真实要做的事切换上下文档位，而不是
+// 每个会话永远背全套编码工具与系统提示词。
+//
+// 为什么需要两档而不是把全局 prompt 一味砍小：
+//   - 简单闲聊（hello / 翻译一句话 / 讲个笑话）不需要工作区、工具 schema、
+//     技能索引、记忆与全景环境事实。全量编码上下文光固定成本就约 17–24k
+//     token（实测 GUI workspace hello：system ≈6.4k + tools ≈10.9k，provider
+//     报 24k），一句 hello 付这个价明显不合理。
+//   - 同一个会话可能先 hello、后要做一个项目，再回到一句「谢谢」。档位必须
+//     按回合动态切换：轻聊回合只带人物核心与最近对话；任务回合恢复完整
+//     agent 能力；再回轻聊时只投影最近文本 + 既有摘要，不丢工作账（宿主
+//     原始转录不被截断）。
+//   - 任务回合在 1M 窗口上原样重发全量历史同样昂贵：工作档给有效窗口封顶
+//     （默认 96k），由 ContextEngine 现有的 L1 工具结果压缩 + L2 摘要 +
+//     滑动窗口在有界窗口内滚动，而不是等撞上 85%×1M 才开始压。
+//
+// 判据全部是纯机械形态（输入文本 / 附件 / 活动计划 / 显式模式），不调模型；
+// 不确定时一律偏向 work：误判成 work 只多花一些 token，误判成 chat 会让
+// 需要改文件的请求没有工具可用，代价不对称。决策边界：本模块只做宿主手脚
+// （把上下文与工具面照实切换），任务本身仍由模型完成。
+
+import { estimateTextTokens } from './tokenEstimate';
+import type { Message } from './types';
+
+export type ContextMode = 'chat' | 'work';
+
+/** 轻聊回合的有效输入预算上限（含人物 prompt；历史另行投影）。 */
+export const CHAT_CONTEXT_BUDGET_TOKENS = 8_000;
+/** 任务回合的有效输入预算上限（provider 窗口更大时也不全量重发）。 */
+export const WORK_CONTEXT_BUDGET_TOKENS = 96_000;
+/** 轻聊回合从历史里投影的最近文本预算（不含轻聊 system prompt）。 */
+export const CHAT_HISTORY_BUDGET_TOKENS = 4_000;
+
+export interface ContextModeInput {
+  userText: string;
+  hasImages?: boolean;
+  hasAttachments?: boolean;
+  forcedMode?: string;
+  /** 当前有未完成的活动计划（计划续跑/审批态）。 */
+  activePlan?: boolean;
+  /** 承接上一轮的继续/确认/插话重入，必须保留工作上下文。 */
+  continuing?: boolean;
+  /** 首轮之后的继续词（继续 / continue）需要保留工作能力。 */
+  hasHistory?: boolean;
+}
+
+export interface ContextModeDecision {
+  mode: ContextMode;
+  reason: string;
+}
+
+/** 需要工作区/工具的信号：命中任一项就走 work（保守，误判成本低）。 */
+const WORK_CUE_RE = new RegExp(
+  [
+    // 读取 / 查看 / 搜索 / 列举
+    '(?:读取|读一下|读读|查看|打开|列出|搜索|搜一下|查找|找一下|查一下|遍历|扫描|读取文件|看(?:看|一下|下))',
+    // 改动 / 构建 / 运行 / 交付
+    '(?:修改|改动|修复|修正|删除|移除|新增|添加|创建|新建|编写?|编辑|保存|写入|重命名|移动|复制|替换|重构|实现|优化|迁移|搭建|开发|部署|启动|停止|重启|运行|执行|测试|构建|编译|安装|卸载|下载|上传|提交|推送|拉取|合并|发布|打包|调试|排查|诊断)',
+    // 工程对象 / 环境词
+    '(?:代码|仓库|项目|工作区|目录|文件夹|文件|脚本|命令|终端|shell|bash|git|github|npm|pnpm|bun|cargo|python|node|服务器|端口|日志|报错|异常|崩溃|白屏|接口|数据库|依赖|配置|文档|表格|网页|网站|页面|应用|游戏|插件|工具|组件|程序|天气|新闻)',
+    // 英文工作动词 / 对象
+    '\\b(?:fix|repair|debug|diagnose|implement|refactor|patch|add|remove|delete|replace|upgrade|migrate|rename|update|change|optimi[sz]e|test|write|build|create|run|exec|execute|install|download|upload|read|open|edit|search|find|list|deploy|commit|push|pull|merge|release|file|files|dir|folder|repo|project|code|script|command|terminal|shell|config|server|error|bug|api|sql|weather|news)\\b',
+    // 工程/视觉创作形态（写/做/生成/画 + 产物名词）
+    '(?:(?:写|做|创[建作]|生成|开[发发]|搭[建载]|制作|画一?[张个只幅])[^\\n]{0,12}(?:项目|应用|网站|网页|游戏|脚本|页面|系统|插件|组件|服务|工具|程序|接口|文档|表格|演示|ppt|excel|图|图片|图表|插画|海报|app|cli))',
+    '(?:svg|mermaid|流程图|思维导图|架构图|示意图|看板|dashboard)',
+  ].join('|'),
+  'i',
+);
+
+/** 明确承接上一轮工作的短句（「继续」本身没有工作动词，但绝不能掉进 chat）。 */
+const CONTINUATION_RE = /^(?:继续|接着|往下|然后呢|下一步|continue|go\s+on|keep\s+going|proceed)(?:$|[\s，,。.!！])/i;
+
+/** 代码块 / URL / 路径形态：短句也能装下真工作。 */
+const CODE_BLOCK_RE = /```/;
+const URL_RE = /https?:\/\//;
+const PATH_RE = /(?:^|\s)[\w.-]*(?:\/|\\|\.\w{1,6}\b)/;
+
+export function resolveContextMode(input: ContextModeInput): ContextModeDecision {
+  if (input.forcedMode) return { mode: 'work', reason: 'forced-mode' };
+  if (input.activePlan) return { mode: 'work', reason: 'active-plan' };
+  if (input.continuing) return { mode: 'work', reason: 'continuing' };
+  if (input.hasImages) return { mode: 'work', reason: 'images' };
+  if (input.hasAttachments) return { mode: 'work', reason: 'attachments' };
+  const text = input.userText.trim();
+  if (!text) return { mode: 'chat', reason: 'empty' };
+  if (CONTINUATION_RE.test(text) && input.hasHistory !== false) {
+    return { mode: 'work', reason: 'continuation' };
+  }
+  if (CODE_BLOCK_RE.test(text)) return { mode: 'work', reason: 'code-block' };
+  if (URL_RE.test(text)) return { mode: 'work', reason: 'url' };
+  if (PATH_RE.test(text)) return { mode: 'work', reason: 'path' };
+  // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
+  if (text.length > 200) return { mode: 'work', reason: 'long-form' };
+  if (WORK_CUE_RE.test(text)) return { mode: 'work', reason: 'work-cue' };
+  return { mode: 'chat', reason: 'light-chat' };
+}
+
+/** 把 provider 可用输入预算夹到当前档位的有效上限（小窗口保持原值）。 */
+export function contextBudgetForMode(mode: ContextMode, availableInputTokens: number): number {
+  const cap = mode === 'chat' ? CHAT_CONTEXT_BUDGET_TOKENS : WORK_CONTEXT_BUDGET_TOKENS;
+  const available = Number.isFinite(availableInputTokens) ? Math.floor(availableInputTokens) : cap;
+  return Math.max(1, Math.min(available, cap));
+}
+
+const SUMMARY_PREFIX = 'Earlier conversation summary:';
+
+/**
+ * 轻聊回合的历史投影：只保留最近的非内部 user/assistant 文本 + 既有摘要。
+ *
+ * 为什么不直接把完整历史丢给 ContextEngine 压：轻聊回合若在长项目之后到来，
+ * 8k 档位会立刻触发一次 L2 摘要调用，一句 hello 等摘要模型几十秒；而工作
+ * 历史里的工具调用/结果对回答寒暄没有价值。这里纯文本裁剪、零 LLM 调用，
+ * 不修改宿主保存的原始转录，切回任务档时完整历史仍然可用。
+ */
+export function projectHistoryForChat(
+  messages: readonly Message[],
+  budgetTokens: number = CHAT_HISTORY_BUDGET_TOKENS,
+): Message[] {
+  const budget = Math.max(0, Math.floor(budgetTokens));
+  if (budget <= 0 || messages.length === 0) return [];
+  let summary: Message | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role === 'system' && (message.content ?? '').startsWith(SUMMARY_PREFIX)) {
+      summary = message;
+      break;
+    }
+  }
+  const selected: Message[] = [];
+  let used = 0;
+  if (summary) {
+    const summaryTokens = estimateTextTokens(summary.content ?? '');
+    if (summaryTokens <= budget) {
+      used = summaryTokens;
+    } else {
+      summary = undefined;
+    }
+  }
+  // 从最新往回取：保留最近几轮对话优先；遇到工具调用/内部提示直接跳过。
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== 'user' && message.role !== 'assistant') continue;
+    if (message.internal) continue;
+    const text = message.content ?? '';
+    if (!text.trim()) continue;
+    if (message.role === 'assistant' && (message.toolCalls?.length || !text.trim())) continue;
+    const tokens = estimateTextTokens(text);
+    const remaining = budget - used;
+    if (tokens > remaining) {
+      // 最新一条本身就超预算时保留截断版（只截最新，避免拼出半截早期上下文）。
+      if (selected.length === 0 && remaining > 0) {
+        const capChars = Math.max(1, Math.floor(remaining * 4));
+        selected.unshift({ role: message.role, content: `${text.slice(0, capChars)}…` });
+      }
+      break;
+    }
+    selected.unshift({ role: message.role, content: text });
+    used += tokens;
+    if (used >= budget) break;
+  }
+  if (summary) selected.unshift(summary);
+  return selected;
+}

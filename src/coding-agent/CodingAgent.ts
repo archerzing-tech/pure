@@ -27,6 +27,7 @@ import {
   type ToolQuarantineState,
 } from '../harness/toolQuarantine';
 import { PromptAssembler, type PromptBudgetConfig, type PromptSkill } from '../shared/PromptAssembler';
+import type { ContextMode } from '../shared/contextMode';
 import { renderBranchLedger } from '../shared/branchLedger';
 import { branchPathKey, type BranchRawFilePort } from '../shared/branchOverlayPort';
 import type { BranchWorktreePort } from './branchWorktree';
@@ -85,6 +86,11 @@ export interface CodingAgentConfig {
   /** Shared prompt compiler for application and Harness context assembly. */
   promptAssembler?: PromptAssembler;
   promptBudget?: PromptBudgetConfig;
+  /** 智能上下文档位（2026-12-26）：chat 轻聊档不带工具、不检索记忆、窗口
+   *  夹到轻聊预算；缺省 work。 */
+  contextMode?: ContextMode;
+  /** 当前档位的有效窗口封顶（宿主用 contextBudgetForMode 算出）。 */
+  contextBudgetCapTokens?: number;
   /** Optional local trace collector shared by prompt assembly and Harness runs. */
   observability?: PromptObservability;
   permissionMode?: PermissionMode;
@@ -245,7 +251,8 @@ export class CodingAgent {
     const plumbing = createDefaultHarnessConfig({
       llm: config.llm,
       promptBudget: config.promptBudget,
-      toolsProvider: () => this.toolRegistry.getTools(),
+      toolsProvider: () => config.contextMode === 'chat' ? [] : this.toolRegistry.getTools(),
+      maxTokensCap: config.contextBudgetCapTokens,
       failureHistory: config.failureHistory,
       rehydration: config.rehydration,
       cacheWindowKey: config.sessionId,
@@ -432,6 +439,8 @@ export class CodingAgent {
       workspaceAvailable: config.workspaceAvailable ?? Boolean(config.projectPath),
       promptAssembler: promptCompiler,
       promptBudget: config.promptBudget,
+      contextMode: config.contextMode,
+      contextBudgetCapTokens: config.contextBudgetCapTokens,
       observability: config.observability,
       contextEngine,
       // VERIFY phase: run the built-in checks (or the caller's custom verifier)
@@ -467,7 +476,7 @@ export class CodingAgent {
       // 人格轨道 刀 5 — 长会话人格漂移探针（每个回合免层抽查 + 每 8 轮/命中时
       // 一次黄金探针短调用）。GUI 与 CLI 在这里同源打开，关也关在同一处；
       // 触发时机 / 判定口径 / 成本上界见 src/character/drift.ts。
-      characterDrift: true,
+      characterDrift: config.contextMode !== 'chat',
     });
   }
 

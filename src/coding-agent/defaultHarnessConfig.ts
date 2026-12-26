@@ -40,13 +40,19 @@ export interface DefaultHarnessConfigOptions {
   /** 跨回合缓存窗口披露的会话键（2026-12-02）：多窗口/多会话共进程时隔离
    *  信箱；缺省空串保持单会话旧行为。 */
   cacheWindowKey?: string;
+  /** 智能上下文档位的有效窗口封顶（见 shared/contextMode）。 */
+  maxTokensCap?: number;
 }
 
 export function createDefaultHarnessConfig(options: DefaultHarnessConfigOptions): DefaultHarnessPlumbing {
+  const available = resolvePromptBudget(options.promptBudget).availableInputTokens;
+  const maxTokens = options.maxTokensCap !== undefined
+    ? Math.max(1, Math.min(available, options.maxTokensCap))
+    : available;
   return {
     contextEngine: new ContextEngine({
       maxMessages: 20,
-      maxTokens: resolvePromptBudget(options.promptBudget).availableInputTokens,
+      maxTokens,
       toolsProvider: options.toolsProvider,
       llm: options.llm,
       rehydration: options.rehydration,

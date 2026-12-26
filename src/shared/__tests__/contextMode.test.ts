@@ -1,0 +1,114 @@
+// src/shared/__tests__/contextMode.test.ts
+// 智能上下文切换的纯判据：轻聊 vs 任务、有效窗口封顶、轻聊历史投影。
+
+import { describe, expect, it } from 'bun:test';
+import {
+  CHAT_CONTEXT_BUDGET_TOKENS,
+  CHAT_HISTORY_BUDGET_TOKENS,
+  WORK_CONTEXT_BUDGET_TOKENS,
+  contextBudgetForMode,
+  projectHistoryForChat,
+  resolveContextMode,
+} from '../contextMode';
+import type { Message } from '../types';
+
+describe('resolveContextMode — 轻聊/任务动态切换', () => {
+  it('简单问候、闲聊、常识问答与纯文本创作走轻聊档', () => {
+    for (const text of [
+      'hello',
+      '你好',
+      'hi, how are you?',
+      '讲个笑话',
+      '1+1等于几',
+      '什么是闭包',
+      '帮我翻译一下这句话',
+      '帮我写一首诗',
+    ]) {
+      expect(resolveContextMode({ userText: text }).mode).toBe('chat');
+    }
+  });
+
+  it('工程请求、读取/搜索文件、代码块、URL、路径与长描述走任务档', () => {
+    for (const text of [
+      '修复登录超时并补回归测试',
+      '读一下 README.md',
+      '看看 package.json 里写了什么',
+      '帮我做一个待办事项网站',
+      '搜索一下最新的 React 版本',
+      '```ts\nconsole.log(1)\n```',
+      'https://example.com/docs 这个页面讲什么',
+      '请看 src/ui/chat.ts 第 20 行',
+      '这是一个很长很长的任务描述。'.repeat(30),
+    ]) {
+      expect(resolveContextMode({ userText: text }).mode).toBe('work');
+    }
+  });
+
+  it('会话态信号（活动计划/继续/附件/图片/显式模式）强制任务档', () => {
+    expect(resolveContextMode({ userText: 'hello', activePlan: true }).mode).toBe('work');
+    expect(resolveContextMode({ userText: '继续', hasHistory: true }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'continue', hasHistory: true }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'hello', hasImages: true }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'hello', hasAttachments: true }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'hello', forcedMode: 'build' }).mode).toBe('work');
+  });
+
+  it('同一会话先 hello 后做项目：判据随请求动态切换', () => {
+    expect(resolveContextMode({ userText: 'hello', hasHistory: false }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: '帮我做一个记账应用', hasHistory: true }).mode).toBe('work');
+    // 项目做完后回到寒暄不因历史用过工具就强制背全量编码上下文。
+    expect(resolveContextMode({ userText: '谢谢', hasHistory: true }).mode).toBe('chat');
+  });
+});
+
+describe('contextBudgetForMode — 有效窗口封顶', () => {
+  it('1M 窗口：轻聊夹到 8k，任务夹到 96k', () => {
+    expect(contextBudgetForMode('chat', 1_000_000)).toBe(CHAT_CONTEXT_BUDGET_TOKENS);
+    expect(contextBudgetForMode('work', 1_000_000)).toBe(WORK_CONTEXT_BUDGET_TOKENS);
+  });
+
+  it('小窗口保持 provider 原值，不被抬高', () => {
+    expect(contextBudgetForMode('chat', 4_000)).toBe(4_000);
+    expect(contextBudgetForMode('work', 16_000)).toBe(16_000);
+  });
+});
+
+describe('projectHistoryForChat — 轻聊回合只投影最近文本 + 既有摘要', () => {
+  const messages: Message[] = [
+    { role: 'system', content: 'Earlier conversation summary: 已搭好记账应用，入口 src/main.ts。' },
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: '你好！' },
+    { role: 'user', content: '帮我做一个记账应用' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'write_file', arguments: '{"path":"src/main.ts","content":"..."}' } }] },
+    { role: 'tool', toolCallId: 'c1', toolName: 'write_file', content: 'wrote 12 lines' },
+    { role: 'assistant', content: '记账应用已经做好，入口是 src/main.ts。' },
+    { role: 'user', content: '谢谢', internal: true },
+  ];
+
+  it('丢掉工具调用/结果与内部提示，保留摘要与最近文本答复', () => {
+    const projected = projectHistoryForChat(messages, 4_000);
+    expect(projected[0]?.content).toContain('Earlier conversation summary');
+    expect(projected.every(m => m.role === 'system' || m.role === 'user' || m.role === 'assistant')).toBe(true);
+    expect(projected.some(m => m.toolCalls?.length)).toBe(false);
+    expect(projected.some(m => m.role === 'tool')).toBe(false);
+    expect(projected.some(m => m.content?.includes('谢谢'))).toBe(false);
+    expect(projected.some(m => m.content?.includes('记账应用已经做好'))).toBe(true);
+  });
+
+  it('按 token 预算从最新往回裁剪，不超预算', () => {
+    const longHistory: Message[] = Array.from({ length: 20 }, (_, i) => ([
+      { role: 'user' as const, content: `问题 ${i} ${'细节 '.repeat(80)}` },
+      { role: 'assistant' as const, content: `回答 ${i} ${'内容 '.repeat(80)}` },
+    ])).flat();
+    const projected = projectHistoryForChat(longHistory, 600);
+    expect(projected.length).toBeGreaterThan(0);
+    const total = projected.reduce((sum, m) => sum + Math.ceil((m.content ?? '').length / 4), 0);
+    expect(total).toBeLessThanOrEqual(2_000);
+    expect(projected[projected.length - 1].content).toContain('回答 19');
+  });
+
+  it('预算为 0 或空历史返回空数组', () => {
+    expect(projectHistoryForChat(messages, 0)).toEqual([]);
+    expect(projectHistoryForChat([], CHAT_HISTORY_BUDGET_TOKENS)).toEqual([]);
+  });
+});

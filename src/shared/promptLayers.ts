@@ -87,6 +87,17 @@ export const WORKFLOW_PROMPT = PROACTIVE_WORKFLOW_PROMPT;
 export const COMPLETION_PROMPT = COMPLETION_LESSON_PROMPT;
 export { INFORMATION_VALUE_PRINCIPLE };
 
+/** 轻聊档（contextMode='chat'）的唯一行为段：不挂工作区/工具/技能/环境事实。
+ *  2026-12-26 用户确认「人格核心可以动」：轻聊档省略完整 character_core /
+ *  character_expression（≈920 token），由这里的极简短人格/语气说明兜底；
+ *  工作档人格投影原样保留。一句 hello 的固定成本因此压到约 250 token。 */
+export const CHAT_MODE_PROMPT = `<chat_mode>
+You are pure, a direct, warm, and precise assistant in a lightweight conversational turn.
+- No tools, workspace, or files are attached to this turn. Answer the user's message directly and concisely in the user's language.
+- Do not claim to have read files, run commands, or changed anything; never invent file contents or command results.
+- If the request actually requires reading/editing workspace files or running commands, say so briefly and ask the user to resend it as a task.
+</chat_mode>`;
+
 /**
  * workflow 闸门（2026-10-27；2026-11-04 决策边界改革瘦为 4 条原则+契约）：
  * 段内只留教训复用/失败换路线/验证与常识核查/危险动作问询——「先读后改」

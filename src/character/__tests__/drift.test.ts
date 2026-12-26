@@ -158,7 +158,8 @@ describe('漂移守卫（成本上界 + 故障不误报）', () => {
     expect((harness.match(/this\.observeCharacterDrift\(event\.payload\.finalOutput\)/g) ?? []).length).toBe(2);
     const gui = readFileSync(new URL('../../coding-agent/CodingAgent.ts', import.meta.url), 'utf8');
     const cli = readFileSync(new URL('../../../src/cliHarness.ts', import.meta.url), 'utf8');
-    expect(gui).toContain('characterDrift: true');
+    // GUI 轻聊档不挂漂移探针（2026-12-26 智能上下文切换）；任务档仍同源打开。
+    expect(gui).toContain("characterDrift: config.contextMode !== 'chat'");
     expect(cli).toContain('characterDrift: true');
   });
 

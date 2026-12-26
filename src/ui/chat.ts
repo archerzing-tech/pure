@@ -157,6 +157,7 @@ import { formatBytes } from '../shared/format';
 import { summarizeToolResult } from '../shared/toolDigest';
 import { showToast } from '../shared/toast';
 import { mergeTranscriptWithTurn } from '../shared/conversation';
+import { CHAT_HISTORY_BUDGET_TOKENS, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
 import { t } from '../shared/i18n';
 import { effectiveProxyUrl } from '../shared/proxy';
 import { buildShellContext } from '../shared/shellEnv';
@@ -2526,7 +2527,11 @@ export class ChatController {
     compact(messages: Message[], options?: { force?: boolean }): Promise<ContextCompactionResult>;
     getLastCompactionResult?(): ContextCompactionResult | undefined;
     suggestCompaction?(messages: Message[]): import('../shared/cacheWindow').CompactionSchedule;
+    configureBudget?(maxTokens: number): void;
+    setBudgetCap?(maxTokens?: number): void;
   };
+  /** 最近一回合的上下文档位（chat 轻聊 / work 任务），后台预压与手动压缩按它取预算。 */
+  private activeContextMode: ContextMode = 'work';
   private preCompactedMessages: Message[] | null = null;
   private lastPreemptiveCompactToastAt = 0;
   private preCompactSourceMessages: Message[] | null = null;
@@ -3124,12 +3129,18 @@ export class ChatController {
     }
     this.cancelBackgroundPreCompaction();
     const config = this.resolvedGuiConfig(loadConfig());
+    const available = resolvePromptBudget(promptBudgetForProvider(config?.customProviders, config?.provider, config?.model, config?.providerOverrides, config?.capabilityProbes)).availableInputTokens;
+    // 手动压缩走任务档有界窗口（不随 1M provider 窗口全量保留，也不被上一轮
+    // 轻聊档的 8k 窗口夹死）。
+    const maxTokens = contextBudgetForMode('work', available);
     const contextEngine = this.contextEngine ?? new ContextEngine({
       maxMessages: 20,
-      maxTokens: resolvePromptBudget(promptBudgetForProvider(config?.customProviders, config?.provider, config?.model, config?.providerOverrides, config?.capabilityProbes)).availableInputTokens,
+      maxTokens,
       rehydration: this.contextRehydration(),
       cacheWindowKey: this.sessionId,
     });
+    contextEngine.setBudgetCap?.(maxTokens);
+    contextEngine.configureBudget?.(maxTokens);
     this.contextEngine = contextEngine;
     const result = await contextEngine.compact(messages, { force: true });
     if (result.compacted) {
@@ -5773,6 +5784,25 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         this.activePlanCardSnapshot?.complete === true;
       const continuingPlan = !activePlanFinished && this.activeComplexPlan !== null && this.hasHistory && !forcedMode;
       const planPauseRequested = !activePlanFinished && this.activeComplexPlan !== null && !this.hasHistory && !forcedMode;
+      // ── 智能上下文切换（2026-12-26）─────────────────────────────────────
+      // 轻聊回合只带人物核心 + 最近对话，不挂工具/技能/工作区上下文；同一会话
+      // 里下一句要做事时自动切回任务档。任务档有效窗口封顶（不随 1M 窗口全量
+      // 重发），由 ContextEngine 的摘要 + 滑动窗口在有界预算里滚动。
+      const contextDecision = resolveContextMode({
+        userText,
+        hasImages: userImages.length > 0,
+        hasAttachments: (userMessageAttachments?.length ?? 0) > 0,
+        forcedMode,
+        activePlan: !activePlanFinished && this.activeComplexPlan !== null,
+        continuing: confirmationReplyExpected,
+        hasHistory: this.hasHistory || this.messages.length > 0,
+      });
+      const chatTurn = contextDecision.mode === 'chat';
+      this.activeContextMode = contextDecision.mode;
+      const availableInputTokens = resolvePromptBudget(
+        promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
+      ).availableInputTokens;
+      const contextBudgetCapTokens = contextBudgetForMode(contextDecision.mode, availableInputTokens);
       // 裁决实例：插话裁决要的是「时机×内容」那一下判断，不是一段思考散文，
       // 而暗推理会把预算整个吃掉（见 judgeLlm 字段注的实测数字）。
       // 刀 4.2 判例轻档：phaseModels.judge 配了轻模型时，这个缝整体换轻模型
@@ -5793,7 +5823,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // All setup that could throw synchronously (adapter creation, agent construction)
       // Memory skill toggle: when disabled, skip learning + memory injection.
       const memoryEnabled = config.skills?.memory ?? true;
-      if (memoryEnabled) {
+      if (memoryEnabled && !chatTurn) {
         const entries = harvestUserPreferences(userText, {
           sessionId: this.sessionId,
           projectPath: effectiveWorkspace,
@@ -5837,7 +5867,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // reasoning_effort 上；判错方向是安全的（寒暄误判主档只慢一两秒，
       // 工作误判轻档被工具历史判据挡住）。
       const historyHadToolUse = this.messages.some((m) => m.role === 'tool');
-      const lightTurn = isLightShapedTurn(turnShape(userText), forcedMode, historyHadToolUse);
+      // 轻聊档连历史里做过工具活也不升档：这一轮本身只是寒暄/常识问答。
+      const lightTurn = chatTurn || isLightShapedTurn(turnShape(userText), forcedMode, historyHadToolUse);
       // 嘴/手分开（2026-10-28 细化 1）：主流 THINK 流适配器经 wrapThinkStream
       // 包一层——进流 +1、finally -1，isThinkingStreamActive 读这个计数。
       // P1-c：主回合的每个 chat_stream 都带当前会话 id，Rust 侧把文本增量
@@ -6264,7 +6295,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // generate_image joins the tool list when the provider supports
         // text-to-image (imageGen flag below) — otherwise models answer image
         // requests with ```svg blocks as before.
-        toolsDefs: effectiveWorkspace ? undefined : [
+        toolsDefs: chatTurn ? [] : effectiveWorkspace ? undefined : [
           ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
           ...SYS_INFO_DEFS,
           ...DYNAMIC_CAPABILITY_TOOL_DEFS,
@@ -6273,6 +6304,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           ASK_USER_TOOL_DEF,
           PRESENT_OPTIONS_TOOL_DEF,
         ],
+        contextMode: contextDecision.mode,
+        contextBudgetCapTokens,
         budget: DEFAULT_BUDGET,
         // P3-3 — 同一执行池内在飞读上限（Settings 尚无输入行，
         // 缺省走协调器默认 5；config.maxReadConcurrency 存在时生效）。
@@ -6288,7 +6321,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 下层 AGENTS.md 的引擎侧通路：模型真读了哪个文件，那个目录的规则
         // 就进下一轮（请求文本里的路径提示仍是提前量）。conventionsDelivered
         // 是会话级「已进转录」账，跨轮复用后长会话不重复注入同一份规则。
-        workspaceConventions: effectiveWorkspace
+        workspaceConventions: !chatTurn && effectiveWorkspace
           ? guiWorkspaceConventions(effectiveWorkspace, this.conventionsDelivered)
           : undefined,
         conventionsPreloaded: () => guiPreloadedNestedSources,
@@ -6296,19 +6329,19 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 生产侧并行提醒的回合中途通道（run4 判例：envFacts 只在 send 装配
         // 生效，单 send 长回合必须走引擎内部消息缝）。取走即清——同一处方
         // 只付一次 token；下次过阈会再记。
-        pullTurnParallelNudge: () => takeBuildParallelNudge(),
+        pullTurnParallelNudge: chatTurn ? undefined : () => takeBuildParallelNudge(),
         // 并行提醒的回合账在引擎里（2026-11-23 收口）：宿主只回答「这次调用
         // 是不是委派」——委派出现后引擎就不再催拆分。
         isDelegationCall: (toolName) => subagentNames.has(toolName),
         // Cross-session memory: passed only when the Memory skill is enabled;
         // the Harness composes it into the system prompt at session start.
-        memory: memoryEnabled ? memoryStore : undefined,
+        memory: memoryEnabled && !chatTurn ? memoryStore : undefined,
         // P0 棘轮 — 进化总开关（Settings → Skills；与 memory 同一 `!== false`
         // 读取惯例）+ 本会话注入的技能名单（与下方 assemble() 同源）。控归因
         // 记账与 E1.1 反思器（P0-1：关掉时 agent_run 记录与旧格式逐字节一致、
         // 回合末零反思 LLM 调用）。
         evolutionEnabled: config.skills?.evolution !== false,
-        injectedSkills: [
+        injectedSkills: chatTurn ? [] : [
           ...(config.hubSkills ?? []).filter((s) => s.enabled).map((s) => s.name),
           ...(await loadAppSkills(effectiveWorkspace)).map((s) => s.name),
         ],
@@ -6325,7 +6358,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // in error_pattern memories escalate the failure ladder immediately.
         // 只读当前项目（无工作区即 '' 桶）——list 不传 projectPath 会返回全项目，
         // A 项目的失败教训会污染 B 项目的失败阶梯（跨项目串台）。
-        failureHistory: memoryEnabled
+        failureHistory: memoryEnabled && !chatTurn
           ? failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true, projectPath: effectiveWorkspace || '' }))
           : undefined,
         projectPath: effectiveWorkspace || '',
@@ -6340,8 +6373,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 那个键——与 main.ts 挂持久化 sink 的是同一个单例，GUI 的记账直接落 JSONL。
         observability: promptObservability,
         promptBudget: promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
-        mcpClient: this.mcpClient,
-        mcpServers: this.deferredInitDone ? undefined : (config.mcpServers ?? []),
+        mcpClient: chatTurn ? undefined : this.mcpClient,
+        mcpServers: chatTurn ? undefined : this.deferredInitDone ? undefined : (config.mcpServers ?? []),
         mcpExcludedPrefixes: config.mcpExcludedPrefixes,
         proxyUrl: mcpProxyUrl(config),
         permissionManager: this.permissionManager,
@@ -6383,7 +6416,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // before the first model call. A cold stdio server (spawn + initialize)
       // used to spend the full budget serially in front of the first token.
       let mcpConnectPromise: Promise<void> | null = null;
-      if (!this.deferredInitDone) {
+      if (!this.deferredInitDone && !chatTurn) {
         this.mcpSessionId = sendSessionId;
         this.mcpConfigSnapshot = JSON.stringify([config.mcpServers ?? [], mcpProxyUrl(config)]);
         this.mcpClient = codingAgent.mcpClient;
@@ -6452,7 +6485,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         this.mcpConfigSnapshot = JSON.stringify([servers, mcpProxyUrl(current)]);
         return { tools: client.getTools(), persisted: true };
       };
-      const promptTools = effectiveWorkspace
+      const promptTools = chatTurn ? [] : effectiveWorkspace
         ? codingAgent.toolRegistry.getTools()
         : [
             ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
@@ -6460,8 +6493,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             ...DYNAMIC_CAPABILITY_TOOL_DEFS,
             ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
           ];
-      const conventions = await loadGuiConventions(effectiveWorkspace || undefined, userText);
-      systemPrompt = buildSystemPrompt(!!effectiveWorkspace, usingTemporaryWorkspace, config, promptTools, imageGen, conventions, (userMessageAttachments?.length ?? 0) > 0);
+      const conventions = chatTurn ? '' : await loadGuiConventions(effectiveWorkspace || undefined, userText);
+      if (!chatTurn) {
+        systemPrompt = buildSystemPrompt(!!effectiveWorkspace, usingTemporaryWorkspace, config, promptTools, imageGen, conventions, (userMessageAttachments?.length ?? 0) > 0);
+      }
       this.contextEngine = engineHost.getContextEngine();
 
       // ── Logical-trap pre-scan (runs in plain-chat AND workspace mode):
@@ -7523,20 +7558,22 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       if (assessmentFlow) {
         assessmentFlow.setPhase('execute', '已通过评估闸门，开始按确认范围小步执行…');
       }
-      const finalPromptTools = effectiveWorkspace
-        ? [...codingAgent.toolRegistry.getTools(), ...codingAgent.toolRegistry.getSubagentTools()]
-        : promptTools;
+      const finalPromptTools = chatTurn
+        ? []
+        : effectiveWorkspace
+          ? [...codingAgent.toolRegistry.getTools(), ...codingAgent.toolRegistry.getSubagentTools()]
+          : promptTools;
       // App skills (~/.pure/skills, installed by the capability-gap protocol)
       // join the enabled Skill Hub skills in the system prompt. TTL-cached: a
       // skill installed mid-session shows up within 30s, not after a restart.
-      const appSkills = await loadAppSkills(effectiveWorkspace);
+      const appSkills = chatTurn ? [] : await loadAppSkills(effectiveWorkspace);
       // MCP resources join the same optional-context tier as skills. The
       // client prefetches them on connect and caches the rendered body, so a
       // slow server costs at most one bounded wait on the post-connect turn.
       // Hoisted out of the assemble() literal below so the wait lands in the
       // turn's contextMs bucket (first-token observability).
       const mcpResourceStartMs = performance.now();
-      const mcpResourceContext = this.mcpClient
+      const mcpResourceContext = !chatTurn && this.mcpClient
         ? await this.mcpClient.collectResourceContext({ waitMs: MCP_RESOURCE_FIRST_TURN_BUDGET_MS })
         : undefined;
       turnTiming.contextMs = (turnTiming.contextMs ?? 0) + Math.round(performance.now() - mcpResourceStartMs);
@@ -7560,7 +7597,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 本身按清单指纹缓存，同一仓库首回合之后只是一次 list_files。
       // 验证入口与骨架图同一回合收集、并行跑：两者都走工具面，都不阻断回合
       // （失败返回空串）。
-      const handsOnTurn = effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);
+      const handsOnTurn = !chatTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);
       const [repoMap, verificationEntry] = handsOnTurn
         ? await Promise.all([
             collectRepoMap(codingAgent.toolRegistry, { signal: this.abortController?.signal }),
@@ -7572,65 +7609,75 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 可给，气泡也就不该凭空多一行。
       if (repoMap) this.addStatusBubble(repoMapBubbleText(repoMap), false, false, 'info', repoMap);
       // B3.1：分支事实账本随 envFacts 进模型上下文（有在飞支才非空）。
-      const branchLedger = renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
-      const assembly = promptAssembler.assemble({
-        surface: 'gui',
-        capabilities: buildGuiCapabilities(!!effectiveWorkspace, usingTemporaryWorkspace, { imageGeneration: imageGen, hasImageAttachment: (userMessageAttachments?.length ?? 0) > 0 }),
-        imageGeneration: imageGen,
-        toolDefinitions: finalPromptTools,
-        modelIdentity: buildModelIdentity(config),
-        environment: buildEnvironmentContext(config),
-        // 无 workspace 的回合工具列表里没有 read_file,索引路径会开空头支票
-        // ——剥掉 body 和 path,只留 name+description 的知晓行(2026-10-20
-        // 晚改:此前整退全文内联,hello 回合为技能正文多背 ≈10k tokens)。
-        // hub 技能同样只出索引行,正文走 read_agent_skill(config.json 混
-        // apiKey,路径不能交给 read_file)。
-        skills: [
-          ...(config.hubSkills ?? []),
-          ...(effectiveWorkspace
-            ? appSkills
-            : appSkills.map(({ path: _path, body: _body, ...rest }) => rest)),
-        ],
-        mcpResources: mcpResourceContext,
-        mode: analysis.mode,
-        // 工程构建形态（原型/应用/项目）也是编码回合：交付物是磁盘上的文件，
-        // 不是对话里的代码块。机械事实来自流程闸门，不从措辞猜。
-        buildTurn: needsDeliveryGate,
-        budget: promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
-        // Subagent tools join the model-visible list only in workspace mode
-        // (finalPromptTools above), so the multi_agent protocol should only
-        // fire when delegation is actually possible. Without a workspace there
-        // are no subagent tools — don't tell the model to delegate.
-        hasSubagents: !!effectiveWorkspace,
-        // B3.5（2026-12）：机制段不再由请求措辞的规模正则决定，而是由
-        // 「本会话真的派过支」这个宿主事实决定——派过之后每一轮都需要它
-        // 来编排/改向；首次委派的形状由委派工具描述承载。
-        hasDelegationActivity: codingAgent.subagentOrchestrator.hasDelegated(),
-      }, userText, {
-        // 四期 4b 分区化：世界状态分区走 diff 渲染——与上一回合相同的分区
-        // 只发一行指针（近零 token），变了自然全量重发。buildProtocol/plan/
-        // assessment 随请求预分析变化，hash 不同则照旧全量。
-        ...this.worldState.renderTurn({
-          // P2 下沉：逐回合 facts 走 envFacts；惯例/静态机器环境各自独立分区，
-          // 不随每回合变化的时间行与事件 facts 被整段重发。
-          envFacts: buildEnvFacts(takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId)),
-          projectConventions: formatProjectConventionsBlock(conventions),
-          environmentFacts: buildEnvironmentFacts(),
-          buildProtocol: userBuildProtocol,
-          plan: userPlan,
-          contract: taskContract ? formatTaskContract(taskContract) : undefined,
-          taskScriptFacts: formatTaskScriptFacts(this.getTaskScriptHandOver()),
-          // 会话账本素材（第 4 期）：空账导出空串，composeUserTurn 自动略过，
-          // 新会话零开销。
-          ledgerFacts: formatSessionLedgerFacts(this.sessionLedger),
-        }),
-        // 项目构建的交付验证管线（检视/typecheck/单测/e2e 四类完成判据）下发给
-        // 模型本身执行；只定完成标准，不定执行顺序（2026-11-18 设计先行退役）。
-        // 请求作用域，不走分区 diff。
-        deliveryPipeline: needsDeliveryGate
-          ? formatDeliveryPipeline(workspaceProfile)
-          : undefined,
-      });
+      const branchLedger = chatTurn ? '' : renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
+      const assembly = chatTurn
+        ? promptAssembler.assemble({
+            surface: 'gui',
+            capabilities: '',
+            contextMode: 'chat',
+            toolDefinitions: [],
+            modelIdentity: buildModelIdentity(config),
+            budget: promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
+          }, userText)
+        : promptAssembler.assemble({
+            surface: 'gui',
+            capabilities: buildGuiCapabilities(!!effectiveWorkspace, usingTemporaryWorkspace, { imageGeneration: imageGen, hasImageAttachment: (userMessageAttachments?.length ?? 0) > 0 }),
+            contextMode: 'work',
+            imageGeneration: imageGen,
+            toolDefinitions: finalPromptTools,
+            modelIdentity: buildModelIdentity(config),
+            environment: buildEnvironmentContext(config),
+            // 无 workspace 的回合工具列表里没有 read_file,索引路径会开空头支票
+            // ——剥掉 body 和 path,只留 name+description 的知晓行(2026-10-20
+            // 晚改:此前整退全文内联,hello 回合为技能正文多背 ≈10k tokens)。
+            // hub 技能同样只出索引行,正文走 read_agent_skill(config.json 混
+            // apiKey,路径不能交给 read_file)。
+            skills: [
+              ...(config.hubSkills ?? []),
+              ...(effectiveWorkspace
+                ? appSkills
+                : appSkills.map(({ path: _path, body: _body, ...rest }) => rest)),
+            ],
+            mcpResources: mcpResourceContext,
+            mode: analysis.mode,
+            // 工程构建形态（原型/应用/项目）也是编码回合：交付物是磁盘上的文件，
+            // 不是对话里的代码块。机械事实来自流程闸门，不从措辞猜。
+            buildTurn: needsDeliveryGate,
+            budget: promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
+            // Subagent tools join the model-visible list only in workspace mode
+            // (finalPromptTools above), so the multi_agent protocol should only
+            // fire when delegation is actually possible. Without a workspace there
+            // are no subagent tools — don't tell the model to delegate.
+            hasSubagents: !!effectiveWorkspace,
+            // B3.5（2026-12）：机制段不再由请求措辞的规模正则决定，而是由
+            // 「本会话真的派过支」这个宿主事实决定——派过之后每一轮都需要它
+            // 来编排/改向；首次委派的形状由委派工具描述承载。
+            hasDelegationActivity: codingAgent.subagentOrchestrator.hasDelegated(),
+          }, userText, {
+            // 四期 4b 分区化：世界状态分区走 diff 渲染——与上一回合相同的分区
+            // 只发一行指针（近零 token），变了自然全量重发。buildProtocol/plan/
+            // assessment 随请求预分析变化，hash 不同则照旧全量。
+            ...this.worldState.renderTurn({
+              // P2 下沉：逐回合 facts 走 envFacts；惯例/静态机器环境各自独立分区，
+              // 不随每回合变化的时间行与事件 facts 被整段重发。
+              envFacts: buildEnvFacts(takeFormValidationFeedback(), capabilityTurn.facts, takeProviderHealFacts(), takeSchemaQuarantineFacts(), takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId)),
+              projectConventions: formatProjectConventionsBlock(conventions),
+              environmentFacts: buildEnvironmentFacts(),
+              buildProtocol: userBuildProtocol,
+              plan: userPlan,
+              contract: taskContract ? formatTaskContract(taskContract) : undefined,
+              taskScriptFacts: formatTaskScriptFacts(this.getTaskScriptHandOver()),
+              // 会话账本素材（第 4 期）：空账导出空串，composeUserTurn 自动略过，
+              // 新会话零开销。
+              ledgerFacts: formatSessionLedgerFacts(this.sessionLedger),
+            }),
+            // 项目构建的交付验证管线（检视/typecheck/单测/e2e 四类完成判据）下发给
+            // 模型本身执行；只定完成标准，不定执行顺序（2026-11-18 设计先行退役）。
+            // 请求作用域，不走分区 diff。
+            deliveryPipeline: needsDeliveryGate
+              ? formatDeliveryPipeline(workspaceProfile)
+              : undefined,
+          });
       systemPrompt = assembly.systemPrompt;
       const userTurn = assembly.userPrompt ?? userText;
       const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
@@ -7660,14 +7707,16 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // session + message state) to continueTurn instead of the full history:
       // the in-engine trim then short-circuits (already under threshold) and
       // the LLM summarization stays off the send critical path.
-      const historyMessages = pickHistoryMessages(
-        this.preCompactedMessages, this.preCompactSessionId, this.preCompactMessageCount,
-        sendSessionId, this.messages, this.preCompactSourceMessages,
-      );
+      const historyMessages = chatTurn
+        ? projectHistoryForChat(this.messages, CHAT_HISTORY_BUDGET_TOKENS)
+        : pickHistoryMessages(
+            this.preCompactedMessages, this.preCompactSessionId, this.preCompactMessageCount,
+            sendSessionId, this.messages, this.preCompactSourceMessages,
+          );
       // 缺口②装配兜底：剔除账非空时，装配源里可能还留着要剔除的支结果（迟到
       // /缺账）——按 callId 再扫一遍换墓碑（幂等）。空集短路在
       // applyStrippedBranches 内，绝大多数回合零开销。
-      this.applyStrippedBranches(historyMessages);
+      if (!chatTurn) this.applyStrippedBranches(historyMessages);
       // Safety net: whenever a plan card exists and the engine is about to
       // run (any pre-flight path — continuation, approval, forced mode), the
       // chat plan card must be in the executing state, never stale-waiting.
@@ -9060,7 +9109,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // history in the idle window so the next send is not blocked.
               this.preCompactedMessages = null;
               this.preCompactSourceMessages = null;
-              this.preCompactInBackground(systemPrompt, completionMessages, gen, codingAgent, this.messages);
+              if (!chatTurn) this.preCompactInBackground(systemPrompt, completionMessages, gen, codingAgent, this.messages);
             }
             // Merge this turn's billing usage into the session totals, then
             // persist + refresh the right-panel 统计 tab. 修 5：同一份 per-turn
@@ -9254,7 +9303,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // benefits from the already-trimmed window just the same.
               this.preCompactedMessages = null;
               this.preCompactSourceMessages = null;
-              this.preCompactInBackground(systemPrompt, event.payload.messages, gen, codingAgent, this.messages);
+              if (!chatTurn) this.preCompactInBackground(systemPrompt, event.payload.messages, gen, codingAgent, this.messages);
             }
             // Stop any in-flight throttled render so a late tick can't race
             // the finalization below, and resolve any "calling…" pending tool
@@ -10279,7 +10328,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       if (this.streaming || this.messages.length === 0) return;
       const transcriptMessages = this.messages;
       const cfg = this.resolvedGuiConfig(loadConfig());
-      const maxTokens = resolvePromptBudget(promptBudgetForProvider(cfg?.customProviders, cfg?.provider, cfg?.model, cfg?.providerOverrides, cfg?.capabilityProbes)).availableInputTokens;
+      const available = resolvePromptBudget(promptBudgetForProvider(cfg?.customProviders, cfg?.provider, cfg?.model, cfg?.providerOverrides, cfg?.capabilityProbes)).availableInputTokens;
+      const maxTokens = contextBudgetForMode('work', available);
       const placeholderSystem = BASE_SYSTEM_PROMPT(!!(this.effectiveWorkspace || this.workspace));
       const priorSummaries = transcriptMessages.filter((message) => message.role === 'system' && message.content.startsWith('Earlier conversation summary:'));
       const compactionInput: Message[] = [

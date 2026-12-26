@@ -19,7 +19,7 @@ describe('平行提醒接线', () => {
   it('GUI 只提供委派判定，不再自己累加写入账', () => {
     const chat = read('../ui/chat.ts');
     expect(chat).toContain('isDelegationCall: (toolName) => subagentNames.has(toolName)');
-    expect(chat).toContain('pullTurnParallelNudge: () => takeBuildParallelNudge()');
+    expect(chat).toContain('pullTurnParallelNudge: chatTurn ? undefined : () => takeBuildParallelNudge()');
     expect(chat).not.toContain('recordMainThreadWriteBytes');
     expect(chat).not.toContain('turnWriteBytes');
   });

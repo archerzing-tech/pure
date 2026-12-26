@@ -32,7 +32,7 @@ import { dim, bold, red, green, yellow, cyan, purple, frameGray } from './termco
 import { sanitizeForTerminal } from './termwidth';
 import { ThinkingCard } from './cli-thinking';
 import { formatToolErrorLine, logoRowPlan, LOGO_WORDMARK_W } from './cli_toolrow';
-import { buildCliCapabilities, formatPromptBudgetDiagnostic, promptAssembler, type PromptSkill } from './shared/PromptAssembler';
+import { buildCliCapabilities, formatPromptBudgetDiagnostic, promptAssembler, resolvePromptBudget, type PromptSkill } from './shared/PromptAssembler';
 import {
   loadMergedConventionsWithDiagnostics,
   formatConventionsDiagnostics,
@@ -58,6 +58,7 @@ import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } fr
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
 import { formatProjectConventionsBlock, wantsHandsOnWorkflow } from './shared/promptLayers';
+import { CHAT_HISTORY_BUDGET_TOKENS, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from './shared/contextMode';
 import { renderBranchLedger, type BranchLedgerEntry } from './shared/branchLedger';
 import { collectRepoMap } from './shared/repoMapSource';
 import { collectVerificationEntry } from './shared/verificationEntrySource';
@@ -329,7 +330,19 @@ async function assembleCliPrompt(
   delegation?: { live: BranchLedgerEntry[]; hasDelegated: boolean },
   /** 会话键（A-P2 补）：缓存窗口披露信箱按会话隔离，多会话共进程不串话。 */
   sessionId = '',
+  /** 智能上下文档位（2026-12-26）：chat 只装轻聊 prompt，不带工具/技能/环境。 */
+  contextMode: ContextMode = 'work',
 ) {
+  if (contextMode === 'chat') {
+    return promptAssembler.assemble({
+      surface: 'cli',
+      capabilities: '',
+      contextMode: 'chat',
+      toolDefinitions: [],
+      modelIdentity: args.model ? { provider: args.provider, model: args.model } : undefined,
+      budget: promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
+    }, userText);
+  }
   const userWorkspace = args.workspace && args.workspace !== 'true'
     ? args.workspace
     : (loadConfig()?.workspace || process.cwd());
@@ -960,8 +973,21 @@ async function runOneShot(args: CliArgs) {
   }
   applyCliIntentPermission(tools, args);
   printModeSwitch(analysis.mode);
-  const needsDeliveryGate = !!tools && workflow.needsDeliveryGate;
-  const needsIntentProbe = workflow.needsProbe;
+  // 智能上下文切换：轻聊请求只走最小 prompt、零工具、无工作区探针；任务请求
+  // 恢复完整工具面并把有效窗口封顶，长会话由摘要 + 滑动窗口滚动。
+  const contextDecision = resolveContextMode({
+    userText: args.prompt,
+    forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
+    hasHistory: false,
+  });
+  const contextMode = contextDecision.mode;
+  const availableInputTokens = resolvePromptBudget(
+    promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
+  ).availableInputTokens;
+  harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+  const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
+  const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
+  const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
   let workspaceProfile: WorkspaceProfile | undefined;
   let taskContract: TaskContract | undefined;
   if ((needsDeliveryGate || needsIntentProbe) && tools) {
@@ -972,13 +998,13 @@ async function runOneShot(args: CliArgs) {
   }
   // Assemble system + user context together so tool schemas, priorities, and
   // the final budget report are computed against the same provider window.
-  const assembly = await assembleCliPrompt(analysis.mode, args, toolsDefs, args.prompt, {
+  const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, args.prompt, {
     ...workflow.userContext,
     contract: taskContract ? formatTaskContract(taskContract) : undefined,
   }, mcpClient, undefined, needsDeliveryGate, tools, {
     live: subagentOrchestrator?.branchView() ?? [],
     hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-  }, sessionId);
+  }, sessionId, contextMode);
   const systemPrompt = assembly.systemPrompt;
   const userTurn = assembly.userPrompt ?? args.prompt;
   const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
@@ -1282,9 +1308,22 @@ async function runRepl(args: CliArgs) {
       printModeSwitch(analysis.mode);
       lastMode = analysis.mode;
     }
-    const needsDeliveryGate = !!tools && workflow.needsDeliveryGate;
+    // 智能上下文切换（与 GUI 同判据）：轻聊档零工具/最小 prompt/最近文本
+    // 投影；任务档恢复完整工具面并把有效窗口封顶，长会话由摘要 + 滑动窗口滚动。
+    const contextDecision = resolveContextMode({
+      userText: turnInput,
+      forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
+      hasHistory: messages.length > 0,
+    });
+    const contextMode = contextDecision.mode;
+    const availableInputTokens = resolvePromptBudget(
+      promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
+    ).availableInputTokens;
+    harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+    const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
+    const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
     let workspaceProfile: WorkspaceProfile | undefined;
-    const needsIntentProbe = workflow.needsProbe;
+    const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
     let taskContract: TaskContract | undefined;
     if ((needsDeliveryGate || needsIntentProbe) && tools) {
       workspaceProfile = await discoverWorkspace(tools);
@@ -1292,19 +1331,21 @@ async function runRepl(args: CliArgs) {
       process.stdout.write(`  ${dim('🔎 Explore:')} ${dim(workspaceProfileSummary(workspaceProfile))}\\n`);
       if (needsDeliveryGate) process.stdout.write(`  ${dim('📋 Contract:')} ${dim(`${taskContract.acceptanceCriteria.length} 项验收标准，验证证据将决定是否交付`)}\\n`);
     }
-    const assembly = await assembleCliPrompt(analysis.mode, args, toolsDefs, turnInput, {
+    const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, turnInput, {
       ...workflow.userContext,
       contract: taskContract ? formatTaskContract(taskContract) : undefined,
     }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
       live: subagentOrchestrator?.branchView() ?? [],
       hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-    }, sessionId);
+    }, sessionId, contextMode);
     const systemPrompt = assembly.systemPrompt;
     const userTurn = assembly.userPrompt ?? input;
 
-    const historyMessages = compactedHistory && compactedTranscriptLength === messages.length
-      ? compactedHistory
-      : messages;
+    const historyMessages = contextMode === 'chat'
+      ? projectHistoryForChat(messages, CHAT_HISTORY_BUDGET_TOKENS)
+      : compactedHistory && compactedTranscriptLength === messages.length
+        ? compactedHistory
+        : messages;
     const events = firstTurn
       ? harness.run(systemPrompt, userTurn, currentAbort.signal)
       : harness.continueTurn(systemPrompt, historyMessages, userTurn, currentAbort.signal);
@@ -1353,7 +1394,7 @@ async function runRepl(args: CliArgs) {
       // messages 引用——摘要期间用户已提交新一轮（引用被换）就不写脏；
       // soft 档低于触发线时 compact 内部是 no-op（零 LLM 调用），闲调度
       // 本身近乎零成本。
-      {
+      if (contextMode !== 'chat') {
         const ctx = harness.getContextEngine();
         const source = messages;
         if (ctx && source.length > 0) {
