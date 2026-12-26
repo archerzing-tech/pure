@@ -3,8 +3,9 @@
 // pure 往请求体里塞的供应商旋钮（extraBody：reasoning_effort / thinking /
 // tool_stream…）不是所有端点都收——DeepSeek V4.1 的 chat_template_kwargs 就
 // 不收 `medium`（真机 400 判例：`reasoning_effort must be low, high, xhigh,
-// max, or an integer within [1, 100]`）。旋钮是 pure 自己的手脚，不是用户的
-// 配置：端点拒收哪个键，就把它从本进程的后续请求里撤掉并**原地重试一次**，
+// max, or an integer within [1, 100]`；自定义供应商行手填的 extraBody 同理）。
+// 旋钮属于请求装配层，不是模型能力：端点拒收哪个键，就把它从本进程的后续
+// 请求里撤掉并**原地重试一次**，
 // 回合不中断；重试仍败才把原始错误交回引擎的确定性止损阶梯（证据不丢）。
 // 与 providerSelfHeal（模型没了→处方给模型裁决）的分工：这是 pure 修自己的
 // 请求形状，纯机械，无需模型裁决。与 schemaQuarantineHeal 的同构点：进程级

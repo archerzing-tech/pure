@@ -57,8 +57,15 @@ function createAdapter(args: CliArgs, opts: { disableThinking?: boolean } = {}):
       promptBudgetForProvider(args.customProviders, args.provider, model, args.providerOverrides, args.capabilityProbes),
     ).outputReserveTokens;
     const apiKey = custom.apiKey || args.apiKey;
+    const mergedExtraBody = { ...custom.extraBody, ...(judgeExtraBody(custom.baseURL) ?? sessionExtraBody(custom.baseURL, model)) };
     return {
-      adapter: new OpenAICompatibleAdapter({ baseURL: custom.baseURL, apiKey, model, maxTokens, extraBody: judgeExtraBody(custom.baseURL) ?? sessionExtraBody(custom.baseURL, model) }),
+      adapter: new OpenAICompatibleAdapter({
+        baseURL: custom.baseURL,
+        apiKey,
+        model,
+        maxTokens,
+        extraBody: Object.keys(mergedExtraBody).length > 0 ? mergedExtraBody : undefined,
+      }),
       label: `${custom.name} (${model})`,
     };
   }

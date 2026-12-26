@@ -1312,8 +1312,13 @@ export function createLLMAdapter(
   // 可见叙述本身就是思考，暗推理只把第一个可见字推迟 90s+（见
   // planThinkingOffExtraBody 的实测注）。不支持的 provider 得 undefined，
   // 什么 extra 都不加。
-  const extraBody = (opts.disableThinking ? planThinkingOffExtraBody(config.provider, baseURL, model) : undefined)
+  // 自定义供应商的静态 extraBody（如 Windows WorkBuddy 端点的
+  // `enable_thinking: true`）先铺底，本回合按模型档位/轻调用算出的旋钮后覆盖；
+  // 两处都空时保持 undefined，不给端点多塞空对象。
+  const autoExtraBody = (opts.disableThinking ? planThinkingOffExtraBody(config.provider, baseURL, model) : undefined)
     ?? (reasoning.effort ? { reasoning_effort: reasoning.effort } : undefined);
+  const mergedExtraBody = { ...custom?.extraBody, ...autoExtraBody };
+  const extraBody = Object.keys(mergedExtraBody).length > 0 ? mergedExtraBody : undefined;
   const apiKey = custom?.apiKey ?? builtinOverride?.apiKey ?? config.apiKey;
   if (protocol === 'anthropic' && !isTauriRuntime()) {
     if (!apiKey && !isCustomKeyless(customs, config.provider)) throw new Error('No API key configured');

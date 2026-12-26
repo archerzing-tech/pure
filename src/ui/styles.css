@@ -15745,6 +15745,20 @@ select[data-app-select-native] {
 .llm-provider-id-wrap .llm-form-input {
   width: 100%;
 }
+/* 自定义供应商的额外请求体：多行 JSON 与错误/提示纵排，不让 40px 表单高度压扁编辑器。 */
+.llm-extra-body-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.llm-extra-body-wrap #cfg-extra-body {
+  height: auto;
+  min-height: 64px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
 .llm-id-error {
   color: var(--danger);
 }

@@ -12,6 +12,7 @@ import {
   customProviderFor,
   customProviderLabel,
   nextCustomProviderId,
+  parseExtraBodyJson,
   validateCustomProviderId,
   scrubLegacyModelTokenBudgets,
   defaultModelFor,
@@ -995,6 +996,20 @@ describe('planThinkingOffExtraBody（压暗思考参数）', () => {
   it('custom provider 名字不带 glm 但端点是 bigmodel 也命中（host 兜底）', () => {
     expect(planThinkingOffExtraBody('my-relay', 'https://open.bigmodel.cn/api/anthropic', 'glm-5.3-flash'))
       .toEqual({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+  });
+});
+
+describe('parseExtraBodyJson（自定义供应商额外请求体）', () => {
+  it('空白 = 撤掉字段；合法对象原样返回', () => {
+    expect(parseExtraBodyJson('')).toEqual({ ok: true });
+    expect(parseExtraBodyJson('   ')).toEqual({ ok: true });
+    expect(parseExtraBodyJson('{"enable_thinking": true}')).toEqual({ ok: true, value: { enable_thinking: true } });
+  });
+
+  it('非对象或坏 JSON 判失败，防止半截配置落盘', () => {
+    expect(parseExtraBodyJson('[1, 2]')).toEqual({ ok: false });
+    expect(parseExtraBodyJson('"str"')).toEqual({ ok: false });
+    expect(parseExtraBodyJson('{"enable_thinking":')).toEqual({ ok: false });
   });
 });
 

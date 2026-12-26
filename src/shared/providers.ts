@@ -291,6 +291,13 @@ export interface CustomProvider {
   /** True for local endpoints (Ollama / LM Studio) that need no API key. */
   local?: boolean;
   /**
+   * 透传到请求体顶层的额外字段（JSON 对象）。Windows 上 WorkBuddy 的兼容
+   * 端点必须在顶层显式带 `enable_thinking: true` 才流式吐 `reasoning_content`；
+   * 各家自定义端点的思考开关又不统一，按 provider 行开放透传比硬编码厂商名
+   * 稳。被端点 400 拒收的键由 paramRejectionHeal 记账撤参，不打断回合。
+   */
+  extraBody?: Record<string, unknown>;
+  /**
    * API Key 是否必须（设置面板 apiKey 旁的 toggle）。false = 非必须：没有
    * key 也算已配置（进模型列表、可发起回合），请求不带鉴权头。缺省 = 必须
    * （local 预设与 loopback 端点本来就按非必须处理，无需写此字段）。
@@ -1004,6 +1011,23 @@ export function planThinkingOffExtraBody(
     return { thinking: { type: 'enabled' }, reasoning_effort: 'low' };
   }
   return { thinking: { type: 'disabled' } };
+}
+
+/**
+ * 解析设置面板里手填的额外请求体。空白 = 撤掉该字段；只接受 JSON 对象
+ * （数组 / 字符串 / 数字不是合法的顶层请求体合并源）；格式错时返回 ok:false，
+ * 由 UI 提示并保留上次有效值，不把半截 JSON 写进配置或发到端点。
+ */
+export function parseExtraBodyJson(raw: string): { ok: true; value?: Record<string, unknown> } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
+    return { ok: true, value: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false };
+  }
 }
 
 /** True for the deepseek-* providers (shared API base / budget tuning). */

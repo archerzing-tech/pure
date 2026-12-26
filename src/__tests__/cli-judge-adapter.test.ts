@@ -73,3 +73,16 @@ describe('resolveJudgeAdapter', () => {
     expect(resolveJudgeAdapter({ ...glmArgs(), provider: 'mock' }, main)).toBe(main);
   });
 });
+
+describe('自定义 provider extraBody（Windows 端点显式开思考）', () => {
+  test('enable_thinking: true 透传进 CLI adapter', () => {
+    const args = {
+      ...localArgs(),
+      customProviders: [{
+        ...localArgs().customProviders![0],
+        extraBody: { enable_thinking: true },
+      }],
+    };
+    expect(extraBodyOf(createAdapter(args).adapter)).toEqual({ enable_thinking: true });
+  });
+});

@@ -91,6 +91,7 @@ import {
   OPENROUTER_PRESET,
   NVIDIA_PRESET,
   nextCustomProviderId,
+  parseExtraBodyJson,
   PROVIDERS,
   protocolForURL,
   providerDef,
@@ -879,7 +880,7 @@ export class SettingsPanel {
         this.validateProviderIdInput(el);
         return;
       }
-      if (el.id === 'cfg-custom-name-edit' || el.id === 'cfg-baseurl' || el.id === 'cfg-imagegen-model') {
+      if (el.id === 'cfg-custom-name-edit' || el.id === 'cfg-baseurl' || el.id === 'cfg-imagegen-model' || el.id === 'cfg-extra-body') {
         this.debouncedAutoSave();
       }
       // Typing in a model row: debounce, then re-render UNLESS the caret is
@@ -1756,6 +1757,15 @@ export class SettingsPanel {
         return;
       }
     }
+    const extraBodyField = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    if (extraBodyField && !parseExtraBodyJson(extraBodyField.value).ok) {
+      const errorEl = document.getElementById('cfg-extra-body-error');
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = t('llm.custom.extraBody.err');
+      }
+      return;
+    }
     this.flushAutoSave();
     this.editingProvider = null;
     this.renderProviderGrid();
@@ -1861,6 +1871,9 @@ export class SettingsPanel {
     const savedKey = isTauriRuntime() && (customEntry?.hasApiKey === true || override?.hasApiKey === true || (id === cfg.provider && cfg.hasApiKey === true));
     const imageGen = customEntry?.imageGen === true;
     const imageGenModel = customEntry?.imageGenModel ?? '';
+    const extraBodyJson = customEntry?.extraBody && Object.keys(customEntry.extraBody).length > 0
+      ? JSON.stringify(customEntry.extraBody, null, 2)
+      : '';
     // API Key 要求（2026-12-15 改为两段式选择，取代反直觉的开关）：
     // 本地预设/loopback 端点天生免 key，控件锁定在「无需 Key」；其余由用户
     // 显式选 keyRequired=false，缺省 = 需要 Key。判据与 providerKeyOptional 同源。
@@ -1962,6 +1975,16 @@ export class SettingsPanel {
           <div class="llm-form-input-group">
             <input id="cfg-imagegen-model" class="setting-input llm-form-input" type="text" placeholder="gpt-image-1" value="${escapeHtml(imageGenModel)}" aria-label="Image model" />
             <label class="toggle"><input type="checkbox" id="cfg-imagegen" ${imageGen ? 'checked' : ''} /><span class="toggle-slider"></span></label>
+          </div>
+        </div>
+        <div class="llm-form-row">
+          <label class="llm-form-label" for="cfg-extra-body" data-i18n="llm.custom.extraBody" data-i18n-title="llm.custom.extraBody.hint" title="${t('llm.custom.extraBody.hint')}">额外请求体</label>
+          <div class="llm-form-input-group">
+            <div class="llm-extra-body-wrap">
+              <textarea id="cfg-extra-body" class="setting-input llm-form-input" rows="3" spellcheck="false" placeholder="${escapeHtml(t('llm.custom.extraBody.ph'))}" aria-label="${t('llm.custom.extraBody')}">${escapeHtml(extraBodyJson)}</textarea>
+              <span id="cfg-extra-body-error" class="setting-hint llm-id-error" role="alert" hidden></span>
+              <span class="setting-hint" data-i18n="llm.custom.extraBody.hint">JSON 对象，字段原样合入请求体顶层；端点要求显式开启思考时可填 {"enable_thinking": true}。留空则不附带</span>
+            </div>
           </div>
         </div>` : ''}
       </div>
@@ -4528,6 +4551,22 @@ export class SettingsPanel {
     const protocol = (document.getElementById('cfg-protocol') as HTMLSelectElement | null)?.value as LLMProtocol | undefined;
     if (protocol && protocol !== 'auto') entry.protocol = protocol;
     else delete entry.protocol;
+    // 额外请求体：格式不合法时不改写已存值，也不让半截 JSON 落盘。
+    const extraBodyField = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    const extraBodyError = document.getElementById('cfg-extra-body-error');
+    const parsedExtra = extraBodyField ? parseExtraBodyJson(extraBodyField.value) : null;
+    if (parsedExtra && !parsedExtra.ok) {
+      if (extraBodyError) {
+        extraBodyError.hidden = false;
+        extraBodyError.textContent = t('llm.custom.extraBody.err');
+      }
+    } else {
+      if (extraBodyError) extraBodyError.hidden = true;
+      if (parsedExtra?.ok) {
+        if (parsedExtra.value) entry.extraBody = parsedExtra.value;
+        else delete entry.extraBody;
+      }
+    }
     // Raw key from the field; autoSave() scrubs/redirects it per platform.
     entry.apiKey = (document.getElementById('cfg-apikey') as HTMLInputElement | null)?.value.trim() ?? '';
     // API Key 要求：选「无需 Key」= keyRequired=false；选「需要 Key」= 删字段
@@ -5358,7 +5397,8 @@ export class SettingsPanel {
       && (activeEl.id === 'cfg-baseurl'
         || activeEl.id === 'cfg-custom-name-edit'
         || activeEl.id === 'cfg-provider-id'
-        || activeEl.id === 'cfg-imagegen-model');
+        || activeEl.id === 'cfg-imagegen-model'
+        || activeEl.id === 'cfg-extra-body');
     if (this.editingProvider && !caretInRows && !caretInPanelField) {
       // The rebuilt panel renders #cfg-apikey value-less by design (the raw
       // secret never persists in markup), so a debounced save firing mid-edit
