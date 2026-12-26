@@ -3628,7 +3628,9 @@ export class SettingsPanel {
           this.toast(t('skills.updatedToast').replace('{s}', name).replace('{old}', outcome.previousHash || '—').replace('{new}', outcome.hash || ''));
         }
       } else {
-        this.toast(t('skills.updatedToast').replace('{s}', name).replace('{old}', '—').replace('{new}', '—'));
+        // 旧后端只回字符串 path，没有 hash 对比数据：不能拼出「— → —」的
+        // 假版本差异，按已写入如实提示（新后端返回对象才带版本对比）。
+        this.toast(t('skills.updatedLegacyToast').replace('{s}', name));
       }
       void this.renderAppSkills();
     } catch (err) {
