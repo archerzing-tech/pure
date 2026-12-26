@@ -1,8 +1,8 @@
 # 智能上下文切换：轻聊/任务双档 + 有界工作窗口（2026-12-26）
 
-> 状态：**设计稿（待评审，2026-12-26；尚未提交实施）** | 锚：`7e19b8e`（v4.14.3）
+> 状态：**方案已确认并开始实施（2026-12-26）** | 锚：`4005820`（设计稿定稿）
 >
-> 说明：用户要求「先把方案给我，落地成文档，再开始具体实施」。本文是待确认方案。工作区里有少量未提交的预研代码草稿（`contextMode` 纯函数、PromptAssembler/Harness 草稿与单测），待方案确认后按本文口径继续、调整或重写，不视为已定实现。
+> 说明：用户要求「先把方案给我，落地成文档，再开始具体实施」。2026-12-26 确认：任务档 96k 封顶、通道本期保持 work 默认、不常驻显示档位、轻聊档确需工具时提示用户重发为任务；另按用户意见修订两点——**人格核心可以动**（轻聊档不再带完整人格核心/表达投影，改用极简短人格说明）、**轻聊档保留极短摘要**（只注入极短用户偏好摘要，约数百字符）。
 
 ## 一、问题与实测依据
 
@@ -44,7 +44,7 @@
 
 ### 非目标
 
-- 不删除或改写人格核心/表达投影（红线）；轻聊档仍带 `character_core` 与 `character_expression`。
+- 工作档不删除或改写人格核心/表达投影；轻聊档按 2026-12-26 用户确认「人格核心可以动」，省略完整的 `character_core` / `character_expression`（约 920 token），改由轻聊段里的极简短人格说明承载身份与语气，避免一句 hello 也背完整人格投影。
 - 不让规则替模型决定任务怎么做；本方案只管理「这一轮给模型看什么上下文/工具」这一物理与手脚问题（符合 `docs/decision-boundary-2026-11.md` 四分归属）。
 - 不替换现有 `ContextEngine` 的压缩算法或摘要实现；只给有效窗口加档位封顶并接上模式切换。
 - 不默认替用户改 provider 配置里的上下文窗口数值。
@@ -55,9 +55,9 @@
 
 | 维度 | `chat` 轻聊档 | `work` 任务档 |
 |---|---|---|
-| system prompt | 仅人物核心 + 表达投影 + 模型身份 + 轻聊规则（≈1.1k token） | 完整现有装配（人格、编码契约、工具规则、技能索引、环境事实、按需闸门段） |
+| system prompt | 模型身份 + 极简短人格/轻聊规则（≈250 token；不再带完整 `character_core` / `character_expression`） | 完整现有装配（人格、编码契约、工具规则、技能索引、环境事实、按需闸门段） |
 | 工具 schema | **0 个**（不向模型披露任何工具） | 与现状一致（核心 + 动态能力 + 子代理/交互/已激活工具） |
-| 记忆检索/注入 | 跳过 | 现有行为（首次注入 `<session_memory>`，之后靠历史） |
+| 记忆检索/注入 | 只注入**极短偏好摘要**（最多 2 条用户偏好 / 合计 ≤240 字符，约数百 token）；跳过其余记忆、自适应与工具偏好 | 现有行为（首次注入 `<session_memory>`，之后靠历史） |
 | 自适应策略/反思/漂移探针 | 跳过 | 现有行为 |
 | 工作区探针/仓库地图/技能正文/惯例/MCP resources | 跳过 | 现有行为 |
 | 发给模型的历史 | 最近非内部 user/assistant 文本 + 既有压缩摘要，按 4k token 预算从最新往回投影 | 完整转录（或已有预压缩窗），交给有界 ContextEngine |
@@ -98,6 +98,8 @@
 - 从最新往回装，按 token 预算截断；最新一条本身超预算时只截断最新一条并加省略号。
 - **不改宿主 `this.messages` / 落盘转录**；GUI 的 `mergeTranscriptWithTurn` 与 CLI 的转录合并都以当前用户消息为分界，只把本轮新消息并入完整转录，因此降档不会丢工作账。
 
+**极短偏好摘要（轻聊档）**：`Harness` 在 chat 档若配置了记忆库且历史尚未注入过记忆块，只取最多 2 条 `user_preference`（低置信过滤、每条截 120 字、合计 ≤240 字符）拼成极短 `<chat_memory>` 块随用户消息注入；检索限时复用既有 1.5s 上限，失败静默不阻塞。其余记忆类型、全局教训、自适应策略与工具偏好不进轻聊档；后续闲聊回合靠历史里的这一块即可，不重复检索。与工作档 `<session_memory>` 分开标记，因此 chat→work 切档时不会被误判成完整记忆已注入而跳过检索。
+
 ### 3.4 任务档有界窗口与「摘要 + 滑动窗口」
 
 - `contextBudgetForMode('work', available) = min(available, 96_000)`；轻聊档 `min(available, 8_000)`。
@@ -125,12 +127,12 @@ CLI 同一个 `Harness` 跨回合复用：`setContextMode(mode, cap)` 在档位�
 | 模块 | 改动 |
 |---|---|
 | `src/shared/contextMode.ts`（新增） | `ContextMode`、`resolveContextMode`、`contextBudgetForMode`、`projectHistoryForChat`、档位预算常量；纯函数，零 IO/零模型调用 |
-| `src/shared/promptLayers.ts` | 新增 `CHAT_MODE_PROMPT`（轻聊规则：无工具/工作区，直接回答，不编造文件/命令结果，确需任务时让用户重发为任务） |
-| `src/shared/PromptAssembler.ts` | `PromptAssemblyContext.contextMode?: 'chat' \| 'work'`；chat 档只装配 `character_core`、`model_identity`、`character_expression`、`chat_mode`；缺省 work 保持现有逐字节行为 |
+| `src/shared/promptLayers.ts` | 新增 `CHAT_MODE_PROMPT`（极简短人格说明 + 轻聊规则：无工具/工作区，直接回答，不编造文件/命令结果，确需任务时让用户重发为任务） |
+| `src/shared/PromptAssembler.ts` | `PromptAssemblyContext.contextMode?: 'chat' \| 'work'`；chat 档只装配 `model_identity` + `chat_mode`（省略完整人格核心/表达投影）；缺省 work 保持现有逐字节行为 |
 | `src/harness/ContextEngine.ts` | `setBudgetCap` + `configureBudget` 夹到封顶；其余压缩逻辑不动 |
 | `src/coding-agent/defaultHarnessConfig.ts` | 新增可选 `maxTokensCap` |
 | `src/coding-agent/CodingAgent.ts` | 配置新增 `contextMode` / `contextBudgetCapTokens`；chat 档 `toolsProvider` 返回空、关闭角色漂移探针；透传 Harness |
-| `src/harness/Harness.ts` | 配置新增 `contextMode` / `contextBudgetCapTokens`；`setContextMode` 切换档位/解冻 prompt/重设封顶；chat 档 `currentToolsDefs()` 返回空、跳过记忆检索/注入/自适应/反思/漂移探针；引擎工具的 `toolsDefsProvider` 也包一层当前档位 |
+| `src/harness/Harness.ts` | 配置新增 `contextMode` / `contextBudgetCapTokens`；`setContextMode` 切换档位/解冻 prompt/重设封顶；chat 档 `currentToolsDefs()` 返回空、只注入极短偏好摘要（跳过其余记忆/自适应/反思/漂移探针）；引擎工具的 `toolsDefsProvider` 也包一层当前档位 |
 | `src/ui/chat.ts` | 回合开头调用 `resolveContextMode`；chat 档跳过应用技能/惯例/仓库地图/MCP 资源与连接/记忆偏好收割，`toolsDefs=[]`、`CodingAgent` 与 `promptAssembler.assemble` 传 chat 档、历史改走 `projectHistoryForChat`、不跑后台预压缩；work 档把 `contextBudgetCapTokens` 传给 CodingAgent；手动 `compactContext` 与 `preCompactAfterLoad` 用 work 封顶 |
 | `src/cliRepl.ts` | one-shot 与 REPL 每回合解析档位并 `harness.setContextMode`；`assembleCliPrompt` 增加 chat 早退分支（不读惯例/环境/工具/技能）；chat 档 `toolsDefs=[]`、历史投影、跳过工作区探针与交付闸；chat 回合不跑 REPL 闲时预压缩 |
 | `src/channels/*` | 本期可先保持 work 档默认（行为不变）；后续统一同一判据，需单独评估通道场景 |
@@ -146,6 +148,7 @@ CLI 同一个 `Harness` 跨回合复用：`setContextMode(mode, cap)` 在档位�
 
 ## 六、边界与风险清单
 
+- **人格一致**：轻聊档省略完整人格核心/表达投影后，由 `CHAT_MODE_PROMPT` 的极简短人格/语气说明兜底；工作档人格原样保留，回归时检查寒暄语气不跑偏。
 - **误判成 chat**：靠保守词表 + 路径/URL/代码块/长度/图片/附件/计划/确认/继续词兜底；chat prompt 明确「无工具，若确需读写文件/运行命令请让用户重发为任务」，避免编造执行结果。上线前用真实会话样本回放检查分类。
 - **同一会话里问旧工作细节**（如「刚才改了哪些文件」）：short 问句可能进 chat；投影保留最后一条助手总结与既有压缩摘要，通常足够；若需精确文件事实，用户可追问具体文件（命中路径/对象词或带「文件」等工作词自动进 work）。
 - **视觉请求**：画图/图表/流程/网页等已进 work 词表，保证 `generate_image`/SVG 契约与工具在场。
@@ -198,10 +201,11 @@ CLI 同一个 `Harness` 跨回合复用：`setContextMode(mode, cap)` 在档位�
 - 同会话切到任务档后工具、技能、记忆、工作区能力与任务交付完整；再切回闲聊不丢转录。
 - 1M 窗口模型不再把完整历史当默认上下文；任务档压缩有界、摘要+滑动窗口真实生效。
 
-## 八、待确认项（评审时拍板）
+## 八、已确认决策（2026-12-26）
 
-1. **任务档有效窗口封顶默认值**：建议 `96k`（约 82k 触发压缩）；可选 64k（更省）或 128k（更大工作集）。是否需要设置页可调？
-2. **轻聊档是否完全跳过记忆检索**：建议跳过（why：hello 不应再背 `<session_memory>` 且省一次嵌入检索）；若希望保留用户偏好记忆，可改为只注入极短偏好摘要（增加约数百 token）。
-3. **通道（飞书/钉钉/QQ/WebChat）**：本期保持 work 默认不变，后续再统一接入是否同意？
-4. **是否在 UI 显示当前档位**：建议不常驻显示（内部机制，避免杂讯）；仅在设置/诊断里可见即可。
-5. **聊天档命中「无工具但确需任务」时的出口**：建议由轻聊 prompt 提示用户重发为任务（不自动二次请求，避免一次发送付两遍模型调用）；如果希望自动升级重试，需要额外一轮调用与防循环设计，可另议。
+1. **任务档有效窗口封顶默认值**：`96k`（约 82k 触发压缩），不做设置页可调（先按默认值观察）。
+2. **轻聊档记忆**：保留极短偏好摘要（最多 2 条 / ≤240 字符），跳过其余记忆检索/注入。
+3. **人格核心**：按用户确认「人格核心可以动」，轻聊档省略完整人格核心/表达投影，改用 `CHAT_MODE_PROMPT` 极简短人格说明；工作档不变。
+4. **通道（飞书/钉钉/QQ/WebChat）**：本期保持 work 默认不变，后续再统一接入。
+5. **UI 档位显示**：不常驻显示；仅在诊断/观测中可读。
+6. **聊天档命中「无工具但确需任务」时的出口**：由轻聊 prompt 提示用户重发为任务，不自动二次请求。
