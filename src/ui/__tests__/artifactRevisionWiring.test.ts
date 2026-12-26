@@ -18,8 +18,9 @@ describe('修订回合产物卡接线', () => {
     expect(renderAt).toBeGreaterThan(reconcileAt);
   });
 
-  it('恢复会话时从 transcript 回灌 sessionArtifacts 并避免重复显示目录卡', () => {
-    expect(chat).toMatch(/for \(const entry of snapshot\.transcript \?\? \[\]\) \{[\s\S]{0,260}entry\.artifacts/);
+  it('恢复会话时从 events 与 transcript 两条通道回灌 sessionArtifacts 并避免重复显示目录卡', () => {
+    expect(chat).toMatch(/for \(const event of snapshot\.events \?\? \[\]\) hydrateArtifacts\(event\.artifacts\);/);
+    expect(chat).toMatch(/for \(const entry of snapshot\.transcript \?\? \[\]\) hydrateArtifacts\(entry\.artifacts\);/);
     expect(chat).toContain('this.projectDirectoryShown = this.sessionArtifacts.length > 0;');
   });
 });

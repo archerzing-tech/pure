@@ -291,6 +291,67 @@ describe('projectTranscript', () => {
     });
   });
 
+  it('恢复回放按修订语境隐藏网页源码卡并找回文档卡（旧会话历史拉起）', () => {
+    const entries: TranscriptEntry[] = [
+      { id: 'u1', modelMessageIndex: 0, role: 'user', content: '帮我做一个网站' },
+      { id: 'a1', modelMessageIndex: 1, role: 'assistant', content: '网站做好了', artifacts: [{ path: 'index.html' }, { path: 'style.css' }] },
+      { id: 'u2', modelMessageIndex: 2, role: 'user', content: '把首页标题和按钮颜色改掉' },
+      { id: 'a2', modelMessageIndex: 3, role: 'assistant', content: '改好了', artifacts: [{ path: 'index.html', op: 'edit' }, { path: 'app.js', op: 'edit' }] },
+      { id: 'u3', modelMessageIndex: 4, role: 'user', content: '生成一份季度汇报 PPT' },
+      { id: 'a3', modelMessageIndex: 5, role: 'assistant', content: 'PPT 好了', artifacts: [{ path: 'output/deck.pptx' }] },
+      { id: 'u4', modelMessageIndex: 6, role: 'user', content: '第3页内容改一下，精简一点' },
+      { id: 'a4', modelMessageIndex: 7, role: 'assistant', content: '已更新', artifacts: [{ path: 'build_deck.py', op: 'edit' }] },
+    ];
+    const artifacts = projectTranscript(entries).filter(
+      (b): b is Extract<TranscriptReplayBlock, { type: 'artifact' }> => b.type === 'artifact',
+    );
+    expect(artifacts).toHaveLength(3);
+    expect(artifacts[0]).toEqual({ type: 'artifact', items: [{ path: 'index.html' }, { path: 'style.css' }], userRequest: '帮我做一个网站' });
+    // 第二回合只改了 html/js：回放不出现源码卡；第三回合 PPT 卡照常。
+    expect(artifacts[1]).toEqual({ type: 'artifact', items: [{ path: 'output/deck.pptx' }], userRequest: '生成一份季度汇报 PPT' });
+    // 第四回合只改了生成脚本：找回上一版 PPT 路径，丢掉 helper 脚本卡。
+    expect(artifacts[2]).toEqual({ type: 'artifact', items: [{ path: 'output/deck.pptx' }], userRequest: '第3页内容改一下，精简一点' });
+  });
+
+  it('旧历史会话修订轮没有持久化 artifacts（命令重生成）也能补回文档卡；中断半截回合不造卡', () => {
+    const completed: TranscriptEntry[] = [
+      { id: 'u1', modelMessageIndex: 0, role: 'user', content: '生成一份季度汇报 PPT' },
+      { id: 'a1', modelMessageIndex: 1, role: 'assistant', content: '好了', artifacts: [{ path: 'output/deck.pptx' }] },
+      { id: 'u2', modelMessageIndex: 2, role: 'user', content: '第3页内容改一下' },
+      { id: 'a2', modelMessageIndex: 3, role: 'assistant', content: '', toolCalls: [{ id: 'cmd-1', toolName: 'execute_command', args: { command: 'python build_deck.py' } }] },
+      { id: 't1', modelMessageIndex: 4, role: 'tool', content: 'ok', toolCallId: 'cmd-1', toolName: 'execute_command', toolExec: { toolName: 'execute_command', success: true, duration: 10, args: { command: 'python build_deck.py' }, resultText: 'ok' } },
+      { id: 'a3', modelMessageIndex: 5, role: 'assistant', content: '已更新第3页' },
+    ];
+    const blocks = projectTranscript(completed);
+    const artifact = blocks.find((b) => b.type === 'artifact' && b.userRequest === '第3页内容改一下');
+    expect(artifact).toEqual({ type: 'artifact', items: [{ path: 'output/deck.pptx' }], userRequest: '第3页内容改一下' });
+
+    const interrupted: TranscriptEntry[] = [
+      { id: 'u1', modelMessageIndex: 0, role: 'user', content: '生成一份季度汇报 PPT' },
+      { id: 'a1', modelMessageIndex: 1, role: 'assistant', content: '好了', artifacts: [{ path: 'output/deck.pptx' }] },
+      { id: 'u2', modelMessageIndex: 2, role: 'user', content: '第3页内容改一下' },
+      { id: 'a2', modelMessageIndex: 3, role: 'assistant', content: '', toolCalls: [{ id: 'cmd-1', toolName: 'execute_command', args: { command: 'python build_deck.py' } }] },
+      { id: 't1', modelMessageIndex: 4, role: 'tool', content: 'ok', toolCallId: 'cmd-1', toolName: 'execute_command', toolExec: { toolName: 'execute_command', success: true, duration: 10, args: { command: 'python build_deck.py' }, resultText: 'ok' } },
+    ];
+    const interruptedBlocks = projectTranscript(interrupted);
+    expect(interruptedBlocks.some((b) => b.type === 'artifact' && b.userRequest === '第3页内容改一下')).toBe(false);
+  });
+
+  it('events 通道恢复历史同样校正产物卡', () => {
+    const events: SessionEvent[] = [
+      { id: 'u1', type: 'user', content: '生成一份季度汇报 PPT' },
+      { id: 'a1', type: 'assistant', content: '好了', artifacts: [{ path: 'output/deck.pptx' }] },
+      { id: 'u2', type: 'user', content: '第3页内容改一下' },
+      { id: 'call', type: 'tool_call', toolCallId: 'cmd-1', toolName: 'execute_command', toolCalls: [{ id: 'cmd-1', toolName: 'execute_command', args: { command: 'python build_deck.py' } }] },
+      { id: 't1', type: 'tool_result', toolCallId: 'cmd-1', toolName: 'execute_command', content: 'ok', toolExec: { toolName: 'execute_command', success: true, duration: 10, resultText: 'ok' } },
+      { id: 'a2', type: 'assistant', content: '已更新第3页' },
+    ];
+    const blocks = projectSessionEvents(events);
+    const artifacts = blocks.filter((b): b is Extract<TranscriptReplayBlock, { type: 'artifact' }> => b.type === 'artifact');
+    expect(artifacts).toHaveLength(2);
+    expect(artifacts[1]).toEqual({ type: 'artifact', items: [{ path: 'output/deck.pptx' }], userRequest: '第3页内容改一下' });
+  });
+
   it('strips interjection frames so replay shows the user\'s own words (渲染一致性)', () => {
     // 实时回显从来只有用户原话（echo bubble）；引擎转录里存的是框架文。
     // 重放剥壳：三条框架前缀 + 随附协议块剥掉，上屏的是用户自己说的话——

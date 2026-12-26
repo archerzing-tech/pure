@@ -3583,16 +3583,20 @@ export class ChatController {
     this.activePlanStarted = false;
     this.activePlanCardSnapshot = null;
     // 恢复会话时回灌历史产物：后续修订回合要据此识别网页项目、找回上一版文档。
+    // events 与 transcript 两条恢复通道都扫（现代会话投影读 events，旧档只有
+    // transcript），按归一化路径去重——只读 transcript 会让事件流会话漏历史。
     this.sessionArtifacts = [];
     this.sessionArtifactSeen.clear();
-    for (const entry of snapshot.transcript ?? []) {
-      for (const artifact of entry.artifacts ?? []) {
+    const hydrateArtifacts = (items: Array<{ path: string; op?: 'edit' | 'create' }> | undefined): void => {
+      for (const artifact of items ?? []) {
         const norm = artifact.path.trim().toLowerCase().replaceAll('\\', '/').replace(/^\.\//, '');
         if (!norm || this.sessionArtifactSeen.has(norm)) continue;
         this.sessionArtifactSeen.add(norm);
         this.sessionArtifacts.push({ ...artifact });
       }
-    }
+    };
+    for (const event of snapshot.events ?? []) hydrateArtifacts(event.artifacts);
+    for (const entry of snapshot.transcript ?? []) hydrateArtifacts(entry.artifacts);
     this.projectDirectoryShown = this.sessionArtifacts.length > 0;
     this.agentActivities = (snapshot.uiState.agentActivities ?? []).map((activity) => ({ ...activity }));
     // Snapshots saved before per-instance numbering lacked instanceNo — derive

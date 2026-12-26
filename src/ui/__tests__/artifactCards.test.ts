@@ -186,6 +186,8 @@ describe('reconcileTurnArtifacts — 修订回合的产物卡校正（2026-12-26
     // 新建网站的第一轮不误伤（无修订动词，产物照常交给计划器）。
     const fresh = [file('my-site/index.html', 'create'), file('my-site/app.js', 'create')];
     expect(reconcileTurnArtifacts(fresh, { userRequest: '帮我做一个网站', priorArtifacts: [] })).toEqual(fresh);
+    // 「做一个网站并加上登录」是首次构建，不能因为口语里的「加上」被当改版藏掉。
+    expect(reconcileTurnArtifacts(fresh, { userRequest: '帮我做一个网站并加上登录功能', priorArtifacts: [] })).toEqual(fresh);
   });
 
   it('网站改版同时改了文档交付物时保留文档卡', () => {

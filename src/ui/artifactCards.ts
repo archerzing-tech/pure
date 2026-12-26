@@ -186,7 +186,7 @@ function requestExplicitlyRequestsScript(request: string): boolean {
 
 const WEB_IMPLEMENTATION_EXTENSIONS = new Set([
   'html', 'htm', 'css', 'scss', 'sass', 'less',
-  'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'vue', 'svelte', 'json',
+  'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'vue', 'svelte',
 ]);
 
 /** 可被“修订回合”继承的文档类交付物（不含网页/图片/源码脚本）。 */
@@ -212,9 +212,10 @@ function requestLooksLikeWebRevision(request: string): boolean {
 
 function requestLooksLikeRevision(request: string): boolean {
   if (!request) return false;
-  // 中文修改请求常是单字动词（「字体调大一点」「加一副架构图」「把标题换掉」），
-  // 只列双字词会漏掉最常见的口语修订（2026-12-26 判例）。
-  return /(?:[改调换删加补修优]|美化|精[简炼]|丰富|重排|重做|重新|不满意|第二版|再改|update|change|modify|adjust|fix|refine|polish|improve|edit|revise|redo|tweak)/i.test(request);
+  // 修订请求多为口语短句（「字体调大一点」「加一副架构图」「把标题换掉」），
+  // 只列「修改/调整」会漏；但单字「加/改」在首次构建里也常见（「做一个网站
+  // 并加上登录」），所以只认搭配了对象补语的修订动词，不用裸单字。
+  return /(?:修改|改成|改为|改一下|改掉|改改|改得|改[深浅大小高低亮暗长短宽窄]|调整|调[大小高低亮暗快慢深浅长短]|调一下|调成|调为|换一下|换成|换掉|换了|替换|删掉|删除|去掉|移除|增加|添加|补充|补齐|加(?:一|个|副|张|页|段|行|点|些|上|入|到|进|两)|精简|完善|微调|重做|重新|不满意|第二版|再改|更新|优化|修复|美化|丰富|重排|润色|修订|update|change|modify|adjust|fix|refine|polish|improve|edit|revise|redo|tweak|remove|delete|add)/i.test(request);
 }
 
 function requestLooksLikeCodeTask(request: string): boolean {
@@ -254,9 +255,15 @@ export function reconcileTurnArtifacts(items: ArtifactItem[], options: Reconcile
   const prior = options.priorArtifacts ?? [];
   if (!request) return items;
 
-  // 网页/前端改版：先识别项目上下文（历史产物里有 html 入口，或请求本身是网页）。
-  const webContext = [...prior, ...items].some(a => /\.(?:html?|htm)$/i.test(a.path))
-    || requestLooksLikeWebRevision(request);
+  // 网页/前端改版：必须已有网页项目上下文（历史产物里有网页实现文件），或
+  // 本轮直接改了已存在的网页实现文件（op=edit）。不能只看请求里出现「网站+
+  // 加/改」——首次构建「做一个网站并加上登录」也会命中，会把新产物全藏掉。
+  // 同一会话先做网站后再改文档也要分清：本轮没碰网页实现文件、请求也不提
+  // 网页时，不能因为历史里有 html 就把文档修订卡吞掉。
+  const priorHasWeb = prior.some(a => isWebImplementationPath(a.path));
+  const touchesWebFiles = items.some(a => isWebImplementationPath(a.path));
+  const webContext = (touchesWebFiles && (priorHasWeb || items.some(a => isWebImplementationPath(a.path) && a.op === 'edit')))
+    || (priorHasWeb && requestLooksLikeWebRevision(request));
   if (webContext && requestLooksLikeRevision(request)) {
     const kept = items.filter(item => !isWebImplementationPath(item.path));
     if (!kept.some(item => isDocumentDeliverablePath(item.path) || AUX_VISUAL_EXTENSIONS.has(artifactExtension(item.path)))) {

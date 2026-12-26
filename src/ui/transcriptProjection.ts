@@ -4,6 +4,7 @@ import { parseDeliveryMarkers } from '../shared/delivery';
 import { DETACHED_RESUME_TAG } from '../shared/detachedResume';
 import { stripTrailingModelNotes } from '../shared/modelVoice';
 import type { PathRepair } from './pathIndex';
+import { reconcileTurnArtifacts, type ArtifactItem } from './artifactCards';
 import {
   buildTranscriptToolExec,
   getTranscriptContent,
@@ -95,6 +96,96 @@ function stoppedTool(call: StoredToolCallInfo, activity?: SessionAgentActivity):
   };
 }
 
+/** 写盘/重生成类工具：旧历史修订回合缺 artifacts 元数据时，用来判断这一轮
+ *  真的动过产物（只有读/搜索的回合不该凭空补出文档卡）。 */
+const ARTIFACT_WORK_TOOLS = new Set([
+  'write_file', 'edit_file', 'create_document', 'replace_files', 'execute_command',
+]);
+
+interface TurnArtifactTracker {
+  notePersisted(items: Array<{ path: string; op?: 'edit' | 'create' }>): void;
+  noteMarker(path: string): void;
+  noteToolWork(toolName: string, success: boolean): void;
+  noteAssistantReply(isPlanPause: boolean): void;
+  flush(userRequest: string, blocks: TranscriptReplayBlock[]): void;
+}
+
+/**
+ * 恢复回放时的产物卡校正（2026-12-26 用户反馈延续）：历史会话重新拉起时
+ * 不能直接照搬旧存档里的 artifacts——网页改版留下的 js/html 源码卡要按同一
+ * 规则隐藏，文档修订轮丢失的上一版文档地址要找回；且跨回合累积 prior，
+ * 这样旧会话里只存了生成脚本、或只有命令重生成（没有 artifacts 元数据）的
+ * 修订轮也能补回文档卡。中断/没干活的半截回合不凭空造卡。
+ */
+function createTurnArtifactTracker(): TurnArtifactTracker {
+  const norm = (path: string): string => path.trim().toLowerCase().replaceAll('\\', '/').replace(/^\.\//, '');
+  const prior = new Map<string, ArtifactItem>();
+  const turnArtifacts = new Map<string, ArtifactItem>();
+  const markers = new Set<string>();
+  let hasExplicit = false;
+  let worked = false;
+  let repliedAfterWork = false;
+
+  const remember = (items: ArtifactItem[]): void => {
+    for (const item of items) {
+      const key = norm(item.path);
+      if (key && !prior.has(key)) prior.set(key, item);
+    }
+  };
+  const reset = (): void => {
+    turnArtifacts.clear();
+    markers.clear();
+    hasExplicit = false;
+    worked = false;
+    repliedAfterWork = false;
+  };
+
+  return {
+    notePersisted(items) {
+      if (!items.length) return;
+      hasExplicit = true;
+      for (const item of items) {
+        if (!turnArtifacts.has(item.path)) turnArtifacts.set(item.path, item);
+      }
+    },
+    noteMarker(path) {
+      if (path) markers.add(path);
+    },
+    noteToolWork(toolName, success) {
+      if (success && ARTIFACT_WORK_TOOLS.has(toolName)) worked = true;
+    },
+    noteAssistantReply(isPlanPause) {
+      if (!isPlanPause && worked) repliedAfterWork = true;
+    },
+    flush(userRequest, blocks) {
+      const priorItems = [...prior.values()];
+      if (turnArtifacts.size > 0 || hasExplicit) {
+        const items: ArtifactItem[] = [...turnArtifacts.values()];
+        if (hasExplicit) {
+          for (const path of markers) {
+            if (!items.some((item) => item.path === path)) items.push({ path });
+          }
+        }
+        const reconciled = reconcileTurnArtifacts(items, { userRequest, priorArtifacts: priorItems });
+        if (reconciled.length > 0) {
+          blocks.push(userRequest
+            ? { type: 'artifact', items: reconciled, userRequest }
+            : { type: 'artifact', items: reconciled });
+          remember(reconciled);
+        }
+      } else if (userRequest && worked && repliedAfterWork) {
+        const recovered = reconcileTurnArtifacts([], { userRequest, priorArtifacts: priorItems });
+        if (recovered.length > 0) {
+          blocks.push({ type: 'artifact', items: recovered, userRequest });
+          remember(recovered);
+        }
+      }
+      reset();
+    },
+  };
+}
+
+
 /** 插话框架文（插话重构/1a 定向投递）：模型看到的是带框架的一行，用户看到的
  * 必须是自己的原话——回放剥掉框架前缀和随附协议块，让重载渲染与实时回显
  * 一致（实时回显从来只有原话）。三条前缀对应宿主三种入转录的框架（顺路带上
@@ -137,28 +228,9 @@ export function projectTranscript(
   // Live rendering shows ONE artifact/project-directory card per turn, after
   // the final answer. The restore projection must match: accumulate the
   // turn's written files (deduped by path) and emit a single artifact block
-  // at the turn boundary — never one card per assistant message.
-  const turnArtifactPaths = new Map<string, { path: string; op?: 'edit' | 'create' }>();
-  // 回合内模型自报的「产物已就绪」标记单独攒:markers 是否可信要等回合级
-  // 交付判定(turnHasExplicitArtifacts)落定——同回合前面的 assistant 消息
-  // 没有 artifacts 元数据,但回合最终持久化了 artifacts 就整体可信。
-  const turnMarkerPaths = new Set<string>();
-  let turnHasExplicitArtifacts = false;
-
-  const flushTurnArtifacts = (): void => {
-    if (turnArtifactPaths.size === 0) return;
-    const items = [...turnArtifactPaths.values()];
-    if (turnHasExplicitArtifacts) {
-      for (const path of turnMarkerPaths) {
-        if (!items.some((item) => item.path === path)) items.push({ path });
-      }
-    }
-    blocks.push(lastUserRequest
-      ? { type: 'artifact', items, userRequest: lastUserRequest }
-      : { type: 'artifact', items });
-    turnArtifactPaths.clear();
-    turnMarkerPaths.clear();
-  };
+  // at the turn boundary — never one card per assistant message. tracker 还
+  // 负责按历史修订语境校正（网页隐藏源码卡、文档找回上一版地址）。
+  const artifactTracker = createTurnArtifactTracker();
 
   const flushPending = (): void => {
     for (const call of pending.values()) blocks.push(stoppedTool(call, activityByCall.get(call.id)));
@@ -185,6 +257,7 @@ export function projectTranscript(
           };
       const marked = withInterruptedMark(exec, entry.toolCallId, interruptedIds);
       blocks.push({ type: 'tool', stopped: false, exec: marked });
+      artifactTracker.noteToolWork(marked.toolName, marked.success);
       if (entry.toolCallId) pending.delete(entry.toolCallId);
       continue;
     }
@@ -197,9 +270,7 @@ export function projectTranscript(
       // Turn boundary: the previous turn's artifact card lands here, before
       // the next request starts — exactly where live streaming put it.
       flushPending();
-      flushTurnArtifacts();
-      turnHasExplicitArtifacts = false;
-      turnMarkerPaths.clear();
+      artifactTracker.flush(lastUserRequest, blocks);
       // 存在性判断用剥壳后的可见文本：插话框架剥出原话照常上屏；宿主机制
       // 行（【系统接管执行】）剥成空串就整条不渲染——它不是用户说的话。
       const visible = visibleUserContent(entry.content ?? '');
@@ -226,13 +297,14 @@ export function projectTranscript(
     const content = getTranscriptContent(entry);
     if (content) {
       blocks.push({ type: 'assistant', content, isPlanPause: !!entry.isPlanPause });
+      artifactTracker.noteAssistantReply(!!entry.isPlanPause);
       // 6b 交付直达卡：模型自报的「## 产物已就绪：<路径>」先攒到回合级。
-      // 是否显示由 flushTurnArtifacts 按回合级交付判定
-      // （turnHasExplicitArtifacts = 实时侧 deliveredThisTurn 的持久化产物）
+      // 是否显示由 artifactTracker 按回合级交付判定
+      // （hasExplicit = 实时侧 deliveredThisTurn 的持久化产物）
       // 统一决定：未完成/被暂停的回合 content 是中间态，模型可能已经说了
       // 「已就绪」但项目没结束，按用户语义（2026-11-26）不显示任何产物卡。
       for (const markerPath of parseDeliveryMarkers(content)) {
-        turnMarkerPaths.add(markerPath);
+        artifactTracker.noteMarker(markerPath);
       }
     }
     // 只认显式持久化的 artifacts。旧逻辑在 entry.artifacts 为空时从
@@ -243,17 +315,14 @@ export function projectTranscript(
     // 持久化 entry.artifacts，这里照常显示；兜底删除后不丢任何
     // 「已判定交付」的卡片。
     if (entry.artifacts?.length) {
-      turnHasExplicitArtifacts = true;
-      for (const artifact of entry.artifacts) {
-        if (!turnArtifactPaths.has(artifact.path)) turnArtifactPaths.set(artifact.path, artifact);
-      }
+      artifactTracker.notePersisted(entry.artifacts);
     }
     for (const call of entry.toolCalls ?? []) {
       if (call.id) pending.set(call.id, call);
     }
   }
   flushPending();
-  flushTurnArtifacts();
+  artifactTracker.flush(lastUserRequest, blocks);
   return blocks;
 }
 
@@ -267,16 +336,7 @@ export function projectSessionEvents(
   const pending = new Map<string, StoredToolCallInfo>();
   const activityByCall = new Map((agentActivities ?? []).filter((a) => a.callId).map((a) => [a.callId, a]));
   let lastUserRequest = '';
-  const turnArtifactPaths = new Map<string, { path: string; op?: 'edit' | 'create' }>();
-  let turnHasExplicitArtifacts = false;
-
-  const flushTurnArtifacts = (): void => {
-    if (turnArtifactPaths.size === 0) return;
-    blocks.push(lastUserRequest
-      ? { type: 'artifact', items: [...turnArtifactPaths.values()], userRequest: lastUserRequest }
-      : { type: 'artifact', items: [...turnArtifactPaths.values()] });
-    turnArtifactPaths.clear();
-  };
+  const artifactTracker = createTurnArtifactTracker();
   const registerCalls = (event: import('./store').SessionEvent): void => {
     for (const call of event.toolCalls ?? []) {
       if (call.id) pending.set(call.id, call);
@@ -296,8 +356,7 @@ export function projectSessionEvents(
         // Engine-injected internal nudge — never rendered (see entry path).
         if (event.internal) break;
         flushPending();
-        flushTurnArtifacts();
-        turnHasExplicitArtifacts = false;
+        artifactTracker.flush(lastUserRequest, blocks);
         {
           const visible = visibleUserContent(event.content ?? '');
           if (visible) lastUserRequest = visible;
@@ -320,13 +379,12 @@ export function projectSessionEvents(
         break;
       case 'assistant':
         flushPending();
-        if (event.content) blocks.push({ type: 'assistant', content: event.content, isPlanPause: !!event.isPlanPause });
-        if (event.artifacts?.length) {
-          turnHasExplicitArtifacts = true;
-          for (const artifact of event.artifacts) {
-            if (!turnArtifactPaths.has(artifact.path)) turnArtifactPaths.set(artifact.path, artifact);
-          }
+        if (event.content) {
+          blocks.push({ type: 'assistant', content: event.content, isPlanPause: !!event.isPlanPause });
+          artifactTracker.noteAssistantReply(!!event.isPlanPause);
+          for (const markerPath of parseDeliveryMarkers(event.content)) artifactTracker.noteMarker(markerPath);
         }
+        if (event.artifacts?.length) artifactTracker.notePersisted(event.artifacts);
         registerCalls(event);
         break;
       case 'tool_result': {
@@ -351,16 +409,12 @@ export function projectSessionEvents(
             };
         const marked = withInterruptedMark(exec, event.toolCallId, interruptedIds);
         blocks.push({ type: 'tool', stopped: false, exec: marked });
+        artifactTracker.noteToolWork(marked.toolName, marked.success);
         if (event.toolCallId) pending.delete(event.toolCallId);
         break;
       }
       case 'artifact':
-        if (event.artifacts?.length) {
-          turnHasExplicitArtifacts = true;
-          for (const artifact of event.artifacts) {
-            if (!turnArtifactPaths.has(artifact.path)) turnArtifactPaths.set(artifact.path, artifact);
-          }
-        }
+        if (event.artifacts?.length) artifactTracker.notePersisted(event.artifacts);
         break;
       case 'tool_call':
         registerCalls(event);
@@ -375,6 +429,6 @@ export function projectSessionEvents(
     }
   }
   flushPending();
-  flushTurnArtifacts();
+  artifactTracker.flush(lastUserRequest, blocks);
   return blocks;
 }
