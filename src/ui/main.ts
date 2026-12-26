@@ -474,6 +474,11 @@ function onConfigSaved() {
 }
 
 // ── DOM refs ──
+/** 输入框自动增高的硬上限：大量文字/分段粘贴只能在框内滚动，不能把首屏或
+ *  对话输入区越撑越高（2026-12-26 用户要求）。CSS 的 max-height 与此对齐。 */
+const PROMPT_MAX_HEIGHT = 120;
+const LANDING_PROMPT_MAX_HEIGHT = 160;
+
 const chatView = document.getElementById('chat-view')!;
 const promptEl = document.getElementById('prompt') as HTMLTextAreaElement;
 const sendBtn = document.getElementById('send-btn') as HTMLButtonElement;
@@ -1933,7 +1938,7 @@ landingPrompt.addEventListener('input', () => {
   profileInput('landing', () => {
     // Only write when the height actually changed — see autoResizePrompt() for
     // why per-keystroke forced layout stalls sidebar animations.
-    const next = Math.min(landingPrompt.scrollHeight, 200);
+    const next = Math.min(landingPrompt.scrollHeight, LANDING_PROMPT_MAX_HEIGHT);
     if (landingPrompt.style.height !== `${next}px`) {
       landingPrompt.style.height = `${next}px`;
     }
@@ -2538,7 +2543,7 @@ function focusPromptCaretEnd() {
  */
 function autoResizePrompt() {
   profileInput('autoresize', () => {
-    const next = Math.min(promptEl.scrollHeight, 120);
+    const next = Math.min(promptEl.scrollHeight, PROMPT_MAX_HEIGHT);
     if (promptEl.style.height !== `${next}px`) {
       promptEl.style.height = `${next}px`;
     }
