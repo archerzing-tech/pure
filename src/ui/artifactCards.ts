@@ -184,6 +184,111 @@ function requestExplicitlyRequestsScript(request: string): boolean {
   return /(?:写|编写|生成|创建|实现|开发|write|create|generate|build|implement).{0,24}(?:python|javascript|typescript|js|jsx|ts|tsx|脚本|shell|bash|powershell|script)/i.test(request);
 }
 
+const WEB_IMPLEMENTATION_EXTENSIONS = new Set([
+  'html', 'htm', 'css', 'scss', 'sass', 'less',
+  'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'vue', 'svelte', 'json',
+]);
+
+/** 可被“修订回合”继承的文档类交付物（不含网页/图片/源码脚本）。 */
+const DOCUMENT_DELIVERABLE_EXTENSIONS = new Set([
+  'pptx', 'ppt', 'docx', 'doc', 'xlsx', 'xls', 'pdf', 'md', 'markdown',
+  'txt', 'csv', 'tsv', 'odt', 'rtf', 'tex', 'org', 'odp', 'ods',
+]);
+const AUX_VISUAL_EXTENSIONS = new Set([
+  'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico', 'lot', 'lottie',
+]);
+
+function isWebImplementationPath(path: string): boolean {
+  return WEB_IMPLEMENTATION_EXTENSIONS.has(artifactExtension(path));
+}
+
+function isDocumentDeliverablePath(path: string): boolean {
+  return DOCUMENT_DELIVERABLE_EXTENSIONS.has(artifactExtension(path));
+}
+
+function requestLooksLikeWebRevision(request: string): boolean {
+  return /(?:网站|网页|页面|前端|界面|web\s*app|website|webpage|web\s*page|\bui\b)/i.test(request);
+}
+
+function requestLooksLikeRevision(request: string): boolean {
+  if (!request) return false;
+  // 中文修改请求常是单字动词（「字体调大一点」「加一副架构图」「把标题换掉」），
+  // 只列双字词会漏掉最常见的口语修订（2026-12-26 判例）。
+  return /(?:[改调换删加补修优]|美化|精[简炼]|丰富|重排|重做|重新|不满意|第二版|再改|update|change|modify|adjust|fix|refine|polish|improve|edit|revise|redo|tweak)/i.test(request);
+}
+
+function requestLooksLikeCodeTask(request: string): boolean {
+  return /(?:代码|函数|接口|数据库|脚本|测试|报错|编译|构建|部署|组件|模块|仓库|git|npm|bun|python|node|javascript|typescript|bug|api|sql|\.ts\b|\.js\b|\.py\b)/i.test(request);
+}
+
+function dedupeArtifacts(items: ArtifactItem[]): ArtifactItem[] {
+  const seen = new Set<string>();
+  const out: ArtifactItem[] = [];
+  for (const item of items) {
+    const key = item.path.trim().toLowerCase().replaceAll('\\', '/').replace(/^\.\//, '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export interface ReconcileArtifactsOptions {
+  /** 本轮用户请求。 */
+  userRequest?: string;
+  /** 本轮开始前会话里已有的产物（用于修订回合找回上一版文档路径与识别网页项目）。 */
+  priorArtifacts?: ArtifactItem[];
+}
+
+/**
+ * 回合收尾前对产物清单做一次语义校正（2026-12-26 用户反馈）：
+ *  - 网页/前端项目的修订回合只改了 html/css/js 等实现文件时，用户直接刷新页面
+ *    即可，不再把改动的源码文件铺成产物卡；文档类交付物照常保留。
+ *  - 文档/演示文稿的修订回合如果只改了生成脚本（或根本没写文档工具），不能因此
+ *    丢掉用户要打开的那份文档——把上一版文档路径捞回来当本轮交付卡（更新后同一
+ *    路径，用户点开就是新版），帮助桩脚本仍然隐藏。
+ * 返回替换后的本轮产物清单；空数组表示本轮不显示/不持久化产物卡。
+ */
+export function reconcileTurnArtifacts(items: ArtifactItem[], options: ReconcileArtifactsOptions = {}): ArtifactItem[] {
+  const request = options.userRequest?.trim() ?? '';
+  const prior = options.priorArtifacts ?? [];
+  if (!request) return items;
+
+  // 网页/前端改版：先识别项目上下文（历史产物里有 html 入口，或请求本身是网页）。
+  const webContext = [...prior, ...items].some(a => /\.(?:html?|htm)$/i.test(a.path))
+    || requestLooksLikeWebRevision(request);
+  if (webContext && requestLooksLikeRevision(request)) {
+    const kept = items.filter(item => !isWebImplementationPath(item.path));
+    if (!kept.some(item => isDocumentDeliverablePath(item.path) || AUX_VISUAL_EXTENSIONS.has(artifactExtension(item.path)))) {
+      return [];
+    }
+    return dedupeArtifacts(kept);
+  }
+
+  if (!requestLooksLikeRevision(request)) return items;
+
+  const priorDocs = dedupeArtifacts(prior.filter(a => isDocumentDeliverablePath(a.path)));
+  if (priorDocs.length === 0) return items;
+
+  const requestDocHint = requestLooksLikeFinalVisualOrDocument(request)
+    || /(?:第\s*[一二三四五六七八九十0-9]+\s*页|幻灯片|版式|字体|配色|标题|段落|目录|封面)/i.test(request);
+  const docRevision = requestDocHint || !requestLooksLikeCodeTask(request);
+  if (!docRevision) return items;
+
+  const currentMainDocs = items.filter(a => isDocumentDeliverablePath(a.path));
+  if (currentMainDocs.length > 0) {
+    // 当前回合用工具写出了新版文档：丢掉同回合改的 helper 脚本，保留文档卡。
+    return dedupeArtifacts(items.filter(a => !isScriptOrSourceArtifact(a.path)));
+  }
+  const currentVisuals = items.filter(a => AUX_VISUAL_EXTENSIONS.has(artifactExtension(a.path)));
+  if (currentVisuals.length > 0) {
+    // 文档里追加图（如 md 加架构图）：保留本轮新图 + 上一版文档。
+    return dedupeArtifacts([...currentVisuals, ...priorDocs]);
+  }
+  // 只改了生成脚本 / 用命令重生成：把上一版文档路径作为本轮交付卡送回。
+  return dedupeArtifacts(priorDocs);
+}
+
 function compactArtifactFiles(items: ArtifactItem[]): ArtifactDisplay {
   if (items.length === 0) return { mode: 'none' };
   if (items.length === 1 || (items.length <= MAX_FILE_CARDS && items.every(item => isCardFriendlyArtifact(item.path)))) {

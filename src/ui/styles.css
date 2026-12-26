@@ -3786,6 +3786,7 @@ textarea.ask-user-input {
 .artifact-cards {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
   gap: var(--sp-8);
 }
 @media (max-width: 960px) {
@@ -3882,7 +3883,7 @@ textarea.ask-user-input {
 .artifact-card-preview img {
   display: block;
   width: 100%;
-  max-height: 180px;
+  max-height: 140px;
   object-fit: contain;
 }
 .artifact-project-link {

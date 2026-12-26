@@ -138,7 +138,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { resourceDir, join, homeDir } from '@tauri-apps/api/path';
 import { renderMarkdown, scheduleStreamingRender, flushStreamingRender, cancelStreamingRender, scheduleBlockRender, flushBlockRender, cancelBlockRender, stripToolCallXml } from './markdownLoader';
 import { assetUrlFor, rehydrateThemeStaleDiagrams, syncPresentationCardsFromConfig, takeFormValidationFeedback } from './markdown';
-import { renderArtifactCards, computeProjectDir, type ArtifactItem } from './artifactCards';
+import { renderArtifactCards, computeProjectDir, reconcileTurnArtifacts, type ArtifactItem } from './artifactCards';
 import { linkifyPaths, setPathLinkWorkspace, openPathLink, revealPath } from './pathLink';
 import { downloadHub } from '../shared/downloadHub';
 import { wireScrollPin, scrollChatToBottomIfPinned, forceScrollToBottom, setScrollPinObservers } from './scrollPin';
@@ -3582,6 +3582,18 @@ export class ChatController {
     this.activeTodoNumber = 1;
     this.activePlanStarted = false;
     this.activePlanCardSnapshot = null;
+    // 恢复会话时回灌历史产物：后续修订回合要据此识别网页项目、找回上一版文档。
+    this.sessionArtifacts = [];
+    this.sessionArtifactSeen.clear();
+    for (const entry of snapshot.transcript ?? []) {
+      for (const artifact of entry.artifacts ?? []) {
+        const norm = artifact.path.trim().toLowerCase().replaceAll('\\', '/').replace(/^\.\//, '');
+        if (!norm || this.sessionArtifactSeen.has(norm)) continue;
+        this.sessionArtifactSeen.add(norm);
+        this.sessionArtifacts.push({ ...artifact });
+      }
+    }
+    this.projectDirectoryShown = this.sessionArtifacts.length > 0;
     this.agentActivities = (snapshot.uiState.agentActivities ?? []).map((activity) => ({ ...activity }));
     // Snapshots saved before per-instance numbering lacked instanceNo — derive
     // it from dispatch order so a restored roster numbers consistently with a
@@ -5202,6 +5214,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     // treats that as a must-show signal, because it is the file the user
     // handed over and they must be told where it ended up.
     const turnArtifacts: ArtifactItem[] = [];
+    // 本轮开始前的会话产物快照：修订回合靠它找回上一版文档路径 / 识别网页项目。
+    const priorSessionArtifacts: ArtifactItem[] = this.sessionArtifacts.map((a) => ({ ...a }));
     // 是否本轮真实交付了项目（projectDelivered 命中：非中断、且验证/计划/任务满足
     // 交付条件）。仅在此时把 artifact 块持久化进 transcript——否则一个"写到一半被中断
     // /未验证"的回合会把目录卡片写进历史，切回会话时错误重现。声明在最前以覆盖所有
@@ -9127,6 +9141,19 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             this.persistStats();
 
 
+            // 修订回合产物校正（2026-12-26 用户反馈）：网页改版隐藏源码改动卡，
+            // 文档改版找回上一版文档地址（脚本重生成也能给到卡片）。
+            const reconciled = reconcileTurnArtifacts(turnArtifacts, {
+              userRequest: userText,
+              priorArtifacts: priorSessionArtifacts,
+            });
+            turnArtifacts.splice(0, turnArtifacts.length, ...reconciled);
+            for (const item of reconciled) {
+              const norm = item.path.trim().toLowerCase().replaceAll('\\', '/').replace(/^\.\//, '');
+              if (!norm || this.sessionArtifactSeen.has(norm)) continue;
+              this.sessionArtifactSeen.add(norm);
+              this.sessionArtifacts.push(item);
+            }
             // Artifact cards follow the human rule per TURN: a colleague who
             // edited your file this turn ends with "改好了，文件是 xxx" —
             // every turn that wrote files says so, not just the first one.

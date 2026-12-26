@@ -1,6 +1,7 @@
 // src/ui/__tests__/artifactCards.test.ts
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { planArtifactDisplay, isIntermediateArtifact, isDataDumpPair, artifactKindLabel, fileIconMeta, MAX_FILE_CARDS, isCardFriendlyArtifact, computeProjectDir, hasInlineArtifactPreview, type ArtifactItem } from '../artifactCards';
+import { readFileSync } from 'node:fs';
+import { planArtifactDisplay, reconcileTurnArtifacts, isIntermediateArtifact, isDataDumpPair, artifactKindLabel, fileIconMeta, MAX_FILE_CARDS, isCardFriendlyArtifact, computeProjectDir, hasInlineArtifactPreview, type ArtifactItem } from '../artifactCards';
 import { setPathLinkWorkspace } from '../pathLink';
 
 describe('planArtifactDisplay', () => {
@@ -167,6 +168,66 @@ describe('planArtifactDisplay', () => {
     // implementation detail — no card, or every lookup turn would advertise
     // its scratch files.
     expect(planArtifactDisplay([file('analysis.py')], { userRequest: '帮我分析一下这份数据' })).toEqual({ mode: 'none' });
+  });
+});
+
+describe('reconcileTurnArtifacts — 修订回合的产物卡校正（2026-12-26）', () => {
+  const file = (path: string, op?: 'edit' | 'create'): ArtifactItem => op ? { path, op } : { path };
+
+  it('网站改版只改了 html/js 时不显示源码文件卡（用户刷新页面即可）', () => {
+    const prior = [file('my-site/index.html'), file('my-site/app.js'), file('my-site/style.css')];
+    const current = [file('my-site/index.html', 'edit'), file('my-site/app.js', 'edit')];
+    expect(reconcileTurnArtifacts(current, { userRequest: '把首页标题和按钮颜色改掉', priorArtifacts: prior })).toEqual([]);
+    // 只改了一个 js（没有 html 落在本轮工具面里）也能凭会话里的网页上下文识别。
+    expect(reconcileTurnArtifacts([file('my-site/app.js', 'edit')], {
+      userRequest: '把导航栏的字体调大一点',
+      priorArtifacts: prior,
+    })).toEqual([]);
+    // 新建网站的第一轮不误伤（无修订动词，产物照常交给计划器）。
+    const fresh = [file('my-site/index.html', 'create'), file('my-site/app.js', 'create')];
+    expect(reconcileTurnArtifacts(fresh, { userRequest: '帮我做一个网站', priorArtifacts: [] })).toEqual(fresh);
+  });
+
+  it('网站改版同时改了文档交付物时保留文档卡', () => {
+    const prior = [file('site/index.html')];
+    const current = [file('site/index.html', 'edit'), file('docs/readme.md', 'edit')];
+    expect(reconcileTurnArtifacts(current, { userRequest: '改一下网站并同步说明文档', priorArtifacts: prior })).toEqual([
+      file('docs/readme.md', 'edit'),
+    ]);
+  });
+
+  it('PPT/文档修订回合经脚本重生成：找回上一版文档路径作为本轮产物', () => {
+    const prior = [file('output/deck.pptx')];
+    const current = [file('build_deck.py', 'edit')];
+    expect(reconcileTurnArtifacts(current, { userRequest: '第 3 页内容改一下，精简一点', priorArtifacts: prior })).toEqual([
+      file('output/deck.pptx'),
+    ]);
+    // 用 create_document 等工具写出新文档时：保留文档卡、丢掉 helper 脚本卡。
+    const withNewDoc = [file('build_deck.py', 'edit'), file('output/deck.pptx', 'create')];
+    expect(reconcileTurnArtifacts(withNewDoc, { userRequest: '第二页标题改成新版', priorArtifacts: prior })).toEqual([
+      file('output/deck.pptx', 'create'),
+    ]);
+  });
+
+  it('给 Markdown 文档追加架构图：保留新图 + 上一版文档，丢掉生成脚本', () => {
+    const prior = [file('docs/design.md')];
+    const current = [file('scripts/gen_svg.py', 'edit'), file('docs/architecture.svg', 'create')];
+    const result = reconcileTurnArtifacts(current, { userRequest: '在文档里加一副架构图', priorArtifacts: prior });
+    expect(result).toEqual([file('docs/architecture.svg', 'create'), file('docs/design.md')]);
+  });
+
+  it('无关的代码修订不会误把历史文档卡捞出来', () => {
+    const prior = [file('output/deck.pptx')];
+    const current = [file('src/auth.py', 'edit')];
+    expect(reconcileTurnArtifacts(current, { userRequest: '修复登录接口的 bug', priorArtifacts: prior })).toEqual(current);
+  });
+});
+
+describe('artifact card 布局：SVG 预览不撑高同排其他卡片', () => {
+  it('网格按自身高度对齐（align-items:start），预览高度有上限', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.artifact-cards \{[\s\S]{0,180}align-items: start;/);
+    expect(css).toMatch(/\.artifact-card-preview img \{[\s\S]{0,160}max-height: 140px;/);
   });
 });
 
