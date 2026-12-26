@@ -986,6 +986,41 @@ describe('AgentLoopEngine', () => {
       && (completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
   });
 
+  it('阶段 3 落定核查：请求不含施工动词且只跑了只读命令（即使失败）时按效果跳过', async () => {
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: (messages) => {
+        const r = round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          if (r === 0) {
+            const args = JSON.stringify({ command: 'node -e "process.exit(3)" 2>&1 | tail -5' });
+            yield { type: 'tool_call_delta', index: 0, name: 'execute_command', arguments: args };
+            yield { type: 'done', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'execute_command', arguments: args } }] };
+          } else {
+            yield { type: 'content', content: '退出码是 3。' };
+            yield { type: 'done', content: '退出码是 3。', toolCalls: [] };
+          }
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const adapter: ToolAdapter = {
+      execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'Error: exit code 3', success: false, duration: 3 }),
+      getMetadata: () => undefined,
+      getTools: () => [EXECUTE_COMMAND_TOOL],
+    };
+    const prompt = '运行一下这条命令看看输出';
+    const events = await collect(engine.run(
+      { sessionId: 's-read-only-effects', systemPrompt: 'Code.', userPrompt: prompt, budget: STD_BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [EXECUTE_COMMAND_TOOL], userRequestText: prompt }),
+    ));
+    expect(round).toBe(2);
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed?.type === 'Completed'
+      && (completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
+  });
+
   it('阶段 3 落定核查：每回合最多注入一次，模型说明只读/无变更后不再循环追问', async () => {
     const engine = new AgentLoopEngine();
     let round = 0;
@@ -1018,6 +1053,52 @@ describe('AgentLoopEngine', () => {
       ? (completed.payload.messages ?? []).filter((m) => m.content.includes('<completion_audit>')).length
       : 0;
     expect(auditCount).toBe(1);
+  });
+
+  it('验证脚本自身断言失败时在退化提示里点明先分脚本/产品再重跑一次', async () => {
+    const engine = new AgentLoopEngine();
+    const seenRounds: Message[][] = [];
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: (messages) => {
+        seenRounds.push([...messages]);
+        const r = round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          if (r === 0) {
+            const args = JSON.stringify({ command: 'node game/verify.js' });
+            yield { type: 'tool_call_delta', index: 0, name: 'execute_command', arguments: args };
+            yield { type: 'done', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'execute_command', arguments: args } }] };
+          } else {
+            yield { type: 'content', content: '已修复并验证。' };
+            yield { type: 'done', content: '已修复并验证。', toolCalls: [] };
+          }
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const adapter: ToolAdapter = {
+      execute: async (tc: ToolCall): Promise<ToolResult> => ({
+        id: tc.id,
+        toolName: tc.function.name,
+        result: 'Error: Command failed with exit code 1: AssertionError [ERR_ASSERTION]\n    at file:///ws/game/verify.js:12:3',
+        success: false,
+        duration: 3,
+      }),
+      getMetadata: () => undefined,
+      getTools: () => [EXECUTE_COMMAND_TOOL],
+    };
+    await collect(engine.run(
+      { sessionId: 's-self-fail', systemPrompt: 'Code.', userPrompt: '运行验证', budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        tools: adapter,
+        toolsDefs: [EXECUTE_COMMAND_TOOL],
+        userRequestText: '运行验证',
+      }),
+    ));
+    const round2 = seenRounds[1].map((m) => m.content).join('\n');
+    expect(round2).toContain('verification script itself');
+    expect(round2).toContain('verify.js');
   });
 
   it('空工作区扫家目录被拦下：不执行 find，合成拒绝喂回模型（2026-12-25 复测第 3 项）', async () => {
@@ -3493,6 +3574,24 @@ describe('AgentLoopEngine', () => {
     expect(secondRes[0]!.payload.result.reusedFrom).toBe('session');
     expect(String(secondRes[0]!.payload.result.result)).toContain('executed execute_command');
     expect(secondRes[0]!.payload.notes?.[0]?.raw).toContain('reason=ran-earlier-turn');
+  });
+
+  it('验证命令换 echo/管道写法也命中跨回合命令复用（归一化 key）', async () => {
+    const engine = new AgentLoopEngine();
+    const session = createCommandReuseSession();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const first = await collect(engine.run(
+      { sessionId: 's-cross-turn-verify', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      crossTurnCtx(adapter, [[{ toolName: 'execute_command', toolArgs: '{"command":"node game/verify.js"}' }]], session),
+    ));
+    const second = await collect(engine.run(
+      { sessionId: 's-cross-turn-verify', systemPrompt: 'X', userPrompt: 'Y2', budget: STD_BUDGET },
+      crossTurnCtx(adapter, [[{ toolName: 'execute_command', toolArgs: JSON.stringify({ command: 'echo READY; node game/verify.js 2>&1 | tail -5' }) }]], session),
+    ));
+    expect(adapter.executions).toHaveLength(1);
+    expect(first.filter(e => e.type === 'ToolResult')).toHaveLength(1);
+    const secondRes = second.filter(e => e.type === 'ToolResult');
+    expect(secondRes[0]!.payload.result.reusedFrom).toBe('session');
   });
 
   it('re-runs a session-cached command after a successful write in between', async () => {

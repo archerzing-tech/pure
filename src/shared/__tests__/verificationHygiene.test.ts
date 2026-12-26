@@ -16,6 +16,8 @@ import {
   shouldReuseVerification,
   normalizeVerificationCommand,
   verificationInvocationSignatures,
+  verificationReuseKey,
+  verificationSelfFailureHint,
   suggestVerificationScriptPath,
 } from '../verificationHygiene';
 
@@ -364,6 +366,29 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     guard.observe('execute_command', a);
     guard.observe('execute_command', b);
     expect(guard.judge('execute_command', args('cd /Users/ericever/.pure/workspace/x/game && node verify.mjs 2>&1 | tail -40')).refuse).toBe(true);
+  });
+});
+
+describe('验证失败归因与跨回合复用 key（2026-12-26 继续优化）', () => {
+  it('失败堆栈落在验证脚本自身时给定向提示，普通产品错误不触发', () => {
+    const argsJson = JSON.stringify({ command: 'node game/verify.js', workdir: '/ws' });
+    const stack = `AssertionError [ERR_ASSERTION]: Values have same structure\n    at file:///ws/game/verify.js:55:10`;
+    const hint = verificationSelfFailureHint('execute_command', argsJson, stack);
+    expect(hint).toContain('verification script itself');
+    expect(hint).toContain('verify.js');
+    expect(verificationSelfFailureHint('execute_command', argsJson, 'Error: ReferenceError: foo is not defined')).toBe('');
+    expect(verificationSelfFailureHint('execute_command', JSON.stringify({ command: 'node src/app.js' }), stack)).toBe('');
+  });
+
+  it('verificationReuseKey 把 echo 串联/循环验证命令归到同一验证签名，非验证命令返回 undefined', () => {
+    const raw = JSON.stringify({
+      command: `echo RUN1; node game/verify.js; echo RUN2; node game/verify.js; echo RUN3; node game/verify.js`,
+      workdir: '/ws',
+    });
+    expect(verificationReuseKey('execute_command', raw, () => false)).toBe('verify::node /ws/game/verify.js');
+    const loop = JSON.stringify({ command: 'for i in 1 2 3; do node game/verify.js; done', workdir: '/ws' });
+    expect(verificationReuseKey('execute_command', loop, () => false)).toBe('verify::node /ws/game/verify.js');
+    expect(verificationReuseKey('execute_command', JSON.stringify({ command: 'ls -la' }), () => false)).toBeUndefined();
   });
 });
 

@@ -146,6 +146,21 @@ export function isReadOnlyRequest(prompt: string): boolean {
   return true;
 }
 
+/** 只读工具效果兜底（2026-12-26 继续优化）：请求若不要求改工作区，且实际
+ *  执行的只有只读命令/读文件，即使措辞没命中只读表也跳过落定核查。
+ *  这里只收会改变工作区或产物的施工动词，不收「运行/执行/跑/查看」这类
+ *  只读动作。 */
+const ZH_MUTATION_VERBS = ZH_ACTION_VERBS.filter((verb) =>
+  !['运行', '跑一下', '跑一遍', '执行'].includes(verb));
+
+export function looksLikeWorkspaceMutationRequest(prompt: string): boolean {
+  const text = stripUserTurnContext(prompt).replace(/```[\s\S]*?```/g, ' ').trim();
+  if (!text) return false;
+  const residual = stripReadOnlyPhrases(text);
+  if (ZH_MUTATION_VERBS.some((verb) => residual.includes(verb))) return true;
+  return EN_VERB_RE.test(residual);
+}
+
 /** 落定核查的提醒正文：只摆事实与出路，不替模型判任务是否完成。 */
 export function renderCompletionAuditNudge(): string {
   return `<completion_audit>

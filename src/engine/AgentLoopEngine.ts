@@ -15,9 +15,9 @@ import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/s
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
-import { commandWritesFiles, createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
+import { commandWritesFiles, createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled, verificationSelfFailureHint, verificationReuseKey } from '../shared/verificationHygiene';
 import { judgeBroadSearch } from '../shared/workspaceSearchGuard';
-import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
+import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, looksLikeWorkspaceMutationRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
 import { buildTurnHandoffCard } from '../shared/turnHandoffCard';
 import { createTurnNoteBudget } from '../shared/turnNoteBudget';
@@ -690,6 +690,13 @@ export class AgentLoopEngine {
     // 两套账并行的理由：本回合短路不依赖宿主，且换代口径已被真机验证；
     // 会话账只多认「上一回合真跑过」这一层，两者同规则推进、互不改变语义。
     const sessionReuse = ctx.commandReuse;
+    const reuseKeyFor = (name: string, argsJson: string): string => {
+      if (name === 'execute_command') {
+        const verifyKey = verificationReuseKey(name, argsJson, isProjectVerificationCommand);
+        if (verifyKey) return verifyKey;
+      }
+      return callKey(name, argsJson);
+    };
     // Survives THINK re-entries within one turn: caps how many times a stream
     // idle-timeout may be auto-resumed (see the THINK catch) so a pathological
     // stall can't loop forever.
@@ -738,6 +745,7 @@ export class AgentLoopEngine {
     // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。续跑轮的历史
     // 段先算一遍（historySegmentActed），本轮内的真实执行由下面批次记账接续。
     let runActed = historySegmentActed(messages);
+    let runTriedReadOnly = false;
     // 阶段 4：旧大输出头尾裁剪每回合至多一次。做完就不再扫——同一回合里刚裁过
     // 又膨胀回去，说明该由 ContextEngine 的压缩层接手，不是再裁一遍。
     let toolPruneApplied = false;
@@ -1806,7 +1814,7 @@ export class AgentLoopEngine {
         let runKey: string | null = null;
         let runAnchorId: string | null = null;
         for (const call of executableCalls) {
-          const key = callKey(call.function.name, call.function.arguments);
+          const key = reuseKeyFor(call.function.name, call.function.arguments);
           // outcome 锚点（暂停/停掉的分支）永不跨轮复用：那记"成功"只是
           // 中断结算，重派同一支必须真执行——引擎从存档断点续跑。
           if (lastExecuted && lastExecuted.ok && !lastExecuted.outcome && lastExecuted.key === key) {
@@ -2121,10 +2129,27 @@ export class AgentLoopEngine {
         // 落定核查的记账口径：写入/编辑这类改世界工具，或成功跑过一条 shell。
         // shell 不看命令语义——`mkdir`/`git commit` 同样是动手；只读命令混进来
         // 顶多是少提醒一次，比把真交付判成空手更安全。
-        if (!runActed && executedResults.some((tr) =>
-          !tr.engineRefusal && !tr.synthetic && tr.result.success === true
-          && (tr.toolName === 'execute_command' || !isReadOnlyTool(tr.toolName)))) {
+        if (!runActed && executedResults.some((tr) => {
+          if (tr.engineRefusal || tr.synthetic || tr.result.success !== true) return false;
+          if (tr.toolName === 'execute_command') {
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            const command = commandFromArgs(call?.function.arguments);
+            return Boolean(command && commandWritesFiles(command));
+          }
+          return !isReadOnlyTool(tr.toolName);
+        })) {
           runActed = true;
+        }
+        if (!runActed && executedResults.some((tr) => {
+          if (tr.engineRefusal || tr.synthetic) return false;
+          if (tr.toolName === 'execute_command') {
+            const call = toolCalls.find((c) => c.id === tr.toolCallId);
+            const command = commandFromArgs(call?.function.arguments);
+            return !command || !commandWritesFiles(command);
+          }
+          return isReadOnlyTool(tr.toolName);
+        })) {
+          runTriedReadOnly = true;
         }
         if (batchChangedWorld) {
           turnWorldGen += 1;
@@ -2142,7 +2167,7 @@ export class AgentLoopEngine {
             if (tr.engineRefusal || tr.synthetic || tr.result.success !== true || tr.result.deferred === true) continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);
             if (!call) continue;
-            const key = callKey(call.function.name, call.function.arguments);
+            const key = reuseKeyFor(call.function.name, call.function.arguments);
             // 只读命中记账：它没有改变工作区，不换代，只把「这次读过」记下来。
             // 分支结算（暂定/停止）不记：那是可续跑的存档快照，同参重派必须
             // 真执行（续跑入口），回放快照会让「继续」永远停在暂停点。
@@ -2307,7 +2332,7 @@ export class AgentLoopEngine {
           // 吞成回放（一个永远不会有结果的回放）。游标按失败记，重发真派。
           const deferredReceipt = lastExec.result.deferred === true;
           lastExecuted = {
-            key: callKey(lastExec.toolName, callFor?.function.arguments ?? ''),
+            key: reuseKeyFor(lastExec.toolName, callFor?.function.arguments ?? ''),
             text: deferredReceipt ? '' : textOfResult(lastExec).slice(0, 8_000),
             ok: lastExec.result.success && !deferredReceipt,
             // 分支中断（暂停/停掉一支）的成功不可复用：同参重派是断点续跑
@@ -2602,7 +2627,7 @@ export class AgentLoopEngine {
           // 消息，内容全是「这条调用已死 + 接下来怎么做」，分开发只让模型多
           // 读几遍同一件事（2026-11-21 提醒审计）。
           const failureNote = instructionNote([
-            ...toolErrors.map((te) => this.degradationNote(te)),
+            ...toolErrors.map((te) => this.degradationNote(te, callsById.get(te.toolCallId)?.function.arguments)),
             action.kind === 'degrade' ? action.reason : action.hint,
           ].join('\n\n'));
           if (failureNote) {
@@ -2666,7 +2691,7 @@ export class AgentLoopEngine {
         // sees the raw error, but the explicit directive guarantees the next
         // THINK treats the failed call as a dead-end instead of re-issuing it.
         if (toolErrors.length > 0) {
-          const failureNote = instructionNote(toolErrors.map((te) => this.degradationNote(te)).join('\n\n'));
+          const failureNote = instructionNote(toolErrors.map((te) => this.degradationNote(te, callsById.get(te.toolCallId)?.function.arguments)).join('\n\n'));
           if (failureNote) {
             messages.push({ role: 'user' as const, content: failureNote, internal: true });
             budget.addTokens(failureNote);
@@ -2960,10 +2985,14 @@ export class AgentLoopEngine {
       const auditRequest = ctx.userRequestText ?? auditUserPrompt;
       // 只读验证类请求（只读 / 不要修改 / only run）：完成标准是命令真跑过 +
       // 结果说话，不是改工作区；跳过核查，避免逼模型绕复用重跑（§7.7 第 2 项）。
+      // 措辞没命中只读表时再加确定性兜底：请求不含施工动词、本回合实际
+      // 执行的也只有只读工具/只读命令（含失败）→ 同样跳过，不追着问变更。
+      const pureReadOnlyEffects = !looksLikeWorkspaceMutationRequest(auditRequest)
+        && (runTriedReadOnly || isReadOnlyRequest(auditRequest));
       if (completionAuditEnabled() && auditCanAct && guardContinues < MAX_GUARD_CONTINUES
         && completionAuditCount < MAX_COMPLETION_AUDITS
         && !runActed && content.trim() && !isReadOnlyRequest(auditRequest)
-        && looksLikeActionRequest(auditRequest)) {
+        && !pureReadOnlyEffects && looksLikeActionRequest(auditRequest)) {
         const auditNote = renderCompletionAuditNudge();
         guardContinues++;
         completionAuditCount++;
@@ -2999,15 +3028,17 @@ export class AgentLoopEngine {
    * call, so the next THINK step treats the call as a dead-end: do not repeat
    * the exact same call; adapt or switch; prefer what already worked.
    */
-  private degradationNote(te: { toolName: string; result: ToolResult }): string {
+  private degradationNote(te: { toolName: string; result: ToolResult; toolCallId?: string }, args?: string): string {
     // 失败原文可能长达数 K：tool 结果正文会被 L1 占位裁剪，这条 internal user
     // 消息却不参与裁剪、会随历史一直重发到 L2 驱逐。只嵌一段摘要，完整内容
     // 指向上方的 tool result（模型仍可回读）。
-    const raw = failedResultBareText(te.result).replace(/\s+/g, ' ').trim() || 'unknown error';
+    const rawText = failedResultBareText(te.result);
+    const raw = rawText.replace(/\s+/g, ' ').trim() || 'unknown error';
     const summary = raw.length > DEGRADATION_ERROR_SUMMARY_CHARS
       ? `${raw.slice(0, DEGRADATION_ERROR_SUMMARY_CHARS)}… (truncated; see the tool result above for full output)`
       : raw;
-    return `Tool call ${te.toolName} failed: ${summary}. Degrade this approach — do NOT repeat the exact same call: either adapt it (different arguments) or use a different tool or strategy. Prefer approaches that have already proven successful this session.`;
+    const selfFailure = verificationSelfFailureHint(te.toolName, args, rawText);
+    return `Tool call ${te.toolName} failed: ${summary}. Degrade this approach — do NOT repeat the exact same call: either adapt it (different arguments) or use a different tool or strategy. Prefer approaches that have already proven successful this session.${selfFailure ? `\n${selfFailure}` : ''}`;
   }
 
   /**

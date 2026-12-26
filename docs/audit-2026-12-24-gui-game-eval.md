@@ -233,3 +233,27 @@
 - **「效率」口径以用户修正为准**：思考过程中的反复与斟酌（自问自答、权衡方案、推翻自己的中间结论）**不算**效率低下，该显示的照常显示；效率问题只指业务执行层面的重复——在同一业务点反复做同一件事、反复修正同一处、明显没想清楚就动手试错。前几节里把长思考列为低效的表述按此口径理解。
 - **模型切换提醒退场**：`showModelSwitchNotice` 的提醒 5s 后先播 320ms 淡出（`status-row-fade-out`，偏好减弱动效时跳过动画），再从 DOM 摘掉并 `removeStatusLine` 销账；恢复按钮在这 5 秒内可点。真机验证：在已安装的 4.14.4 应用里 `/model hy4-flash-free` 切回后发下一轮，提醒出现，7s 后再抓 AX 文本已不含该行；测试期对 `~/.pure/config.json` 的临时改动已还原。
 - **技能与 MCP 可更新**：磁盘技能与 Skill Hub 已装技能都按来源仓库回源重拉 SKILL.md 并比对 hash，变了才覆盖；MCP stdio 卡片给包管理器拉起的服务器（npx/bunx/pnpx/uvx）加「更新到最新」，改写启动命令为始终取最新后立即重连。这条在单测与 `cargo check` 层面验证，未在 GUI 里逐个点过。
+
+### 7.12 继续优化：验证复用归账、自测失败归因与只读效果兜底（2026-12-26）
+
+- **落定核查空转收口**（真机判例：`session_1798289631809_1` 只读命令请求被 `completion_audit` 追问 4 次、多跑 9 轮/337k prompt、终态回复重复两份）：
+  - `completionAudit.ts`：只读判定剥离“只执行/原样执行/不要改写命令”等命令保真短语；新增 `looksLikeWorkspaceMutationRequest`（不含运行/执行/跑的施工动词请求才判不需改工作区）。
+  - `AgentLoopEngine.ts`：`completion_audit` 每回合最多注入 1 次；请求不含施工动词且本回合只执行只读工具/只读命令（含失败）时按实际效果跳过核查；`runActed` 记账改为只认写入/改文件命令，不把只读 shell 成功当改工作区。
+  - `conversation.ts`：同一回合只隔着 internal 提醒的多次终态回复（即使措辞不同）只保留最新一份，连同中间 internal 提醒一起删掉。
+  - 真机复测（重建替换 `/Applications/pure.app` 后）：同类只读命令请求 `totalTurns=3`、`completion_audit=0`、单条终态回复、退出码 3 正确记为失败、prompt 从 337k 降到 73k。
+- **验证守卫与失败归因**：
+  - `verificationHygiene.ts`：新增 `verificationInvocationSignatures`（单条 shell 的 echo 串联、`for`/`seq` 循环按实际调用次数计数；重复守卫与复用守卫共用；`verificationReuseKey` 把跨回合命令复用账本 key 归一到验证脚本签名）；新增 `verificationSelfFailureHint`，失败堆栈落在自建验证脚本自身时在退化提示里点明先分脚本/产品、改根因后只跑一次。
+  - `AgentLoopEngine.ts`：同回合/跨回合命令复用与游标 key 对验证命令走归一化签名，echo/管道/循环写法命中同一账；`degradationNote` 附上自测失败定向提示。
+- **思考与压缩降温**：
+  - `chat.ts` / `evolutionOrchestratorTimer.ts`：REFLECT 相位始终使用关思考 + 低档推理 + `REFLECTION_MAX_TOKENS=2048` 的轻档适配器；真机只读测试里后台反思 reasoning 从 22k 字符降到数百字符量级。
+  - `reasoningNudge.ts`：主回合单步思考软提醒阈值 12K→8K。
+  - `cacheWindow.ts`：冷缓存绝对压缩水位默认 100K→60K（`PURE_COLD_COMPACT_FLOOR_TOKENS` 可覆盖），避免 0% 命中会话在几万 token 上下文下长期不压缩。
+- **本批验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6727 pass / 4 skip / 0 fail）通过；已重新打包替换 `/Applications/pure.app`，未在本批再跑完整四轮游戏 GUI 复测。
+- **下次继续的 backlog（本轮未做）**：
+  1. 验证脚本体积/复杂度反馈：写验证脚本 > 8KB 或逼近主产物体量时在 `writeFeedback` 返回体量事实，促使拆简 stub（需同步更新 modelNoteVocabulary 词表与渲染）。
+  2. `write_file` 截断的客户端启发式预警：HTML 无闭合标签、JSON 解析失败、JS/TS 语法明显中断时在工具结果里提示模型补写，降低“读两次才发现缺尾”的代价（上游截断根因不在客户端）。
+  3. 确定性本地裁剪与 LLM 摘要分层：旧工具输出/旧大段正文先做无模型调用的裁剪，仍超线才升级摘要；`stats.json`/`events.jsonl` 增记每步 prompt、cacheHit 与压缩触发原因，便于校准 60K 冷水位与压缩震荡。
+  4. 思考预算按阶段/步骤分档：首轮规划保留较高上限，执行中后续步骤默认收紧（例如 12–16K），env 覆盖优先；观察是否会误伤复杂调试轮。
+  5. 反思/旁答调用 token 单独计入诊断统计，确认轻档适配器在各 provider 上确实生效；不支持的端点直接优先模板 lesson。
+  6. 用原四轮游戏案例跑一次完整真机复测，确认重复验证守卫、自测失败提示、60K 压缩与思考收紧在长任务里的综合效果。
+  7. 网关侧 cacheHit 0% 按用户决定不再处理。

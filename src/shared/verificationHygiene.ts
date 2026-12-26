@@ -595,6 +595,51 @@ function verificationCommandOf(
   return unique.length === 1 ? unique[0]! : unique.join(' && ');
 }
 
+/** 跨回合命令复用账本的 key（2026-12-26 继续优化）：验证命令按归一化签名
+ *  归账，换 echo 包裹/管道尾巴/循环写法仍命中上一次成功结果；非验证命令返回
+ *  undefined，调用方继续用 callKey。 */
+export function verificationReuseKey(
+  toolName: string,
+  rawArgs: string | undefined,
+  isProjectVerification: (command: string) => boolean,
+): string | undefined {
+  const signature = verificationCommandOf(toolName, rawArgs, isProjectVerification);
+  return signature ? `verify::${signature}` : undefined;
+}
+
+/** 验证脚本自身失败（断言/ReferenceError 堆栈落在 verify/mjs 自己）时给模型
+ *  一句定向提示：先分清是 stub/预期写错还是产品缺陷，改根因再跑一次，不要
+ *  在脚本和产品都没改时重跑同一条命令（2026-12-26 真机：首轮 7 次里多数在修
+ *  自写 DOM stub）。普通产品错误没有验证脚本堆栈，不触发。 */
+export function verificationSelfFailureHint(
+  toolName: string,
+  rawArgs: string | undefined,
+  resultText: string,
+): string {
+  if (toolBaseName(toolName) !== 'execute_command' || !rawArgs || !resultText) return '';
+  let command = '';
+  try {
+    const parsed = JSON.parse(rawArgs) as { command?: unknown };
+    if (typeof parsed.command === 'string') command = parsed.command;
+  } catch {
+    return '';
+  }
+  if (!command.trim() || !isVerificationScriptCommand(normalizeCommand(command))) return '';
+  const scriptNames = [...new Set(
+    commandTokens(stripHeredocBodies(command))
+      .map((token) => token.replace(/^['"]|['"]$/g, '').replace(/\\/g, '/'))
+      .filter((token) => SCRIPT_VERIFICATION.test(token))
+      .map((token) => token.split('/').pop() ?? '')
+      .filter(Boolean),
+  )];
+  if (scriptNames.length === 0) return '';
+  const hasScriptFailure = /(?:AssertionError|ERR_ASSERTION|ReferenceError|TypeError|SyntaxError|Cannot access .* before initialization)/i.test(resultText);
+  if (!hasScriptFailure) return '';
+  const mentionsScript = scriptNames.some((name) => resultText.includes(name));
+  if (!mentionsScript) return '';
+  return `The failure stack points inside the verification script itself (${scriptNames.join(', ')}). First decide whether the stub/expectation is wrong or the product actually regressed, fix the root cause (script or product) first, then run the check once — do not rerun the unchanged command.`;
+}
+
 /**
  * 验证脚本落点判据（2026-12-24 复测新增问题 2）：`write_file`/`edit_file` 把
  * 验证脚本写进临时目录 → 拒绝，并给出工作区内的落点（`tests/`）。临时目录里的

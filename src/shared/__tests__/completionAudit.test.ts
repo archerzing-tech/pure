@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'bun:test';
-import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, renderCompletionAuditNudge } from '../completionAudit';
+import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, looksLikeWorkspaceMutationRequest, renderCompletionAuditNudge } from '../completionAudit';
 
 describe('looksLikeActionRequest — 动手类请求判定', () => {
   it('中文动作词命中', () => {
@@ -116,6 +116,18 @@ describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工
   it('装配后的上下文块先剥掉再判', () => {
     const wrapped = '<task_context>\nmode: build\nYou may write files.\n</task_context>\n\n只读运行测试';
     expect(isReadOnlyRequest(wrapped)).toBe(true);
+  });
+});
+
+describe('looksLikeWorkspaceMutationRequest — 只读效果兜底', () => {
+  it('只运行/执行/检查命令不算改工作区，施工动词才算', () => {
+    expect(looksLikeWorkspaceMutationRequest('只执行一条命令，不要改写')).toBe(false);
+    expect(looksLikeWorkspaceMutationRequest('运行一下这条命令看看退出码')).toBe(false);
+    expect(looksLikeWorkspaceMutationRequest('检查测试输出')).toBe(false);
+    expect(looksLikeWorkspaceMutationRequest('帮我实现一个计数器')).toBe(true);
+    expect(looksLikeWorkspaceMutationRequest('运行测试并修复失败')).toBe(true);
+    expect(looksLikeWorkspaceMutationRequest('run this command verbatim')).toBe(false);
+    expect(looksLikeWorkspaceMutationRequest('fix the failing test')).toBe(true);
   });
 });
 
