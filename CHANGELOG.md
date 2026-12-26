@@ -4,27 +4,21 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
-## v4.14.4
-
-**模型切换提醒 5 秒后自动消失；技能与 MCP 服务器可以更新，不再装一次就永远停在那一版**
-
-会话内「本会话模型已切换…」提示现在显示 5 秒后自动消失，并从状态行账上同步移走，回放不再复活；恢复按钮仍在这 5 秒内可点。
-
-技能更新：设置 → 技能里的磁盘技能按 sidecar 记的来源仓库回源重拉 SKILL.md，内容变才覆盖（错保留，hash 相同如实说已是最新）；Skill Hub 已装技能卡片同样加了「更新」按钮，回源比对 hash 后更新并保留启停开关。
-
-MCP 更新：卡上给包管理器拉起的 stdio 服务器（npx/bunx/pnpx/uvx）加「更新到最新」按钮：启动命令改写成始终取最新（npm 系包规格加/改 `@latest`，uvx 插 `--refresh`），改完立即重新探测，启动即触发拉取最新版并刷新工具列表。HTTP 服务器没有本地版本，不显示该按钮。
-
-验证：`bun run typecheck`、`bun run lint:conventions`、`cargo check` 通过；`mcpUpdate`、`modelSwitchNoticeUi`、`i18n` 测试通过。
-
 ## v4.14.3
 
-**收紧迭代验证与已通过复用的计数，堵住只读判定误报、宽搜索与验证落点绕路，并按同一张表对齐 macOS 与 Windows**
+**收紧验证与只读判定；模型切换提醒 4 秒退场并可恢复；技能与 MCP 可更新；修复额外请求体、MCP 更新与设置草稿校验**
 
 真机六轮业务会话里出现两处绕路：模型交替跑 `node src/analytics.mjs`（跑程序）与 `node --test tests/analytics.test.mjs`，普通 shell 命令成功一次就把同一套测试的重复验证计数清零，同一套测试跨轮真跑 4 次没被拦；复用提示「已通过」后，模型换 `node --test 'tests/*.test.mjs'` 又真跑一次。现在重复验证计数只被真实写文件的操作作废（重定向写、`tee`、`sed -i`、`mv`/`cp`/`rm`/`mkdir` 等），`node --test …` / `bun test …` 的测试文件选择归到同一运行器签名，`isVerificationScriptCommand` 认整个测试运行器调用。
 
-同时堵住上一批审计判据的对抗测试缺口：只读判定要求否定点到整体对象（文件/代码/工作区/项目）或整句就是否定，「不要写注释」「不要修改测试，只改实现」不再被当成只读而跳过落定核查；宽搜索守卫拦相对 `..`、剥 `bash -c`/`cmd /c`/`powershell -Command` 包装与子壳、先折叠路径里的 `..`、补 `tree`/`where /r` 与 `cd` 向上爬；验证落点拒写认按独立段出现的验证词（`run_tests.mjs`、`my-verify.js`）与 `cp`/`mv`/`ln`/`copy`/`Copy-Item` 搬运，并认 `$TMPDIR`/`%TEMP%`/`$env:TEMP`。跨平台同一张表：`~/..`、`%USERPROFILE%\..` 不被折叠消掉，Windows `cd /d` 的 `/d` 不算目标，盘符路径按绝对路径归一。
+同时堵住上一批审计判据的对抗测试缺口：只读判定要求否定点到整体对象（文件/代码/工作区/项目）或整句就是否定，「不要写注释」「不要修改测试，只改实现」不再被当成只读而跳过落定核查；宽搜索守卫拦相对 `..`、剥 `bash -c`/`cmd /c`/`powershell -Command` 包装与子壳、先折叠路径里的 `..`、补 `tree`/`where /r` 与 `cd` 向上爬；验证落点拒写认按独立段出现的验证词（`run_tests.mjs`、`my-verify.js`）与 `cp`/`mv`/`ln`/`copy`/`Copy-Item` 搬运，并认 `$TMPDIR`/`%TEMP%`/`$env:TEMP`。跨平台同一张表：`~/..`、`%USERPROFILE%\..` 不被折叠消掉，Windows `cd /d` 的 `/d` 不算目标，盘符路径按绝对路径归一。验证命令签名保留测试文件、通配与过滤范围，不同范围不再互相复用或累加；写文件判定改为引号感知的重定向扫描并补齐 git 改写、构建脚本、下载与内联解释器写文件等命令。
 
-验证：`bun run typecheck`、`bun run lint:conventions` 通过；`verificationHygiene`、`workspaceSearchGuard`、`completionAudit`、`conversation`、`AgentLoopEngine` 测试通过。
+会话内模型切换提醒精简为「模型已切换：a → b」，同供应商只列模型名、跨供应商才带供应商名，显示 4 秒后淡出并从状态行账本销账，不再随快照落盘或回放复活；恢复按钮在这几秒内可点，点恢复只写本会话覆盖表，不改全局配置。
+
+技能与 MCP 更新不再装一次就永远停在那一版：设置 → 技能里的磁盘技能按 sidecar 记的来源仓库回源重拉 SKILL.md，内容变才覆盖（错保留，hash 相同如实说已是最新）；Skill Hub 已装技能卡片加了「更新」按钮并保留启停开关；技能更新/安装/删除按钮统一为主题令牌样式，亮暗主题都清晰可辨。MCP 卡片给包管理器拉起的 stdio 服务器（npx/bunx/pnpx/uvx）加「更新到最新」按钮：npm 系包规格加/改 `@latest`，uvx/uv 去掉精确版本 pin 并补 `--refresh`，改完重新探测工具列表；已是最新时不显示按钮，缺同名配置时明确提示，toast 文案与实际探测行为一致。
+
+其他修复：自定义供应商支持额外请求体透传；落定核查的只读判定先剥离只读片段，剩余文本还有施工动作就照常核查；旧后端 `write_app_skill` 只回字符串路径时按已写入如实提示，不再伪造「— → —」版本对比；额外请求体草稿不合法时保存/收起/切页/关闭设置统一校验拦截，防抖保存不再落盘或重绘掉草稿与错误提示。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 与全量 `bun test` 通过（6673 pass / 4 skip / 0 fail）。
 
 ## v4.14.2
 
