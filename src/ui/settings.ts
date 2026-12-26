@@ -576,7 +576,7 @@ export class SettingsPanel {
                     ${installed.has(s.name) ? `<span class="hub-badge hub-badge-installed" data-i18n="hub.installedBadge">已安装</span>` : ''}
                   </div>
                   <p class="skill-desc">${escapeHtml(s.description || '')}</p>
-                  <button class="setting-btn hub-install-btn" data-repo="${escapeHtml(repo)}" data-skill="${escapeHtml(s.name)}" data-i18n="${installed.has(s.name) ? 'hub.update' : 'hub.install'}">${installed.has(s.name) ? '更新' : '安装'}</button>
+                  <button class="hub-install-btn" data-repo="${escapeHtml(repo)}" data-skill="${escapeHtml(s.name)}" data-i18n="${installed.has(s.name) ? 'hub.update' : 'hub.install'}">${installed.has(s.name) ? '更新' : '安装'}</button>
                 </div>`).join('')}
             </div>
           </div>`).join('');
@@ -3274,7 +3274,7 @@ export class SettingsPanel {
       <div class="tool-inv-row tool-correction-row" title="${escapeHtml(s.sampleMessage)}">
         <code class="tool-inv-name">${escapeHtml(s.toolName)}</code>
         <span class="tool-inv-desc">${escapeHtml(s.note)}</span>
-        <button class="settings-btn tool-correction-approve" data-correction-key="${escapeHtml(s.dedupeKey)}">${escapeHtml(t('tools.corrections.approve'))}</button>
+        <button class="setting-btn tool-correction-approve" data-correction-key="${escapeHtml(s.dedupeKey)}">${escapeHtml(t('tools.corrections.approve'))}</button>
       </div>`).join('');
     applyTranslations();
   }
@@ -3365,12 +3365,12 @@ export class SettingsPanel {
     // E2.2 — 沉淀出来的技能（auto- 前缀，用户目录）给一键删除；手工装的
     // 和项目目录里的保持只读——那些是用户自己放的，不在这次范围内。
     const deleteButton = (entry: AppSkillEntry) => entry.source === 'user' && entry.name.startsWith('auto-')
-      ? `<button class="settings-btn app-skill-delete" data-skill-delete="${escapeHtml(entry.name)}">${escapeHtml(t('skills.installed.delete'))}</button>`
+      ? `<button class="app-skill-delete" data-skill-delete="${escapeHtml(entry.name)}">${escapeHtml(t('skills.installed.delete'))}</button>`
       : '';
     // 记了来源仓库的用户技能可以回源更新（2026-12-26 要求第 6 条）；
     // 手工放的、项目目录里的、自动沉淀的没有源头，不给按钮。
     const updateButton = (entry: AppSkillEntry) => entry.source === 'user' && entry.repo
-      ? `<button class="settings-btn app-skill-update" data-skill-update="${escapeHtml(entry.name)}">${escapeHtml(t('skills.update'))}</button>`
+      ? `<button class="app-skill-update" data-skill-update="${escapeHtml(entry.name)}">${escapeHtml(t('skills.update'))}</button>`
       : '';
     listEl.innerHTML = entries.map((entry) => `
       <div class="skill-card app-skill-card" title="${escapeHtml(entry.path ?? '')}">

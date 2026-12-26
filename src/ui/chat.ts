@@ -208,9 +208,9 @@ import { warmPathIndex, type PathRepair } from './pathIndex';
 // `content`, a whole HTML file) grows the buffer to tens of KB; re-parsing it
 // and rebuilding the Input panel on every token is O(n²) and freezes the UI.
 // Mirrors the 100ms streaming-render throttle (markdown.ts).
-/** 会话内模型切换提示的屏上存活时间（2026-12-26 用户要求第 5 条：显示 5s 后自动消失）。
- *  它是一次性提醒，不是对话内容；5s 后连同记录一起从状态行账上摸走，回放不复活。 */
-const MODEL_SWITCH_NOTICE_MS = 5_000;
+/** 会话内模型切换提示的屏上存活时间（2026-12-26 用户要求：显示 4s 后自动消失）。
+ *  它是一次性提醒，不是对话内容；4s 后连同记录一起从状态行账上摸走，回放不复活。 */
+const MODEL_SWITCH_NOTICE_MS = 4_000;
 /** 退场淡出动画时长，与 styles.css 的 .status-row-fade-out 对齐。 */
 const STATUS_ROW_FADE_MS = 320;
 
@@ -10573,13 +10573,16 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
   /** 会话内模型切换的状态行披露 + 「恢复」按钮（2026-12-24 审计 backlog）：
    *  用户不知道这个会话换了模型时，至少有一条在对话里可回看的明说；点恢复
-   *  把本会话覆盖写回切换前的 provider/model。它是瞬态行：只活 5 秒，不随
-   *  statusLines 落盘/回放（2026-12-26 审计）。 */
+   *  把本会话覆盖写回切换前的 provider/model。它是瞬态行：只活 4 秒，不随
+   *  statusLines 落盘/回放（2026-12-26 审计）。提示只起提醒作用，同供应商
+   *  切换只列模型名，跨供应商才带供应商前缀，避免一长串名字。 */
   private showModelSwitchNotice(sw: ModelSwitch): void {
     const cfg = loadConfig();
-    const label = (id: ModelIdentity) =>
-      `${customProviderLabel(cfg?.customProviders, id.provider, cfg?.providerOverrides)} · ${id.model}`;
-    const text = t('chat.modelSwitched', '本会话模型已切换：{from} → {to}。')
+    const providerChanged = sw.from.provider !== sw.to.provider;
+    const label = (id: ModelIdentity) => providerChanged
+      ? `${customProviderLabel(cfg?.customProviders, id.provider, cfg?.providerOverrides)} · ${id.model}`
+      : id.model;
+    const text = t('chat.modelSwitched', '模型已切换：{from} → {to}')
       .replace('{from}', label(sw.from))
       .replace('{to}', label(sw.to));
     const bubble = this.addStatusBubble(text, false, false, 'info');
@@ -10594,14 +10597,14 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       e.stopPropagation();
       if (button.disabled) return;
       button.disabled = true;
-      button.textContent = t('chat.modelRestored', '已恢复本会话模型：{model}').replace('{model}', sw.from.model);
+      button.textContent = t('chat.modelRestored', '已恢复：{model}').replace('{model}', sw.from.model);
       // 基准跟着回到切换前：否则恢复后的下一回合会再报一次同义的「切换」。
       this.lastSentModel = { ...sw.from };
       this.applySessionModel?.(sw.from.provider, sw.from.model);
     });
     bubble.appendChild(document.createTextNode(' '));
     bubble.appendChild(button);
-    // 5s 后淡出退场（用户要求：消失要带动效）。点恢复的窗口就在这几秒内，
+    // 4s 后淡出退场（用户要求：消失要带动效）。点恢复的窗口就在这几秒内，
     // 之后这条提醒不再占对话空间；先播淡出、再摘 DOM 并销账
     // （removeStatusLine 只销账不摘字），回放不复活。偏好减弱动效时直接摘掉。
     setTimeout(() => {

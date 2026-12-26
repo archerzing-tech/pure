@@ -455,7 +455,7 @@ window.setInterval(() => {
 chat.onSessionModelChanged((_provider, model) => {
   populateComposerSelects();
   updateSidebarModel();
-  showToast(t('chat.modelRestored', '已恢复本会话模型：{model}').replace('{model}', model));
+  showToast(t('chat.modelRestored', '已恢复：{model}').replace('{model}', model));
 });
 
 function onConfigSaved() {

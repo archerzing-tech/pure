@@ -2329,7 +2329,7 @@ body.window-maximized .win-resize-zone { display: none; }
 .model-restore-btn:hover:not(:disabled) { border-color: var(--accent); }
 .model-restore-btn:disabled { opacity: 0.6; cursor: default; }
 
-/* 会话内模型切换提醒的退场：5s 后淡出并轻微上收，320ms 后从 DOM 摘掉。
+/* 会话内模型切换提醒的退场：4s 后淡出并轻微上收，320ms 后从 DOM 摘掉。
    减弱动态效果的用户不播动画（chat.ts 直接摘行）。 */
 .bubble-row.status.status-row-fade-out {
   opacity: 0;
@@ -6149,13 +6149,36 @@ textarea.ask-user-input {
   background: color-mix(in srgb, var(--success) 12%, transparent);
 }
 
-.hub-install-btn {
+/* 技能卡动作按钮（安装/更新）：跟应用其它设置按钮同一套主题令牌描边胶囊。
+   更新按钮此前没有匹配任何样式规则（HTML 里还拼成不存在的 .settings-btn），
+   落回浏览器原生灰底按钮，跟应用风格割裂、暗色主题下字也看不清。文字用
+   accent 与正文色混合，亮/暗两套主题都保持足够对比。 */
+.hub-install-btn,
+.hub-update-btn {
   margin-top: var(--sp-8);
-  padding: var(--sp-4) var(--sp-12);
-  font-size: var(--fs-12);
+  padding: var(--sp-4) var(--sp-10);
+  font-family: var(--font-sans);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: var(--lh-none);
+  color: color-mix(in srgb, var(--accent) 78%, var(--text));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-input));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}@media (hover: hover) {
+.hub-install-btn:hover:not(:disabled),
+.hub-update-btn:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
-.hub-install-btn:disabled {
-  opacity: 0.5;
+}
+.hub-install-btn:disabled,
+.hub-update-btn:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 
@@ -6397,16 +6420,50 @@ textarea.ask-user-input {
   gap: var(--sp-8);
 }
 
-/* E2.2 — 沉淀技能（auto- 前缀）的一键删除：低调描边按钮，悬停转危险色。 */
+/* 用户技能卡头部的操作按钮（更新/删除）：跟 Skill Hub 卡片按钮同一套主题
+   令牌描边胶囊，亮暗模式都清晰可辨；更新用 accent 色系，删除用 danger 色系。 */
+.app-skill-update,
+.app-skill-delete {
+  padding: var(--sp-3) var(--sp-10);
+  font-family: var(--font-sans);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: var(--lh-none);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+.app-skill-update {
+  margin-left: auto;
+  color: color-mix(in srgb, var(--accent) 78%, var(--text));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-input));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.app-skill-update + .app-skill-delete {
+  margin-left: 0;
+}
 .app-skill-delete {
   margin-left: auto;
-  padding: var(--sp-2) var(--sp-10);
-  font-size: var(--fs-11);
+  color: color-mix(in srgb, var(--danger) 82%, var(--text));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-input));
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--border));
 }@media (hover: hover) {
-.app-skill-delete:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
-  color: var(--danger);
+.app-skill-update:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
+.app-skill-delete:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+}
+.app-skill-update:disabled,
+.app-skill-delete:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 
