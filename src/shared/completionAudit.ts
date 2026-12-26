@@ -79,21 +79,34 @@ export function looksLikeActionRequest(prompt: string): boolean {
  * 逼成 `&& echo BOTH_PASSED` 重跑，多花 16s / 13.3 万 prompt token，终态回复重复
  * 两次）。命中时跳过落定核查，让只读结论直接收尾。
  */
+/**
+ * 只读否决必须点到「文件/代码/工作区/项目」这类整体对象（2026-12-26 探针）：
+ * 裸的「不要写」「别改」经常只是限定一个子句——「不要写注释」是代码风格要求，
+ * 「不要修改测试，只改实现」整句仍是施工请求。旧表只要词面命中就判只读，会让
+ * 落定核查被跳过，正好把「提前收尾」放回来。
+ */
+const READ_ONLY_OBJECT = '(?:任何)?(?:文件|代码|工作区|项目)';
+/** 整句就是一句否决（「不要修改。」）：没有宾语也是明确只读。 */
+const WHOLE_SENTENCE_NEGATION = /(?:^|[。.!！?？;；\s])(?:请|麻烦)?(?:不要|别)\s*(?:修改|改动|编辑|改|写|动)\s*(?:任何东西|任何文件)?[。.!！?？]?$/;
+
 const READ_ONLY_REQUEST_PATTERNS = [
   /只读/,
-  /(?:不要|别|无需|不用|不能)(?:修改|改|改动|编辑|动|写)(?:任何)?(?:文件|代码|工作区|项目)?/,
-  /不改(?:任何)?(?:文件|代码|工作区)/,
+  new RegExp(`(?:不要|别|无需|不用|不能)(?:修改|改动|编辑|改|写|动)${READ_ONLY_OBJECT}`),
+  /不改(?:任何)?(?:文件|代码|工作区|项目)/,
   /仅(?:运行|执行|检查|查看|测试)/,
   /只(?:运行|执行|检查|查看|跑)(?:测试|一下|一遍)?/,
   /\bread[\s-]?only\b/i,
   /\b(?:only|just)\s+(?:run|execute|check|read|inspect)\b/i,
-  /\b(?:do\s+not|don'?t|without)\s+(?:modify|modifying|change|changing|edit|editing|write|writing)\b/i,
+  // 英文同款：negation 后面跟的宾语必须是整体对象；「do not modify tests, but fix …」
+  // 的宾语是 tests，不是整体只读，不命中。
+  /\b(?:do\s+not|don'?t|without)\s+(?:modify|modifying|change|changing|edit|editing|write|writing)\s+(?:any\s+)?(?:files?|code|the\s+code|the\s+workspace|the\s+project|anything|changes?)\b/i,
   /\bno\s+(?:changes?|edits?|modifications?)\b/i,
 ];
 
 export function isReadOnlyRequest(prompt: string): boolean {
   const text = stripUserTurnContext(prompt).replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return false;
+  if (WHOLE_SENTENCE_NEGATION.test(text)) return true;
   return READ_ONLY_REQUEST_PATTERNS.some((re) => re.test(text));
 }
 

@@ -13,10 +13,30 @@ export interface BroadSearchDecision {
   message: string;
 }
 
+function collapseDots(path: string): string {
+  const absolute = path.startsWith('/');
+  const parts: string[] = [];
+  for (const seg of path.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      // 相对路径开头的 `..` 保留：它代表「在工作区之外」，不能折叠掉这个事实。
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+      else if (!absolute) parts.push('..');
+      continue;
+    }
+    parts.push(seg);
+  }
+  return `${absolute ? '/' : ''}${parts.join('/')}`;
+}
+
 function normalizeTarget(raw: string): string {
-  let t = raw.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/');
+  let t = raw.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (t.length > 1) t = t.replace(/\/+$/, '');
-  return t;
+  if (!t) return t;
+  // `~`、`$HOME`、`%USERPROFILE%` 是「就是家目录」的记号：`~/..` 折叠会把 `~`
+  // 也消掉（变成空串），于是漏拦。这类前缀保留原样，交给 isBroadSearchRoot。
+  if (/^(?:~|\$\{?HOME\}?|%USERPROFILE%)/i.test(t)) return t;
+  return collapseDots(t);
 }
 
 function canonicalRoot(raw: string): string {
@@ -53,6 +73,8 @@ export function isBroadSearchRoot(raw: string, workspaceDir?: string): boolean {
   // Windows 盘符根 C: 或 C:/，以及 C:/Users[/<name>]
   if (/^[A-Za-z]:$/.test(t)) return true;
   if (/^[A-Za-z]:\/Users(?:\/[^/]+)?$/i.test(t)) return true;
+  // 相对父目录：从工作区（尤其是空的临时工作区）往上一跳就开始在别处扫了。
+  if (/^\.\.(?:\/|$)/.test(t)) return true;
   if (isTempWorkspaceDir(workspaceDir)) {
     const target = canonicalRoot(t).toLowerCase();
     const ws = canonicalRoot(workspaceDir!).toLowerCase();
@@ -138,6 +160,24 @@ function searchTargets(segment: string): string[] {
     targets.push(...positional(args).filter((arg) => !/^[A-Za-z]:$/.test(arg) || isBroadSearchRoot(arg)));
     return targets;
   }
+  if (commandWord === 'tree') {
+    // tree 默认递归；第一个位置参数是起点，没给就是当前目录（交给调用方判断）。
+    targets.push(...positional(args).slice(0, 1));
+    return targets;
+  }
+  if (commandWord === 'cd' || commandWord === 'pushd') {
+    // `cd ~ && ls`：ls 没有显式目标，真正扩大范围的是 cd 本身。Windows 的
+    // `cd /d C:\Users\me` 带一个 /d 旗标，不能被当成目标。
+    targets.push(...positional(args.filter((arg) => !/^\/d$/i.test(arg))).slice(0, 1));
+    return targets;
+  }
+  if (commandWord === 'where' || commandWord === 'where.exe') {
+    // where /r <dir> <pattern> 是递归搜索；不加 /r 只查 PATH，不算扫目录。
+    const idx = args.findIndex((arg) => arg.toLowerCase() === '/r');
+    if (idx < 0) return [];
+    if (args[idx + 1]) targets.push(args[idx + 1]!);
+    return targets;
+  }
   if (['get-childitem', 'gci', 'getchilditem'].includes(commandWord)) {
     const explicit = valuesAfterFlag('-path');
     targets.push(...(explicit.length > 0 ? explicit : positional(args)));
@@ -147,6 +187,34 @@ function searchTargets(segment: string): string[] {
 }
 
 const LISTING_TOOLS = new Set(['list_files', 'glob_files', 'find_files', 'search_files', 'code_searcher']);
+
+/** 包一层再执行的内层命令：`bash -c '…'`、`cmd /c "…"`、`powershell -Command …`。
+ *  2026-12-26 探针：直接扫家目录被拦后，模型把同一条命令塞进 shell 包装器就绕过了。 */
+const SHELL_WRAPPER = /^(?:bash|sh|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh)$/i;
+/** 包装器里「后面跟一段命令文本」的旗标：-c、-lc、/c、-Command。 */
+const SHELL_INLINE_FLAG = /^(?:-[A-Za-z]*c|-command|\/c)$/i;
+
+/** 把一个命令行段展开为可能执行的命令（含包装器内层与子壳），最多 2 层。 */
+function expandSegment(segment: string, depth = 0): string[] {
+  const out = [segment];
+  let s = segment.trim();
+  while (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1).trim();
+  if (s !== segment.trim()) out.push(s);
+  if (depth >= 2) return out;
+  const tokens = tokensOf(s);
+  const start = skipLaunchPrefix(tokens);
+  const word = (tokens[start] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  if (!SHELL_WRAPPER.test(word)) return out;
+  const flagIdx = tokens.findIndex((token, index) => index > start && SHELL_INLINE_FLAG.test(token));
+  if (flagIdx < 0) return out;
+  const inner = tokens.slice(flagIdx + 1).join(' ');
+  if (!inner) return out;
+  for (const piece of inner.split(/\s*(?:&&|\|\||;|\n)\s*/)) {
+    if (!piece.trim()) continue;
+    out.push(...expandSegment(piece.trim(), depth + 1));
+  }
+  return out;
+}
 
 function refusalMessage(target: string, workspaceDir?: string): string {
   const ws = workspaceDir ? `\`${workspaceDir}\`` : 'this session\'s workspace';
@@ -183,10 +251,12 @@ export function judgeBroadSearch(
   for (const piece of head.split(/\s*(?:&&|\|\||;|\n)\s*/)) {
     const segment = piece.trim();
     if (!segment) continue;
-    for (const target of searchTargets(segment)) {
-      if (!isBroadSearchRoot(target, workspaceDir)) continue;
-      if (pathInsideDir(target, workspaceDir)) continue;
-      return { refuse: true, message: refusalMessage(target, workspaceDir) };
+    for (const expanded of expandSegment(segment)) {
+      for (const target of searchTargets(expanded)) {
+        if (!isBroadSearchRoot(target, workspaceDir)) continue;
+        if (pathInsideDir(target, workspaceDir)) continue;
+        return { refuse: true, message: refusalMessage(target, workspaceDir) };
+      }
     }
   }
   return { refuse: false, message: '' };

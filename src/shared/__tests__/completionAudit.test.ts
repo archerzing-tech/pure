@@ -86,6 +86,25 @@ describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工
     }
   });
 
+  it('子句里的否定不是只读：宾语不是文件/代码/工作区/项目（2026-12-26 探针）', () => {
+    for (const prompt of [
+      '优化这个函数的性能，不要写注释。',
+      '不要修改测试，只改 analytics.mjs 的实现口径。',
+      '别改 README，修一下 report.mjs 的汇总 bug。',
+      '把 A1008 改成 refunded，不要动 tests/ 里的断言。',
+      'do not modify tests, but fix the parser bug in parser.mjs.',
+      'do not edit the README; fix the parser bug first.',
+    ]) {
+      expect(isReadOnlyRequest(prompt)).toBe(false);
+    }
+  });
+
+  it('整句就是一句否定时仍按只读处理', () => {
+    for (const prompt of ['不要修改。', '请别改任何文件', 'do not modify anything', '别改动。']) {
+      expect(isReadOnlyRequest(prompt)).toBe(true);
+    }
+  });
+
   it('装配后的上下文块先剥掉再判', () => {
     const wrapped = '<task_context>\nmode: build\nYou may write files.\n</task_context>\n\n只读运行测试';
     expect(isReadOnlyRequest(wrapped)).toBe(true);

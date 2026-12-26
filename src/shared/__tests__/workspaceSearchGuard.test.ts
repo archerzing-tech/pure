@@ -42,6 +42,52 @@ describe('judgeBroadSearch — 空工作区宽范围搜索收口', () => {
     expect(judgeBroadSearch('read_file', args('find /Users/ericever'), ws).refuse).toBe(false);
   });
 
+  it('shell 包装器与子壳不绕过（2026-12-26 探针）', () => {
+    for (const command of [
+      `bash -c 'find /Users/ericever -name "*.mjs"'`,
+      'bash -lc "find ~ -maxdepth 2"',
+      'sh -c "ls -la ~"',
+      'zsh -c "tree ~"',
+      'cmd /c "dir /s C:\\Users\\ericever"',
+      'powershell -Command "Get-ChildItem C:/Users/ericever -Recurse"',
+      '(find ~ -name "*.mjs")',
+    ]) {
+      expect(judgeBroadSearch('execute_command', args(command), ws).refuse).toBe(true);
+    }
+    expect(judgeBroadSearch('execute_command', args('bash -c "find . -name \'*.mjs\'"'), ws).refuse).toBe(false);
+  });
+
+  it('路径里的 .. 先归一化再判，相对父目录与 cd 向上爬都被拦', () => {
+    const tempWs = 'C:/Users/ericever/.pure/workspace/73657373696f6e5f313739383230353836343734305f32';
+    expect(judgeBroadSearch('execute_command', args('find /Users/ericever/.. -maxdepth 2 -name project'), ws).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('ls -la /Users/ericever/../..'), ws).refuse).toBe(true);
+    expect(judgeBroadSearch('list_files', JSON.stringify({ path: '.' }), tempWs).refuse).toBe(false);
+    expect(judgeBroadSearch('list_files', JSON.stringify({ path: '..' }), tempWs).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('ls ..'), tempWs).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('cd ~ && ls -la'), tempWs).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('cd .. && node tests/run_tests.mjs'), tempWs).refuse).toBe(true);
+    // 工作区内的相对路径不受影响。
+    expect(judgeBroadSearch('execute_command', args('cd tests && node run_tests.mjs'), tempWs).refuse).toBe(false);
+  });
+
+  it('家目录前缀不会被 .. 折叠消掉（macOS/Windows 两种写法）', () => {
+    for (const command of ['ls ~/..', 'find $HOME/../.. -name x', 'dir %USERPROFILE%\\..', 'ls ${HOME}/..']) {
+      expect(judgeBroadSearch('execute_command', args(command), ws).refuse).toBe(true);
+    }
+  });
+
+  it('Windows 的 cd /d 不被当成目标，仍按真实目录判定', () => {
+    expect(judgeBroadSearch('execute_command', args('cd /d C:\\Users\\ericever && dir /s'), ws).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('cd /d D:\\proj && dir /b'), ws).refuse).toBe(false);
+  });
+
+  it('tree 与 where /r 也算递归扫描', () => {
+    expect(judgeBroadSearch('execute_command', args('tree ~ -L 2'), ws).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('where /r C:\\Users\\ericever *.mjs'), ws).refuse).toBe(true);
+    expect(judgeBroadSearch('execute_command', args('where node'), ws).refuse).toBe(false);
+    expect(judgeBroadSearch('execute_command', args('tree tests'), ws).refuse).toBe(false);
+  });
+
   it('工作区本身就是家目录时放行（否则用户明确选定的目录不能用）', () => {
     expect(judgeBroadSearch('execute_command', args('find /Users/ericever -maxdepth 2'), '/Users/ericever').refuse).toBe(false);
   });

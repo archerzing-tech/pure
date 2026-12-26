@@ -29,6 +29,9 @@ const MAX_REFUSALS_BEFORE_RELEASE = 2;
 export function isTemporaryPath(path: string): boolean {
   const p = path.trim().replace(/\\/g, '/');
   if (!p) return false;
+  // 临时目录的环境变量写法：macOS 的 $TMPDIR 落在 /var/folders，Windows 的
+  // %TEMP% / $env:TEMP 没写绝对路径。模型常用变量名写脚本，也得认。
+  if (/^(?:\$TMPDIR|\$\{TMPDIR\}|%TEMP%|%TMP%|\$env:TEMP|\$env:TMP)(?:\/|$)/i.test(p)) return true;
   if (/^(?:\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/var\/tmp\/)/.test(p)) return true;
   return /(?:^|\/)(?:appdata\/local\/temp|temp)\//i.test(p);
 }
@@ -72,27 +75,65 @@ export function shouldReuseVerification(previous: VerificationOutcome | undefine
 /** 自建验证脚本命令（含 /tmp 下的诊断脚本）：node/deno/tsx/bun 跑一个带
  *  verify/e2e/smoke/acceptance/check/diag/test 名字的脚本文件。 */
 const SCRIPT_VERIFICATION = /(?:^|\/)(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
-/** 验证脚本文件名（用于落点判定：只有验证脚本才管落点，普通临时文件不管）。 */
-const VERIFICATION_SCRIPT_NAME = /^(?:verify|e2e|smoke|acceptance|check|diag|test)[\w.-]*\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+/** 验证脚本文件名（用于落点判定：只有验证脚本才管落点，普通临时文件不管）。
+ *  2026-12-26 探针：旧表只认 `verify…` 这种前缀，`run_tests.mjs`、`my-verify.js`
+ *  写进 /tmp 不拦。改为「文件名里作为独立段出现的验证词」：`checkout.js`、
+ *  `module.test.js` 都算，`checkout.js` 不算（check 后没有分隔符）。 */
+const VERIFICATION_SCRIPT_NAME = /^(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag(?:nos\w*)?|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+
+/** shell 包装器：剥掉后才是真正的验证命令（`bash -c 'node verify.mjs'`）。 */
+const SHELL_WRAPPER = /^(?:bash|sh|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh)$/i;
+const SHELL_INLINE_FLAG = /^(?:-[A-Za-z]*c|-command|\/c)$/i;
+/** 整串就是一个包装器调用：`bash -lc "cd x && node verify.mjs"`。
+ *  不能先按 `&&` 切段再剥——引号里的 `&&` 会被当成分段符，
+ *  内层命令就被拆成半截（2026-12-26 探针）。 */
+const SHELL_WRAPPER_CALL = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:(?:time|nohup|sudo|env|command)\s+)*(?:bash|sh|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh)\s+(?:-[A-Za-z]*c|-command|\/c)\s+([\s\S]+)$/i;
+
+function stripWrappingQuotes(text: string): string {
+  const t = text.trim();
+  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+/** 去掉最多两层 shell 包装器，返回真正要执行的命令文本。 */
+function unwrapShellWrappers(command: string, depth = 0): string {
+  if (depth >= 2) return command;
+  const m = SHELL_WRAPPER_CALL.exec(command.trim());
+  if (!m) return command;
+  return unwrapShellWrappers(stripWrappingQuotes(m[1]!), depth + 1);
+}
+
+/** 一个命令行段是不是「运行时跑验证脚本」——带一层 shell 包装器时看内层。
+ *  2026-12-26 探针：`bash -c "node verify.mjs"` 与直接 `node verify.mjs` 是同一
+ *  件事，但旧实现按段首词判成普通 shell 命令：重复验证不计数、已通过复用不生效，
+ *  还在验证账里被当作「其它成功命令」把已通过结论作废。 */
+function segmentIsVerification(segment: string, depth = 0): boolean {
+  const text = segment.trim().split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
+  let i = 0;
+  while (i < text.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(text[i]!))) i++;
+  const runner = (text[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  if (SHELL_WRAPPER.test(runner) && depth < 2) {
+    const flagIdx = text.findIndex((token, index) => index > i && SHELL_INLINE_FLAG.test(token));
+    if (flagIdx > i) return segmentIsVerification(text.slice(flagIdx + 1).join(' '), depth + 1);
+    return false;
+  }
+  if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
+  return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
+}
 
 export function isVerificationScriptCommand(command: string): boolean {
   // 先按命令分隔符切段（cd 前缀、管道、分号、&& 都可能包住真正的验证命令），
   // 任一段认出「运行时跑一个 verify/e2e/... 脚本」就算。2026-12-25 复测：旧实现
   // 把整串当 token 流，`cd /x && node verify.mjs` 的运行时被 cd 挡住，整条不算
   // 验证命令——守卫与绿门都不会认它，管道掩码也就漏网了。
-  const segments = command
+  const segments = unwrapShellWrappers(command)
     .replace(/\r?\n/g, ' ')
     .split(/&&|\|\||;|\||\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return segments.some((segment) => {
-    const text = segment.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
-    let i = 0;
-    while (i < text.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(text[i]!))) i++;
-    const runner = (text[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
-    if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
-    return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
-  });
+  return segments.some((segment) => segmentIsVerification(segment));
 }
 
 /** 验证脚本常见目录：工作区 tests/ 或临时目录里的 test/check 名字才算校验脚本；
@@ -150,9 +191,14 @@ function commandTokens(segment: string): string[] {
   return segment.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
 }
 
+/** 绝对路径：POSIX `/x` 与 Windows `C:/x`（归一化后已把 `\\` 换掉）。 */
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith('/') || /^[A-Za-z]:\//.test(path);
+}
+
 /** 相对路径按目录前缀拼成归一化路径；`..` 与重复斜杠折叠。 */
 function resolveRelative(dir: string, rel: string): string {
-  if (!rel || rel.startsWith('/')) return rel;
+  if (!rel || isAbsolutePath(rel)) return rel;
   if (!dir) return rel;
   const parts: string[] = [];
   for (const piece of `${dir.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}`.split('/')) {
@@ -160,7 +206,10 @@ function resolveRelative(dir: string, rel: string): string {
     if (piece === '..') parts.pop();
     else parts.push(piece);
   }
-  return `/${parts.join('/')}`;
+  // Windows 盘符路径拼完已是 `C:/x/...`，不能再加前导斜杠（否则同一脚本的
+  // 绝对写法与 workdir 写法会拼成两条不同签名，守卫在 Windows 上失效）。
+  const windows = /^[A-Za-z]:$/.test(parts[0] ?? '');
+  return `${windows ? '' : '/'}${parts.join('/')}`;
 }
 
 /**
@@ -169,9 +218,17 @@ function resolveRelative(dir: string, rel: string): string {
  * 在字面上完全不同，实际跑的是同一个文件。签名把 `cd` 前缀折叠进脚本路径、
  * 切掉管道右侧与 `2>&1` 这类重定向，只留下「哪个运行时跑哪个脚本」这个事实。
  */
-export function normalizeVerificationCommand(command: string, workdir?: string): string {
-  const raw = stripHeredocBodies(command).replace(/\r/g, ' ').trim();
-  if (!raw) return '';
+export function normalizeVerificationCommand(command: string, workdir?: string, depth = 0): string {
+  const stripped = stripHeredocBodies(command).replace(/\r/g, ' ').trim();
+  if (!stripped) return '';
+  if (depth < 2) {
+    const wrapped = SHELL_WRAPPER_CALL.exec(stripped);
+    if (wrapped) {
+      const inner = normalizeVerificationCommand(stripWrappingQuotes(wrapped[1]!), workdir, depth + 1);
+      if (inner) return inner;
+    }
+  }
+  const raw = stripped;
   let dir = (workdir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
   const normalizedSegments: string[] = [];
   for (const piece of raw.split(/\s*&&\s*|\s*;\s*/)) {
@@ -180,7 +237,7 @@ export function normalizeVerificationCommand(command: string, workdir?: string):
     const cd = /^(?:cd|pushd)\s+(.+)$/.exec(segment);
     if (cd) {
       const target = cd[1]!.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/\/+$/, '');
-      if (target.startsWith('/')) dir = target;
+      if (isAbsolutePath(target)) dir = target;
       else if (dir) dir = resolveRelative(dir, target);
       continue;
     }
@@ -193,6 +250,13 @@ export function normalizeVerificationCommand(command: string, workdir?: string):
     let i = 0;
     while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
     const commandWord = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+    // 链中间又包了一层 shell（`cd x && bash -c 'node verify.mjs'`）。
+    if (SHELL_WRAPPER.test(commandWord)) {
+      const flagIdx = tokens.findIndex((token, index) => index > i && SHELL_INLINE_FLAG.test(token));
+      const inner = flagIdx > i ? normalizeVerificationCommand(tokens.slice(flagIdx + 1).join(' '), dir, depth + 1) : '';
+      if (inner) normalizedSegments.push(inner);
+      continue;
+    }
     // 输出噪音尾巴（echo BOTH_PASSED / printf / true）不改验证结果，却曾改变
     // 签名绕开复用守卫（2026-12-25 复测第 7 轮判例）。保留验证链上的每一段
     // （多脚本 `node a && node b`），只丢掉这类无副作用尾巴。
@@ -317,6 +381,38 @@ function judgeTempVerificationPath(path: string, workspaceDir?: string): RepeatV
   };
 }
 
+/** shell 里把验证脚本搬进临时目录：`cp`/`mv`/`ln`/`install` 与 Windows
+ *  `copy`/`move`/`Copy-Item`/`Move-Item` 的目标是最后一个位置参数（PowerShell
+ *  的 `-Destination` 优先）。2026-12-26 探针：重定向能拦，
+ *  `cp tests/verify.mjs /tmp/verify.mjs` 却能绕过。 */
+function shellTempVerificationMoves(command: string): string[] {
+  const hits: string[] = [];
+  for (const piece of stripHeredocBodies(command).split(/\s*(?:&&|\|\||;|\n)\s*/)) {
+    const tokens = commandTokens(piece);
+    let i = 0;
+    while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['sudo', 'env', 'command'].includes(tokens[i]!))) i++;
+    const commandWord = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+    const args = tokens.slice(i + 1);
+    const flagged = (names: string[]): string => {
+      for (let j = 0; j < args.length; j++) {
+        if (names.includes(args[j]!.toLowerCase()) && args[j + 1]) return args[j + 1]!;
+      }
+      return '';
+    };
+    const positionals = args.filter((token) => !token.startsWith('-') && !token.startsWith('>') && !token.startsWith('<') && token !== '|');
+    let dest = '';
+    if (/^(?:cp|mv|ln|install|copy|move)$/i.test(commandWord)) {
+      dest = positionals[positionals.length - 1] ?? '';
+    } else if (/^(?:copy-item|move-item|new-item|rename-item)$/i.test(commandWord)) {
+      dest = flagged(['-destination', '-dest', '-newName']) || positionals[positionals.length - 1] || '';
+    } else {
+      continue;
+    }
+    if (dest && isTemporaryPath(dest)) hits.push(dest);
+  }
+  return hits;
+}
+
 export function judgeVerificationLocation(
   toolName: string,
   rawArgs: string | undefined,
@@ -336,7 +432,7 @@ export function judgeVerificationLocation(
     if (typeof parsed.command !== 'string') return { refuse: false, message: '' };
     // 实机补洞（2026-12-25）：write_file 拒掉 /tmp 后，模型用
     // `cat > /tmp/verify.js <<'EOF'` 绕过——shell 重定向写验证脚本同样拒。
-    for (const hit of shellTempVerificationRedirect(parsed.command)) {
+    for (const hit of [...shellTempVerificationRedirect(parsed.command), ...shellTempVerificationMoves(parsed.command)]) {
       const decision = judgeTempVerificationPath(hit, workspaceDir);
       if (decision.refuse) return decision;
     }

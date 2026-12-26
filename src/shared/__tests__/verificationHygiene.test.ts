@@ -166,6 +166,34 @@ describe('验证脚本落点拒写（生产判据）', () => {
     expect(judgeVerificationLocation('execute_command', args('cat > tests/verify.js <<\'EOF\'\n1\nEOF')).refuse).toBe(false);
   });
 
+  it('落点名认「作为独立段出现的验证词」：run_tests.mjs / my-verify.js 也算（2026-12-26 探针）', () => {
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/run_tests.mjs', content: 'x' })).refuse).toBe(true);
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/my-verify.js', content: 'x' })).refuse).toBe(true);
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/diagnose_game.js', content: 'x' })).refuse).toBe(true);
+    // 不撞普通名字：checkout.js / patch.js 不是验证脚本。
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/checkout.js', content: 'x' })).refuse).toBe(false);
+    expect(judgeVerificationLocation('write_file', JSON.stringify({ path: '/tmp/patch.js', content: 'x' })).refuse).toBe(false);
+  });
+
+  it('shell 里把验证脚本搬进临时目录（cp/mv/ln/install 与 Windows copy/move）同样被拒', () => {
+    expect(judgeVerificationLocation('execute_command', args('cp tests/verify.mjs /tmp/verify.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('mv verify.mjs /tmp/verify.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('ln -s tests/verify.mjs /tmp/verify.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('install -m 644 tests/verify.mjs /tmp/verify.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('copy tests\\verify.mjs %TEMP%\\verify.mjs')).refuse).toBe(true);
+    expect(judgeVerificationLocation('execute_command', args('Copy-Item -Path tests/verify.mjs -Destination $env:TEMP/verify.mjs')).refuse).toBe(true);
+    // 工作区内的搬动、普通文件搬动、非临时目标都不管。
+    expect(judgeVerificationLocation('execute_command', args('cp tests/verify.mjs tests/verify_copy.mjs')).refuse).toBe(false);
+    expect(judgeVerificationLocation('execute_command', args('cp src/main.ts /tmp/main.ts')).refuse).toBe(false);
+  });
+
+  it('临时目录的环境变量写法也认（$TMPDIR / %TEMP% / $env:TEMP）', () => {
+    expect(isTemporaryPath('$TMPDIR/verify.js')).toBe(true);
+    expect(isTemporaryPath('%TEMP%/verify.js')).toBe(true);
+    expect(isTemporaryPath('$env:TEMP\\verify.js')).toBe(true);
+    expect(isTemporaryPath('tests/verify.js')).toBe(false);
+  });
+
   it('自定义写工具（create_file_with_content）与 mcp__ 前缀写工具同样受管，读工具不受管', () => {
     const custom = JSON.stringify({ path: '/tmp/e2e_custom.js', content: 'x' });
     expect(judgeVerificationLocation('create_file_with_content', custom).refuse).toBe(true);
@@ -192,6 +220,32 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     expect(bypass).toBe(base);
     expect(bypass).toBe('node /ws/tests/run_tests.mjs && node /ws/tests/report.test.mjs');
     expect(normalizeVerificationCommand('cd /ws && node tests/run_tests.mjs && echo OK', '/other')).toBe('node /ws/tests/run_tests.mjs');
+  });
+
+  it('Windows 路径用同一张表：盘符绝对写法与 workdir 写法归一', () => {
+    expect(normalizeVerificationCommand('node verify.mjs', 'C:/ws/game')).toBe('node C:/ws/game/verify.mjs');
+    expect(normalizeVerificationCommand('cd C:\\ws\\game && node verify.mjs 2>&1 | tail -5', 'C:/ws'))
+      .toBe('node C:/ws/game/verify.mjs');
+    expect(normalizeVerificationCommand('cmd /c "node C:\\ws\\game\\verify.mjs"'))
+      .toBe('node C:/ws/game/verify.mjs');
+    expect(isVerificationScriptCommand('cmd /c "node C:\\ws\\tests\\run_tests.mjs"')).toBe(true);
+  });
+
+  it('剥 shell 包装器：bash -c / sh -c 与直接跑是同一个签名', () => {
+    expect(normalizeVerificationCommand(`bash -c "node /ws/game/verify.mjs"`)).toBe('node /ws/game/verify.mjs');
+    expect(normalizeVerificationCommand(`sh -c 'node game/verify.mjs'`, '/ws')).toBe('node /ws/game/verify.mjs');
+    expect(normalizeVerificationCommand(`bash -lc "cd /ws/game && node verify.mjs 2>&1 | tail -5"`)).toBe('node /ws/game/verify.mjs');
+    expect(isVerificationScriptCommand(`bash -c "node /ws/game/verify.mjs"`)).toBe(true);
+    expect(isVerificationScriptCommand('cmd /c "node tests/run_tests.mjs"')).toBe(true);
+  });
+
+  it('包一层 shell 的重复验证同样被拦（2026-12-26 探针：旧实现当普通成功命令还清掉已通过结论）', () => {
+    const abs = '/Users/ericever/.pure/workspace/x/game/verify.mjs';
+    const guard = createRepeatVerificationGuard(() => false);
+    guard.observe('execute_command', args(`node ${abs}`));
+    guard.observe('execute_command', args(`bash -c "node ${abs}"`));
+    expect(guard.runCount(`sh -c 'node ${abs}'`)).toBe(2);
+    expect(guard.judge('execute_command', args(`sh -c 'node ${abs}'`)).refuse).toBe(true);
   });
 
   it('重复守卫按归一化签名计数：换写法不绕过', () => {
