@@ -10,6 +10,7 @@ const chat = readFileSync(new URL('../chat.ts', import.meta.url), 'utf8').replac
 const main = readFileSync(new URL('../main.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const i18n = readFileSync(new URL('../../shared/i18n.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const store = readFileSync(new URL('../store.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
 describe('模型/供应商切换的会话内披露 + 恢复入口（2026-12-24）', () => {
   it('chat.ts：每回合按实际发出的 (provider, model) 判定切换并披露，首回合不提示', () => {
@@ -28,6 +29,11 @@ describe('模型/供应商切换的会话内披露 + 恢复入口（2026-12-24�
     expect(chat).toMatch(/setTimeout\(\(\) => \{[\s\S]{0,600}row\.classList\.add\('status-row-fade-out'\);[\s\S]{0,200}row\.remove\(\);\s*this\.removeStatusLine\(bubble\);[\s\S]{0,60}\}, STATUS_ROW_FADE_MS\);/);
     expect(styles).toContain('.bubble-row.status.status-row-fade-out {');
     expect(styles).toContain('prefers-reduced-motion: reduce');
+    // 5s 到点前已落盘的快照也不能带着它复活：入账即标 transient，快照/载入都过滤。
+    expect(chat).toMatch(/this\.addStatusBubble\(text, false, false, 'info'\);[\s\S]{0,180}noticeRecord\.transient = true;/);
+    expect(store).toContain('transient?: boolean;');
+    expect(store).toMatch(/statusLines\.filter\(line => !line\.transient\)/);
+    expect(store).toMatch(/snapshot\.statusLines \?\? \[\]\)\.filter\(line => !line\.transient/);
   });
 
   it('chat.ts：恢复按钮写回本会话覆盖表（不经全局配置），基准同步回切换前', () => {

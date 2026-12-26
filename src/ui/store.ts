@@ -234,6 +234,9 @@ export interface StatusLineRecord {
   pending?: boolean;
   error?: boolean;
   kind?: 'success' | 'warn' | 'info';
+  /** 瞬态行（如 5 秒后退场的模型切换提醒）：实时可见，但不进快照/回放，
+   *  否则重载后已经消失的提示会永远复活在历史对话里（2026-12-26 审计）。 */
+  transient?: boolean;
 }
 
 export interface SessionSnapshotV3 {
@@ -647,12 +650,14 @@ function eventsFromTranscriptEntry(entry: TranscriptEntry): SessionEvent[] {
 
 function snapshotV2ToV3(snapshot: SessionSnapshotV2Legacy, statusLines: StatusLineRecord[] = []): SessionSnapshotV3 {
   const events: SessionEvent[] = [];
+  // 瞬态行只活在当前界面：事件流与账本都不带它们，重载/回放不复活。
+  const keptStatusLines = statusLines.filter(line => !line.transient);
   // 状态叙述行按 afterIndex 锚定拼接（见 StatusLineRecord）：锚点消息的全部
   // 事件落完后插入，多条同锚保持入账次序；锚 -1（首条消息之前）排最前。
   // 实时转写里这些行就长在消息与工具卡之间——拼接后回放的顺序与实况一致。
   const statusByAnchor = new Map<number, StatusLineRecord[]>();
   let statusSeq = 0;
-  for (const line of statusLines) {
+  for (const line of keptStatusLines) {
     const list = statusByAnchor.get(line.afterIndex);
     if (list) list.push(line);
     else statusByAnchor.set(line.afterIndex, [line]);
@@ -670,7 +675,7 @@ function snapshotV2ToV3(snapshot: SessionSnapshotV2Legacy, statusLines: StatusLi
     events.push(...eventsFromTranscriptEntry(entry));
     flushStatuses(entry.modelMessageIndex);
   }
-  return { version: 3, modelContext: snapshot.modelContext, events, uiState: snapshot.uiState, transcript: snapshot.transcript, statusLines: statusLines.length > 0 ? statusLines : undefined };
+  return { version: 3, modelContext: snapshot.modelContext, events, uiState: snapshot.uiState, transcript: snapshot.transcript, statusLines: keptStatusLines.length > 0 ? keptStatusLines : undefined };
 }
 
 /**
@@ -731,7 +736,7 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
         Array.isArray(candidate.transcript) ? candidate.transcript as TranscriptEntry[] : [],
       );
       const rawStatusLines = Array.isArray((candidate as { statusLines?: unknown }).statusLines)
-        ? (candidate as { statusLines: StatusLineRecord[] }).statusLines : undefined;
+        ? (candidate as { statusLines: StatusLineRecord[] }).statusLines.filter(line => !line.transient) : undefined;
       return {
         version: 3,
         revision: typeof (candidate as { revision?: unknown }).revision === 'number' ? (candidate as { revision: number }).revision : 0,
@@ -1482,7 +1487,7 @@ function limitSessionSnapshot(snapshot: SessionSnapshotV3, maxMessages = MAX_PER
   // 保留条目的绝对消息下标之前）的行一并裁掉——它们没有可锚的条目了。
   // 空账写 undefined 不留字段（快照卫生，与 uiState 空账同一纪律）。
   const keepFrom = transcript.length > 0 ? transcript[0].modelMessageIndex : Number.POSITIVE_INFINITY;
-  const statusLines = (snapshot.statusLines ?? []).filter(line => line.afterIndex >= keepFrom);
+  const statusLines = (snapshot.statusLines ?? []).filter(line => !line.transient && line.afterIndex >= keepFrom);
   return {
     ...snapshot,
     modelContext: { messages },

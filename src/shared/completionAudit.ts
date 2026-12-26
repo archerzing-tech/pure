@@ -103,11 +103,29 @@ const READ_ONLY_REQUEST_PATTERNS = [
   /\bno\s+(?:changes?|edits?|modifications?)\b/i,
 ];
 
+/** 只读片段挖掉后，剩余文本里仍出现这些施工动作词 → 整句还有其它动手诉求
+ *  （「不要改代码，帮我写个新文件」「只运行测试，把失败修了」曾被单向只读
+ *  正则放过，跳过落定核查）。运行/执行/跑/检查/查看本身是只读验证，不算。 */
+const ZH_WRITE_ACTION_RE = /(?:修|改|写|删|加|建|造|做|弄|补|替换|移动|重命名|重构|优化|生成|安装|配置|部署|提交|推送|升级|更新|打包|导出|接入|联调|实现|处理|解决)/;
+
+function stripReadOnlyPhrases(text: string): string {
+  let out = text;
+  for (const re of READ_ONLY_REQUEST_PATTERNS) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    out = out.replace(g, ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export function isReadOnlyRequest(prompt: string): boolean {
   const text = stripUserTurnContext(prompt).replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return false;
   if (WHOLE_SENTENCE_NEGATION.test(text)) return true;
-  return READ_ONLY_REQUEST_PATTERNS.some((re) => re.test(text));
+  if (!READ_ONLY_REQUEST_PATTERNS.some((re) => re.test(text))) return false;
+  // 只读片段之外还有施工动作 → 不是纯只读请求，落定核查照常工作。
+  const residual = stripReadOnlyPhrases(text);
+  if (ZH_WRITE_ACTION_RE.test(residual) || EN_VERB_RE.test(residual)) return false;
+  return true;
 }
 
 /** 落定核查的提醒正文：只摆事实与出路，不替模型判任务是否完成。 */

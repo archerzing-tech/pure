@@ -43,6 +43,38 @@ describe('MCP 服务器「更新到最新」命令改写（2026-12-26 要求第 
     expect(again).toEqual({ command: ['uvx', '--refresh', '--from', 'scrapling[ai]', 'scrapling', 'mcp'], changed: false });
   });
 
+  it('uvx/uv：固定版本 pin 要去掉，只加 --refresh 仍停在旧版', () => {
+    expect(planMcpCommandRefresh(['uvx', '--from', 'scrapling[ai]==0.2.99', 'scrapling', 'mcp'])).toEqual({
+      command: ['uvx', '--refresh', '--from', 'scrapling[ai]', 'scrapling', 'mcp'],
+      changed: true,
+    });
+    expect(planMcpCommandRefresh(['uvx', '--from=scrapling[ai]==1.2.3', 'scrapling', 'mcp'])).toEqual({
+      command: ['uvx', '--refresh', '--from=scrapling[ai]', 'scrapling', 'mcp'],
+      changed: true,
+    });
+    expect(planMcpCommandRefresh(['uvx', 'ruff==0.5.0', 'check'])).toEqual({
+      command: ['uvx', '--refresh', 'ruff', 'check'],
+      changed: true,
+    });
+    // 已有 --refresh 但还钉着版本：补去 pin，不重复插 --refresh。
+    expect(planMcpCommandRefresh(['uvx', '--refresh', '--from', 'scrapling==0.1', 'scrapling', 'mcp'])).toEqual({
+      command: ['uvx', '--refresh', '--from', 'scrapling', 'scrapling', 'mcp'],
+      changed: true,
+    });
+    expect(planMcpCommandRefresh(['uv', 'tool', 'run', '--with', 'pkg==1.0', 'cmd'])?.changed).toBe(true);
+  });
+
+  it('npm 系已是 @latest 时 changed=false，不再显示更新按钮', () => {
+    expect(planMcpCommandRefresh(['npx', '-y', 'pkg@latest'])).toEqual({
+      command: ['npx', '-y', 'pkg@latest'],
+      changed: false,
+    });
+    expect(planMcpCommandRefresh(['npx', '-y', 'pkg@1.0.0'])).toEqual({
+      command: ['npx', '-y', 'pkg@latest'],
+      changed: true,
+    });
+  });
+
   it('非包管理器拉起的命令不可更新', () => {
     expect(planMcpCommandRefresh(['node', 'server.js'])).toBeNull();
     expect(planMcpCommandRefresh(['python3', '-m', 'my_mcp'])).toBeNull();

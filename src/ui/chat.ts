@@ -10573,7 +10573,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
   /** 会话内模型切换的状态行披露 + 「恢复」按钮（2026-12-24 审计 backlog）：
    *  用户不知道这个会话换了模型时，至少有一条在对话里可回看的明说；点恢复
-   *  把本会话覆盖写回切换前的 provider/model。状态行文本随 statusLines 持久化。 */
+   *  把本会话覆盖写回切换前的 provider/model。它是瞬态行：只活 5 秒，不随
+   *  statusLines 落盘/回放（2026-12-26 审计）。 */
   private showModelSwitchNotice(sw: ModelSwitch): void {
     const cfg = loadConfig();
     const label = (id: ModelIdentity) =>
@@ -10582,6 +10583,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       .replace('{from}', label(sw.from))
       .replace('{to}', label(sw.to));
     const bubble = this.addStatusBubble(text, false, false, 'info');
+    const noticeRecord = bubble.parentElement ? this.statusRecords.get(bubble.parentElement) : undefined;
+    if (noticeRecord) noticeRecord.transient = true;
     if (!this.applySessionModel || typeof document === 'undefined') return;
     const button = document.createElement('button');
     button.type = 'button';

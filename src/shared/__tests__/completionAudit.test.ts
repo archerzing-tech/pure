@@ -81,6 +81,10 @@ describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工
       '把 A1008 改成 refunded 并补测试',
       'run the tests and fix whatever fails',
       '只改 report.mjs 这一处',
+      // 只读片段之外还有施工动作：不能因为命中半句否定/「只运行」就跳过落定核查。
+      '不要改代码，帮我写个新文件',
+      '只运行测试，把失败修了',
+      'read-only check, but fix the failing test first',
     ]) {
       expect(isReadOnlyRequest(prompt)).toBe(false);
     }

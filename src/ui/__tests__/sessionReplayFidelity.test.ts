@@ -62,6 +62,19 @@ describe('状态叙述行入账与事件拼接（store）', () => {
     const kept = statusLines.filter(line => line.afterIndex >= dropped);
     expect(kept.map(l => l.text)).toEqual(['正在整理来源…', '已完成项目探索：结构已摸清', '第 1/3 轮交付验证未通过']);
   });
+
+  it('瞬态状态行（5s 退场的模型切换提醒）不落盘、不进事件流，重载不复活', () => {
+    const mixed: StatusLineRecord[] = [
+      ...statusLines,
+      { afterIndex: 0, text: '本会话模型已切换：a → b', kind: 'info', transient: true },
+    ];
+    const snap = createSessionSnapshot(messages as never, drafts, {}, mixed);
+    expect(snap.statusLines).toEqual(statusLines);
+    expect(snap.events.some(e => e.type === 'status' && e.content?.includes('本会话模型已切换'))).toBe(false);
+    const round = normalizeSessionSnapshot(JSON.parse(JSON.stringify(snap)));
+    expect(round.statusLines).toEqual(statusLines);
+    expect(round.events.some(e => e.type === 'status' && e.content?.includes('本会话模型已切换'))).toBe(false);
+  });
 });
 
 describe('状态块投影（transcriptProjection）', () => {

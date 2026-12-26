@@ -290,6 +290,9 @@ export class SettingsPanel {
 
   close() {
     if (!this.visible) return;
+    // 展开的供应商面板里还有非法草稿时不能悄悄关掉设置页（错误提示会随页面
+    // 隐藏一起消失，草稿也没落盘）；留在原地亮出错误，修好再关。
+    if (this.editingProvider && !this.commitAndValidateProviderPanel()) return;
     // Flush any pending debounced save first — the last keystrokes in a text
     // field must not be lost when the panel closes within the debounce window.
     this.flushAutoSave();
@@ -314,8 +317,8 @@ export class SettingsPanel {
   switchCategory(category: string) {
     if (category !== 'llm' && this.editingProvider) {
       // Leaving the LLM page collapses the expanded panel (edits are
-      // auto-saved, so nothing is lost).
-      this.collapseProviderPanel();
+      // auto-saved, so nothing is lost). 非法草稿不收起，留在原地提示。
+      if (!this.collapseProviderPanel()) return;
     }
     this.currentCategory = category;
 
@@ -1721,32 +1724,10 @@ export class SettingsPanel {
     nvidia: 'NV',
   };
 
-  /** Toggle the expanded panel for a provider (one at a time). Clicking the
-   *  card again — or ✕ / 保存 — collapses it; edits are auto-saved, so the
-   *  panel always reflects the persisted config on re-open. */
-  private toggleProviderPanel(provider: string): void {
-    if (this.editingProvider === provider) {
-      this.collapseProviderPanel();
-      return;
-    }
-    if (this.editingProvider) this.flushAutoSave();
-    this.editingProvider = provider;
-    this.renderProviderGrid();
-    const nameEl = document.getElementById('cfg-custom-name-edit') as HTMLInputElement | null;
-    nameEl?.focus();
-    nameEl?.select();
-  }
-
-  /** Collapse the expanded panel (auto-saves pending edits first). */
-  private collapseProviderPanel(): void {
-    this.flushAutoSave();
-    this.editingProvider = null;
-    this.renderProviderGrid();
-    this.renderDefaultBar();
-  }
-
-  /** 保存 button: flush, collapse, toast. */
-  private saveAndCollapsePanel(): void {
+  /** 展开面板收起/保存统一的提交前校验：ID 改名提交并校验 + extraBody 校验。
+   *  任何一项不合法都留在原地——草稿与错误提示不随重绘被静默丢掉
+   *  （2026-12-26 审计：防抖 autoSave 重绘/收起面板曾清掉非法草稿）。 */
+  private commitAndValidateProviderPanel(): boolean {
     const idInput = document.getElementById('cfg-provider-id') as HTMLInputElement | null;
     if (idInput && !idInput.readOnly) {
       this.commitProviderIdChange(idInput.value);
@@ -1754,18 +1735,58 @@ export class SettingsPanel {
       const error = this.providerIdValidationError(fresh?.value ?? '');
       if (error) {
         this.renderProviderIdError(error);
-        return;
+        return false;
       }
     }
-    const extraBodyField = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
-    if (extraBodyField && !parseExtraBodyJson(extraBodyField.value).ok) {
-      const errorEl = document.getElementById('cfg-extra-body-error');
-      if (errorEl) {
-        errorEl.hidden = false;
-        errorEl.textContent = t('llm.custom.extraBody.err');
-      }
+    return this.validateProviderExtraBodyDraft();
+  }
+
+  private showExtraBodyError(): void {
+    const errorEl = document.getElementById('cfg-extra-body-error');
+    if (!errorEl) return;
+    errorEl.hidden = false;
+    errorEl.textContent = t('llm.custom.extraBody.err');
+  }
+
+  /** extraBody 草稿校验；字段不在（未展开面板）视为通过。 */
+  private validateProviderExtraBodyDraft(): boolean {
+    const field = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    if (!field) return true;
+    if (parseExtraBodyJson(field.value).ok) return true;
+    this.showExtraBodyError();
+    return false;
+  }
+
+  private toggleProviderPanel(provider: string): void {
+    if (this.editingProvider === provider) {
+      this.collapseProviderPanel();
       return;
     }
+    if (this.editingProvider) {
+      if (!this.commitAndValidateProviderPanel()) return;
+      this.flushAutoSave();
+    }
+    this.editingProvider = provider;
+    this.renderProviderGrid();
+    const nameEl = document.getElementById('cfg-custom-name-edit') as HTMLInputElement | null;
+    nameEl?.focus();
+    nameEl?.select();
+  }
+
+  /** Collapse the expanded panel (auto-saves pending edits first). 非法草稿
+   *  不收起，留在原地并显示错误提示。 */
+  private collapseProviderPanel(): boolean {
+    if (!this.commitAndValidateProviderPanel()) return false;
+    this.flushAutoSave();
+    this.editingProvider = null;
+    this.renderProviderGrid();
+    this.renderDefaultBar();
+    return true;
+  }
+
+  /** 保存 button: flush, collapse, toast. */
+  private saveAndCollapsePanel(): void {
+    if (!this.commitAndValidateProviderPanel()) return;
     this.flushAutoSave();
     this.editingProvider = null;
     this.renderProviderGrid();
@@ -2963,31 +2984,34 @@ export class SettingsPanel {
 
   /** Second row of an MCP server card: probe button → probing state → tool
    *  chips (excluded ones struck through) or the failure reason. */
-  /** 可更新的 MCP 服务器（启动命令是包管理器拉包的）：卡片上出示「更新到最新」。 */
+  /** 可更新的 MCP 服务器（启动命令是包管理器拉包的）：卡片上出示「更新到最新」。
+   *  已经始终取最新（plan.changed=false）不显示按钮——没有可改写的命令。 */
   private mcpUpdateButtonHtml(s: PureConfig['mcpServers'][number], index: number): string {
     if (s.transport !== 'stdio' || !s.command) return '';
-    if (!planMcpCommandRefresh(s.command)) return '';
+    const plan = planMcpCommandRefresh(s.command);
+    if (!plan?.changed) return '';
     return `<div class="mcp-update-row"><button class="mcp-probe-btn mcp-update-btn" data-index="${index}" title="${escapeHtml(t('mcp.updateHint'))}">${escapeHtml(t('mcp.update'))}</button></div>`;
   }
 
-  /** 把启动命令改成始终取最新（npm 系 @latest / uvx --refresh）并立即重连拉取。 */
+  /** 把启动命令改成始终取最新（npm 系 @latest / uv 去 pin 加 --refresh），
+   *  持久化后立即用短命探测进程重新拉取工具列表（不改动活跃会话的连接）。 */
   private updateMcpServerCommand(index: number): void {
     const server = this.mcpServers[index];
     if (!server || server.transport !== 'stdio' || !server.command) return;
     const plan = planMcpCommandRefresh(server.command);
-    if (!plan) return;
-    if (plan.changed) {
-      const cfg = loadConfig() ?? defaults();
-      const servers = [...(cfg.mcpServers ?? [])];
-      const cfgIdx = servers.findIndex((x) => x.name === server.name);
-      if (cfgIdx >= 0) {
-        servers[cfgIdx] = { ...servers[cfgIdx], command: plan.command };
-        cfg.mcpServers = servers;
-        persistConfig(cfg);
-        invalidateConfigCache();
-      }
-      this.mcpServers = this.mcpServers.map((s, i) => (i === index ? { ...s, command: plan.command } : s));
+    if (!plan?.changed) return;
+    const cfg = loadConfig() ?? defaults();
+    const servers = [...(cfg.mcpServers ?? [])];
+    const cfgIdx = servers.findIndex((x) => x.name === server.name);
+    if (cfgIdx < 0) {
+      // 配置里已没有同名项（面板陈旧/已被别处改掉）：不单改内存假装成功。
+      this.toast(t('mcp.updateMissing').replace('{name}', server.name));
+      return;
     }
+    servers[cfgIdx] = { ...servers[cfgIdx], command: plan.command };
+    persistConfig({ ...cfg, mcpServers: servers });
+    invalidateConfigCache();
+    this.mcpServers = this.mcpServers.map((s) => (s.name === server.name ? { ...s, command: plan.command } : s));
     this.mcpToolProbes.delete(server.name);
     this.toast(t('mcp.updated').replace('{name}', server.name));
     this.renderMcpServers();
@@ -4556,10 +4580,7 @@ export class SettingsPanel {
     const extraBodyError = document.getElementById('cfg-extra-body-error');
     const parsedExtra = extraBodyField ? parseExtraBodyJson(extraBodyField.value) : null;
     if (parsedExtra && !parsedExtra.ok) {
-      if (extraBodyError) {
-        extraBodyError.hidden = false;
-        extraBodyError.textContent = t('llm.custom.extraBody.err');
-      }
+      this.showExtraBodyError();
     } else {
       if (extraBodyError) extraBodyError.hidden = true;
       if (parsedExtra?.ok) {
@@ -5277,6 +5298,9 @@ export class SettingsPanel {
   }
 
   private autoSave() {
+    // 非法 extraBody 草稿：保留 DOM 里的文本与错误提示，不落盘、不重绘
+    // （防抖回调曾在失焦后重绘面板，把用户正在改的半截 JSON 连同错误一起抹掉）。
+    if (!this.validateProviderExtraBodyDraft()) return;
     const prev = loadConfig() ?? defaults();
     const cfg = this.gatherForm();
     cfg.hasApiKey = prev.hasApiKey;
