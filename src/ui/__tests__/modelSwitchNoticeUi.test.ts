@@ -23,8 +23,11 @@ describe('模型/供应商切换的会话内披露 + 恢复入口（2026-12-24�
 
   it('chat.ts：提醒显示 5s 后自动消失，并从状态行账上同步摸走（2026-12-26 要求第 5 条）', () => {
     expect(chat).toContain('const MODEL_SWITCH_NOTICE_MS = 5_000;');
-    // 先摘 DOM（removeStatusLine 只销账），再销 statusLines 记录。
-    expect(chat).toMatch(/setTimeout\(\(\) => \{\s*bubble\.parentElement\?\.remove\(\);\s*this\.removeStatusLine\(bubble\);\s*\}, MODEL_SWITCH_NOTICE_MS\);/);
+    // 先播淡出动画，再摘 DOM（removeStatusLine 只销账）并销 statusLines 记录。
+    expect(chat).toContain('const STATUS_ROW_FADE_MS = 320;');
+    expect(chat).toMatch(/setTimeout\(\(\) => \{[\s\S]{0,600}row\.classList\.add\('status-row-fade-out'\);[\s\S]{0,200}row\.remove\(\);\s*this\.removeStatusLine\(bubble\);[\s\S]{0,60}\}, STATUS_ROW_FADE_MS\);/);
+    expect(styles).toContain('.bubble-row.status.status-row-fade-out {');
+    expect(styles).toContain('prefers-reduced-motion: reduce');
   });
 
   it('chat.ts：恢复按钮写回本会话覆盖表（不经全局配置），基准同步回切换前', () => {

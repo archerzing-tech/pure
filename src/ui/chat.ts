@@ -211,6 +211,8 @@ import { warmPathIndex, type PathRepair } from './pathIndex';
 /** 会话内模型切换提示的屏上存活时间（2026-12-26 用户要求第 5 条：显示 5s 后自动消失）。
  *  它是一次性提醒，不是对话内容；5s 后连同记录一起从状态行账上摸走，回放不复活。 */
 const MODEL_SWITCH_NOTICE_MS = 5_000;
+/** 退场淡出动画时长，与 styles.css 的 .status-row-fade-out 对齐。 */
+const STATUS_ROW_FADE_MS = 320;
 
 const TOOL_CALL_REFRESH_MS = 120;
 // 回合中途检查点落盘的最小间隔（2026-11-09 强杀丢会话判例）：TurnCheckpoint
@@ -10591,12 +10593,22 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     });
     bubble.appendChild(document.createTextNode(' '));
     bubble.appendChild(button);
-    // 5s 后自动消失（用户要求）。点恢复的窗口就在这几秒内，之后这条提醒
-    // 不再占对话空间；先摘 DOM 再销账（removeStatusLine 只销账不摘字），
-    // 回放不复活。
+    // 5s 后淡出退场（用户要求：消失要带动效）。点恢复的窗口就在这几秒内，
+    // 之后这条提醒不再占对话空间；先播淡出、再摘 DOM 并销账
+    // （removeStatusLine 只销账不摘字），回放不复活。偏好减弱动效时直接摘掉。
     setTimeout(() => {
-      bubble.parentElement?.remove();
-      this.removeStatusLine(bubble);
+      const row = bubble.parentElement;
+      const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (!row || reduce) {
+        row?.remove();
+        this.removeStatusLine(bubble);
+        return;
+      }
+      row.classList.add('status-row-fade-out');
+      setTimeout(() => {
+        row.remove();
+        this.removeStatusLine(bubble);
+      }, STATUS_ROW_FADE_MS);
     }, MODEL_SWITCH_NOTICE_MS);
   }
 

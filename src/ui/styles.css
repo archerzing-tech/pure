@@ -2329,6 +2329,18 @@ body.window-maximized .win-resize-zone { display: none; }
 .model-restore-btn:hover:not(:disabled) { border-color: var(--accent); }
 .model-restore-btn:disabled { opacity: 0.6; cursor: default; }
 
+/* 会话内模型切换提醒的退场：5s 后淡出并轻微上收，320ms 后从 DOM 摘掉。
+   减弱动态效果的用户不播动画（chat.ts 直接摘行）。 */
+.bubble-row.status.status-row-fade-out {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 300ms ease, transform 300ms ease;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bubble-row.status.status-row-fade-out { transition: none; }
+}
+
 /* 可展开的状态行（仓库骨架图）：摘要是引用气泡本身的那行字，关着的时候
    与普通状态行等高；展开的正文按等宽字体截断显示，不把一屏高的地图直接
    摊在对话里。 */
