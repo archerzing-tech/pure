@@ -96,6 +96,10 @@ describe('isGreenEvidenceCommand — 退出码必须由验收本身决定', () =
       'git add -A && npm test',
       'CI=1 bun run typecheck',
       'node scripts/verify.mjs',
+      // shell 循环/包装器包住的验收仍算绿证据（2026-12-26 真机：`for i in 1 2 3; do node --test …; done`）
+      'for i in 1 2 3; do node --test tests/analytics.test.mjs; done',
+      'for i in 1 2 3; do echo "=== RUN $i ==="; node --test tests/analytics.test.mjs; done',
+      'bash -c "bun test"',
     ]) {
       expect(isGreenEvidenceCommand(command), command).toBe(true);
     }

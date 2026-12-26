@@ -18,6 +18,8 @@
 // `pytest`/`go test ./...` 这类。带测试路径的局部跑（`bun test src/a.test.ts`）
 // 不算绿——那时验收面还没覆盖完，提前收尾比多跑两轮更伤。
 
+import { unwrapShellLoops } from './verificationHygiene';
+
 /** 项目级验证的脚本名（`npm run <name>` / `bun run <name>`）。 */
 const VERIFY_SCRIPT_NAMES = /^(?:typecheck|type-check|check|test|tests|build|lint|verify|ci)$/i;
 
@@ -203,7 +205,7 @@ export function createGreenGate(mode: GreenGateMode): GreenGate {
  */
 export function isGreenEvidenceCommand(command: string): boolean {
   if (!command.trim()) return false;
-  const segments = stripHeredocBodies(command)
+  const segments = stripHeredocBodies(unwrapShellLoops(command))
     .replace(/\\\r?\n/g, ' ')
     .split(/&&|\|\||;|\||\r?\n/)
     .map((segment) => segment.trim())
@@ -238,7 +240,9 @@ export function commandFromArgs(rawArgs: string | undefined): string {
  * 在后半段，前置的 `cd` 与后置的管道不该影响判定。
  */
 function commandSegments(command: string): string[] {
-  return stripHeredocBodies(command)
+  // `for i in 1 2 3; do bun test; done` 与 `bash -c "bun test"` 跑的仍是项目级
+  // 验收（2026-12-26 真机：循环包装让验证账把已通过结论清空），先剥外壳再分段。
+  return stripHeredocBodies(unwrapShellLoops(command))
     .replace(/\\\r?\n/g, ' ')
     .split(/&&|\|\||;|\r?\n/)
     .map((segment) => segment.split('|')[0] ?? '')
