@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.3
+
+**收紧迭代验证与已通过复用的计数，堵住只读判定误报、宽搜索与验证落点绕路，并按同一张表对齐 macOS 与 Windows**
+
+真机六轮业务会话里出现两处绕路：模型交替跑 `node src/analytics.mjs`（跑程序）与 `node --test tests/analytics.test.mjs`，普通 shell 命令成功一次就把同一套测试的重复验证计数清零，同一套测试跨轮真跑 4 次没被拦；复用提示「已通过」后，模型换 `node --test 'tests/*.test.mjs'` 又真跑一次。现在重复验证计数只被真实写文件的操作作废（重定向写、`tee`、`sed -i`、`mv`/`cp`/`rm`/`mkdir` 等），`node --test …` / `bun test …` 的测试文件选择归到同一运行器签名，`isVerificationScriptCommand` 认整个测试运行器调用。
+
+同时堵住上一批审计判据的对抗测试缺口：只读判定要求否定点到整体对象（文件/代码/工作区/项目）或整句就是否定，「不要写注释」「不要修改测试，只改实现」不再被当成只读而跳过落定核查；宽搜索守卫拦相对 `..`、剥 `bash -c`/`cmd /c`/`powershell -Command` 包装与子壳、先折叠路径里的 `..`、补 `tree`/`where /r` 与 `cd` 向上爬；验证落点拒写认按独立段出现的验证词（`run_tests.mjs`、`my-verify.js`）与 `cp`/`mv`/`ln`/`copy`/`Copy-Item` 搬运，并认 `$TMPDIR`/`%TEMP%`/`$env:TEMP`。跨平台同一张表：`~/..`、`%USERPROFILE%\..` 不被折叠消掉，Windows `cd /d` 的 `/d` 不算目标，盘符路径按绝对路径归一。
+
+验证：`bun run typecheck`、`bun run lint:conventions` 通过；`verificationHygiene`、`workspaceSearchGuard`、`completionAudit`、`conversation`、`AgentLoopEngine` 测试通过。
+
 ## v4.14.2
 
 **修后台回合界面卡在「正在生成…」、补会话内模型切换披露与恢复、收紧验证脚本绕路写 /tmp，并解决只读核查逼重跑、宽搜索扫家目录与重复回复**
