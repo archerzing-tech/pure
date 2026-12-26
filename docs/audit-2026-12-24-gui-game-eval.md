@@ -203,7 +203,7 @@
 - **本轮合计**：7 轮 prompt `1,395,629`、completion `19,054`、`totalTurns=34`、`compactions=0`、provider 上报 cacheHit 仍为 `0`；未发现硬编码、重复执行或重复终态回复。
 - **仍未解决/待观察**：① cacheHit 由网关侧上报 0，客户端无法修复；单轮只读仍因全量历史重发消耗 10–15 万 prompt token，需结合网关缓存/压缩策略继续观察；② 模型在需求明确时表现正确，未在“未提醒防硬编码”的反例上复测；③ `tests/analytics.test.mjs` 旧期望修复属于夹具内模型行为，非 pure 产品代码问题。
 
-### 7.9 第六批：审计判据的对抗测试补洞（2026-12-26，未提交）
+### 7.9 第六批：审计判据的对抗测试补洞（2026-12-26，提交 `259d75b`）
 
 按 §7.8 的落地项写了 30 例对抗探针，发现 5 组缺口（现有关联用例全部通过，说明是新漏洞而非回归），本批修掉三组：
 
@@ -213,3 +213,16 @@
 - **跨平台（macOS / Windows 同一份判据）**：① `~/..`、`$HOME/..`、`%USERPROFILE%\..` 曾被 `..` 折叠连家目录记号一起消掉，现前缀保留原样；② Windows `cd /d C:\Users\me` 的 `/d` 不再被当目标；③ 验证签名把 `C:/x/...` 当绝对路径，盘符路径不再被拼成 `/C:/x/...`（同一脚本的绝对写法与 workdir 写法在 Windows 上才会归一）；④ 搬运拦截补 `copy`/`move`/`Copy-Item`/`Move-Item`（`-Destination` 优先）；⑤ 临时目录补环境变量写法 `$TMPDIR`、`%TEMP%`、`$env:TEMP`。
 - **验证**：`bun run typecheck`、`bun run lint:conventions` 通过；`workspaceSearchGuard` + `verificationHygiene` + `completionAudit` + `conversation` 共 63 例（新增 12 例）、`AgentLoopEngine` 147 例通过；对抗探针 30 例从 24 项告警降到 0。未做真机 GUI 复测，未在 Windows 真机跑；未全量 `bun test`。
 - **仍待观察**：`python3 -c` / `node -e` 内联写临时脚本仍拦不住（同 §7.3 已记录）；自定义写工具的字段名不在白名单（`{file: …}`、`{name: …}`）仍可绕过落点拒写。
+
+### 7.10 真机案例验证：一般会话 + 六轮业务会话（2026-12-26，基于 `259d75b` 构建）
+
+- **环境**：重新构建并替换 `/Applications/pure.app`（4.14.2，基于 `259d75b`），模型 `WorkBuddy / hy4-flash-free`，桥 `127.0.0.1:18491`。
+- **案例 A（一般会话，1 轮）**：「写单文件 index.html 秒表，写完用 node 做一次语法自检」。引擎 24s / 墙钟 50.8s、prompt 100,770、输出 2,685、3 次工具调用（list_files / write_file / execute_command），一次写对，无重复验证、无打转。
+- **案例 B（多轮业务，6 轮）**：自建夹具（README 口径 + orders.csv + src/analytics.mjs 旧口径 + tests/analytics.test.mjs 旧期望冲突），依次：修口径并同步冲突测试 → 新增 bySku 写 out/summary.json → 只读跑测试 → 一个已满足的请求（夹具写错，模型正确拒绝制造改动）→ A1008 改 paid 并同步三处。合计 prompt 617,120、输出 7,412、23 次工具调用，cacheHit 0%。
+- **能力面**：口径冲突时模型明确指出并以 README 为准同步测试（无硬编码）；无变更轮正确拒绝制造改动；只读轮直接复用已跑结果（`executed=false`），未触发重复终态回复。
+- **发现的问题（本轮已修）**：
+  1. **普通 shell 命令清零重复验证计数**：`node src/analytics.mjs`（跑程序）成功一次就把同一套测试的计数清零，导致 `node --test tests/analytics.test.mjs` 跨轮真跑 4 次未被拦。`AgentLoopEngine` 重复验证账只在 `commandWritesFiles(command)`（重定向写 / tee / sed -i / mv / cp / rm / mkdir…）为真时作废计数。
+  2. **同一套测试换写法绕过复用与重复守卫**：复用提示「已通过」后，模型换 `node --test 'tests/*.test.mjs'` 又真跑了一次；旧签名把文件参数与通配符算成两条，且通配符路径不匹验证脚本名表。现 `normalizeVerificationCommand` 把 `node --test …` / `bun test …` 归一到运行器签名，`isVerificationScriptCommand` 认整个测试运行器调用。
+- **未能修复的观察项**：① 常量开销 — 「只回复 READY」的纯回复轮也花 24,063 prompt tokens（~/.pure/AGENTS.md 13KB + 工具 schema），单轮工具任务放大到 ~10 万；② cacheHit 6 轮全 0；③ GUI 探针等待时间与引擎时长不符（只读轮 193s、无变更轮 314s，引擎仅 7s / 26s），其中 314s 是预期串写错导致，193s 可能来自无 `--expect` 分支的稳定判据，未排查；④ `node --test tests/` 在 Node v24.16 报 MODULE_NOT_FOUND，模型换文件/通配写法解决，非 pure 缺陷。
+- **验证**：`verificationHygiene` 31 例通过（新增 3 例）、`AgentLoopEngine` 147 例通过、`bun run typecheck` 通过。本轮两处修正未重建 app，未再跑 GUI 复测。
+

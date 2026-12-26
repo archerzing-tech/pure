@@ -15,7 +15,7 @@ import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/s
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
-import { createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
+import { commandWritesFiles, createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled } from '../shared/verificationHygiene';
 import { judgeBroadSearch } from '../shared/workspaceSearchGuard';
 import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
@@ -2394,7 +2394,10 @@ export class AgentLoopEngine {
             if (name === 'execute_command') {
               const command = commandFromArgs(args);
               if (isProjectVerificationCommand(command) || isVerificationScriptCommand(command)) continue;
-              if (tr.result.success === true) {
+              // 普通 shell 命令（跑程序、ls、cat…）没有改代码，不能清零重复验证计数：
+              // 2026-12-26 真机判例里模型交替跑 `node src/analytics.mjs` 与
+              // `node --test …`，每次跑程序都清计数，同一套测试跑了 4 次一次没拦。
+              if (tr.result.success === true && commandWritesFiles(command)) {
                 repeatVerify.invalidate();
                 break;
               }

@@ -120,7 +120,14 @@ function segmentIsVerification(segment: string, depth = 0): boolean {
     return false;
   }
   if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
-  return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
+  const args = text.slice(i + 1);
+  // 测试运行器：`node --test …`、`bun test …` 选哪些文件都算验证命令。旧实现要
+  // 求参数像个脚本路径，`node --test 'tests/*.test.mjs'` 的通配符不匹配，整条
+  // 不算验证——复用与重复守卫都不管它（2026-12-26 真机：复用提示后模型换这种
+  // 写法又真跑了一次）。
+  if (runner === 'node' && args.includes('--test')) return true;
+  if ((runner === 'bun' || runner === 'deno') && args[0] === 'test') return true;
+  return args.some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
 }
 
 export function isVerificationScriptCommand(command: string): boolean {
@@ -262,6 +269,20 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
     // （多脚本 `node a && node b`），只丢掉这类无副作用尾巴。
     if (!commandWord || /^(?:echo|printf|true|:|exit)$/i.test(commandWord)) continue;
     const runner = commandWord;
+    // 测试运行器把「选哪些测试文件」归一到一条签名（2026-12-26 真机）：
+    // `node --test tests/a.mjs` 与 `node --test 'tests/*.test.mjs'` 跑的是同一套
+    // 测试，旧签名却把它们算成两条——复用已通过结论后模型换个写法就真跑了一次。
+    const runnerFlags = tokens.slice(i + 1).filter((arg) => arg.startsWith('-'));
+    const isNodeTest = runner === 'node' && runnerFlags.includes('--test');
+    const isBunTest = (runner === 'bun' || runner === 'deno') && tokens[i + 1] === 'test';
+    if (isNodeTest) {
+      normalizedSegments.push([commandWord, ...runnerFlags].join(' '));
+      continue;
+    }
+    if (isBunTest) {
+      normalizedSegments.push([commandWord, 'test', ...runnerFlags].join(' '));
+      continue;
+    }
     if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
       for (let j = i + 1; j < tokens.length; j++) {
         const arg = tokens[j]!;
@@ -276,6 +297,25 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
   }
   if (normalizedSegments.length === 0) return normalizeCommand(command);
   return normalizedSegments.join(' && ');
+}
+
+/** shell 命令会不会改写工作区文件（重定向写、tee、sed -i、搬运/删除/创建）。
+ *  重复验证守卫的计数只该被真实代码改动清零（2026-12-26 真机判例：模型交替跑
+ *  `node src/analytics.mjs` 与 `node --test …`，每次跑程序都清计数，同一套测试
+ *  跑了 4 次一次没拦）。heredoc 正文不算——它只是数据。 */
+export function commandWritesFiles(command: string): boolean {
+  const head = stripHeredocBodies(command);
+  if (/(?:^|[^<>&0-9])>>?\s*[^&\s]/.test(head)) return true;
+  if (/\btee\b/.test(head)) return true;
+  if (/\b(?:sed|perl)\b[^;&|]*\s-i\b/.test(head)) return true;
+  for (const piece of head.split(/\s*(?:&&|\|\||;|\n)\s*/)) {
+    const tokens = commandTokens(piece);
+    let i = 0;
+    while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
+    const word = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+    if (/^(?:mv|cp|rm|rmdir|install|touch|mkdir|truncate|dd|ln)$/i.test(word)) return true;
+  }
+  return false;
 }
 
 export interface RepeatVerificationDecision {

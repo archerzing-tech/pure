@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   MAX_IDENTICAL_VERIFICATION_RUNS,
+  commandWritesFiles,
   createRepeatVerificationGuard,
   createVerificationReuseGuard,
   hashVerificationInputs,
@@ -222,6 +223,41 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     expect(normalizeVerificationCommand('cd /ws && node tests/run_tests.mjs && echo OK', '/other')).toBe('node /ws/tests/run_tests.mjs');
   });
 
+  it('测试运行器按同一签名：node --test 选哪些文件不影响签名（2026-12-26 真机）', () => {
+    expect(normalizeVerificationCommand('node --test tests/analytics.test.mjs', '/ws')).toBe('node --test');
+    expect(normalizeVerificationCommand(`node --test 'tests/*.test.mjs'`, '/ws')).toBe('node --test');
+    expect(normalizeVerificationCommand('node --test', '/ws')).toBe('node --test');
+    expect(normalizeVerificationCommand('bun test tests/foo.test.ts', '/ws')).toBe('bun test');
+    // 非 --test 的脚本运行不折叠：它们指向不同脚本。
+    expect(normalizeVerificationCommand('node tests/run_tests.mjs && node tests/report.test.mjs', '/ws'))
+      .toBe('node /ws/tests/run_tests.mjs && node /ws/tests/report.test.mjs');
+  });
+
+  it('commandWritesFiles：只认真改写工作区的 shell 命令', () => {
+    for (const command of [
+      'printf x > /tmp/a.js',
+      'cat > tests/verify.js <<\'EOF\'\n1\nEOF',
+      'echo hi | tee out/summary.json',
+      'sed -i "s/a/b/" src/analytics.mjs',
+      'mv a.mjs b.mjs',
+      'cp tests/verify.mjs /tmp/verify.mjs',
+      'rm -f out/summary.json',
+      'mkdir -p out',
+    ]) {
+      expect(commandWritesFiles(command)).toBe(true);
+    }
+    for (const command of [
+      'node src/analytics.mjs',
+      'node --test tests/analytics.test.mjs',
+      'ls -la',
+      'git status',
+      'node src/analytics.mjs 2>&1 | tail -20',
+      'cat README.md',
+    ]) {
+      expect(commandWritesFiles(command)).toBe(false);
+    }
+  });
+
   it('Windows 路径用同一张表：盘符绝对写法与 workdir 写法归一', () => {
     expect(normalizeVerificationCommand('node verify.mjs', 'C:/ws/game')).toBe('node C:/ws/game/verify.mjs');
     expect(normalizeVerificationCommand('cd C:\\ws\\game && node verify.mjs 2>&1 | tail -5', 'C:/ws'))
@@ -300,6 +336,18 @@ describe('已通过验证的结论复用（生产判据）', () => {
     const guard = createVerificationReuseGuard(() => false);
     guard.noteResult('execute_command', args('cd /ws/game && node verify.mjs 2>&1 | tail -30'), true);
     expect(guard.judge('execute_command', args('node /ws/game/verify.mjs')).refuse).toBe(true);
+  });
+
+  it('同一套测试换写法（文件 vs 通配）也被复用与重复守卫认成同一条（2026-12-26 真机）', () => {
+    const reuse = createVerificationReuseGuard(() => false);
+    reuse.noteResult('execute_command', args('node --test tests/analytics.test.mjs'), true);
+    expect(reuse.hasPassed('node --test')).toBe(true);
+    expect(reuse.judge('execute_command', args(`node --test 'tests/*.test.mjs'`)).refuse).toBe(true);
+
+    const repeat = createRepeatVerificationGuard(() => false);
+    repeat.observe('execute_command', args('node --test tests/analytics.test.mjs'));
+    repeat.observe('execute_command', args(`node --test 'tests/*.test.mjs'`));
+    expect(repeat.judge('execute_command', args('node --test')).refuse).toBe(true);
   });
 
   it('坚持拒绝两次后放行一次；invalidate 清空；非验证命令不管', () => {
