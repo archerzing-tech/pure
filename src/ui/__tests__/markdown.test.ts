@@ -300,6 +300,22 @@ describe('renderer.image (inline markdown images → double-clickable wrapper)',
     expect(html).toContain('src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="');
   });
 
+  it('maps .lot / .lottie markdown images to a Lottie host instead of <img>', () => {
+    for (const href of ['/tmp/anim.lot', 'https://example.com/a.LOTTIE?x=1']) {
+      const html = md.parse(`![anim](${href})`) as string;
+      expect(html).toContain('md-lottie-wrap');
+      expect(html).toContain('class="md-lottie"');
+      expect(html).toContain(`data-lottie-src="${href}"`);
+      expect(html).not.toContain('<img');
+    }
+  });
+
+  it('keeps WebP images on the native <img> path', () => {
+    const html = md.parse('![pic](/tmp/pic.webp)') as string;
+    expect(html).toContain('<img class="md-img" src="/tmp/pic.webp"');
+    expect(html).not.toContain('md-lottie');
+  });
+
   it('keeps scheme-less relative / protocol-relative images (no regression)', () => {
     const rel = md.parse('![local](/img/arch.svg)') as string;
     expect(rel).toContain('class="md-img-wrap"');

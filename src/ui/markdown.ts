@@ -24,6 +24,7 @@ import { registerCustomCards, type CustomCardInput } from '../shared/presentatio
 import { recordFormValidation } from '../shared/formValidationFeedback';
 import { injectPreviewAssetLoader } from '../shared/previewAssets';
 import { assetUrlFor } from './assetUrl';
+import { isLottieSource, mountLottieNodes } from './lottiePlayer';
 import { issuePreviewCardToken } from './previewAssetBridge';
 export { assetUrlFor };
 export { stripToolCallXml } from './markdownCore';
@@ -612,8 +613,18 @@ renderer.image = (token: { href: string; title?: string | null; text: string }):
     return alt;
   }
   const title = token.title ? ` title="${attr(token.title)}"` : '';
+  if (isLottieSource(src)) return lottieImageHtml(src, alt);
   return `<span class="md-img-wrap" data-viewer="img"><img class="md-img" src="${attr(assetUrlFor(src))}" alt="${alt}"${title} loading="lazy" decoding="async" /></span>`;
 };
+
+// Lottie 动画（.lot / .lottie）不进 <img>（浏览器不会播），落一个占位节点，
+// 由 lottiePlayer 在 DOM 入树后按需拉取并挂播放器。src 保持原样（本机绝对
+// 路径或 URL），解析与读取都在播放器里按运行环境处理。
+function lottieImageHtml(src: string, alt: string): string {
+  return `<span class="md-img-wrap md-lottie-wrap">`
+    + `<span class="md-lottie" data-lottie-src="${attr(src)}" role="img" aria-label="${alt}"></span>`
+    + `</span>`;
+}
 
 // Links are allowed through but restricted to http(s)/mailto/# and forced to
 // open in a new tab with noopener. A regular function (not arrow) so `this` is
@@ -3162,10 +3173,22 @@ function adoptPreservedDiagramSlots(container: HTMLElement, preserved: Preserved
  *  cache, so the flash was a full repaint. Wrappers with a non-empty img src
  *  are matched by src and moved back wholesale, keeping the decoded bitmap and
  *  the double-click viewer binding; unmatched ones render fresh as usual. */
+/** Both plain images and Lottie wraps participate in live adoption: a Lottie
+ *  wrap carries a mounted SVG player, and re-creating it on completion would
+ *  restart the animation from frame 0 (visible flicker). */
+function liveImageWrapKey(el: HTMLElement): string {
+  const raw = el.querySelector('img')?.getAttribute('src') ?? '';
+  if (raw) return raw;
+  const lottieSrc = el.getAttribute('data-lottie-src')
+    ?? el.querySelector('.md-lottie')?.getAttribute('data-lottie-src')
+    ?? '';
+  return lottieSrc ? `lottie:${lottieSrc}` : '';
+}
+
 function preserveLiveImageWraps(container: HTMLElement): PreservedSlot[] {
   const preserved: PreservedSlot[] = [];
   for (const el of Array.from(container.querySelectorAll<HTMLElement>('.md-img-wrap'))) {
-    const src = el.querySelector('img')?.getAttribute('src') ?? '';
+    const src = liveImageWrapKey(el);
     if (!src) continue;
     preserved.push({ raw: src, el });
   }
@@ -3181,7 +3204,7 @@ function adoptPreservedImageWraps(container: HTMLElement, preserved: PreservedSl
     else queue.set(p.raw, [p.el]);
   }
   for (const wrap of Array.from(container.querySelectorAll<HTMLElement>('.md-img-wrap'))) {
-    const src = wrap.querySelector('img')?.getAttribute('src') ?? '';
+    const src = liveImageWrapKey(wrap);
     const candidate = queue.get(src)?.shift();
     if (!candidate) continue;
     wrap.replaceWith(candidate);
@@ -3901,6 +3924,7 @@ async function renderMarkdownInner(
     bindVectorPopup(container);
     bindPaintPopup(container);
     bindMdImagePopup(container);
+    mountLottieNodes(container);
   });
 
   // 6) Add copy + save buttons to code blocks.
@@ -4029,6 +4053,7 @@ streamRenderer.image = (token: { href: string; title?: string | null; text: stri
   const alt = esc(token.text ?? '');
   if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^(https?:|data:|blob:)/i.test(src)) return alt;
   const title = token.title ? ` title="${attr(token.title)}"` : '';
+  if (isLottieSource(src)) return lottieImageHtml(src, alt);
   return `<span class="md-img-wrap" data-viewer="img"><img class="md-img" src="${attr(assetUrlFor(src))}" alt="${alt}"${title} loading="lazy" decoding="async" /></span>`;
 };
 const mdStream = new Marked({ gfm: true, breaks: true, renderer: streamRenderer });
@@ -4619,6 +4644,7 @@ function diffStreaming(container: HTMLElement, text: string): void {
   bindMapControls(container);
   bindHtmlControls(container);
   bindDiagramControls(container);
+  mountLottieNodes(container);
 }
 
 /**

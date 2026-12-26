@@ -23,6 +23,8 @@
 // unit-testable without a DOM.
 
 import { resolvePathForOpen, openPathLink } from './pathLink';
+import { assetUrlFor } from './assetUrl';
+import { mountLottie } from './lottiePlayer';
 import { isTauriRuntime, tauriInvoke } from '../shared/tauri';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { showToast as toast } from '../shared/toast';
@@ -114,7 +116,7 @@ const CARD_FRIENDLY_EXTENSIONS = new Set([
 ]);
 
 const FINAL_DELIVERABLE_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'avif', 'heic',
+  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'avif', 'heic', 'lot', 'lottie',
   'md', 'markdown', 'txt', 'pdf', 'doc', 'docx', 'rtf', 'odt', 'tex', 'org',
   'ppt', 'pptx', 'odp', 'xls', 'xlsx', 'ods', 'csv', 'tsv', 'html', 'htm',
 ]);
@@ -406,7 +408,7 @@ export function fileIconMeta(path: string): { svg: string; cls: string } {
   const leaf = path.split(/[\\/]+/).pop() ?? '';
   const dot = leaf.lastIndexOf('.');
   const ext = dot > 0 ? leaf.slice(dot + 1).toLowerCase() : '';
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp', 'avif', 'heic'].includes(ext)) return { svg: IMAGE_ICON, cls: 'artifact-icon-img' };
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp', 'avif', 'heic', 'lot', 'lottie'].includes(ext)) return { svg: IMAGE_ICON, cls: 'artifact-icon-img' };
   if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'json', 'css', 'scss', 'sass', 'html', 'htm', 'py', 'rs', 'go', 'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cs', 'rb', 'php', 'sh', 'bash', 'zsh', 'zig', 'swift', 'vue', 'svelte'].includes(ext)) return { svg: CODE_ICON, cls: 'artifact-icon-code' };
   if (['md', 'markdown', 'txt', 'pdf', 'doc', 'docx', 'rtf', 'tex', 'org'].includes(ext)) return { svg: DOC_ICON, cls: 'artifact-icon-doc' };
   if (['csv', 'tsv', 'xlsx', 'xls', 'sql', 'db', 'sqlite', 'parquet'].includes(ext)) return { svg: DATA_ICON, cls: 'artifact-icon-data' };
@@ -422,18 +424,48 @@ function splitNamePath(path: string): { name: string; rest: string } {
   return { name: trimmed.slice(idx + 1), rest: trimmed.slice(0, idx + 1) };
 }
 
+/** Raster formats the chat preview can show straight through an <img> — the
+ *  WebView decodes WebP natively, so no conversion is needed. */
+const RASTER_PREVIEW_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico']);
+const LOTTIE_PREVIEW_EXTENSIONS = new Set(['lot', 'lottie']);
+
+/** True when a model-written file gets an inline thumbnail in its artifact card. */
+export function hasInlineArtifactPreview(path: string): boolean {
+  const ext = artifactExtension(path);
+  return ext === 'svg' || RASTER_PREVIEW_EXTENSIONS.has(ext) || LOTTIE_PREVIEW_EXTENSIONS.has(ext);
+}
+
 /**
- * Best-effort inline preview for a model-written .svg picture: read the file
- * and render it as a thumbnail inside the card, so even when the model saves a
- * picture with write_file (instead of emitting a ```svg block) the user still
- * sees the image in the chat. Safe by construction — the SVG is rendered
- * through an <img> data URL, which never executes scripts.
+ * Best-effort inline preview for a model-written picture: SVG (rendered via an
+ * <img> data URL so scripts never run), raster images including WebP (loaded
+ * through asset://), and Lottie animations (.lot / .lottie played by
+ * lottiePlayer). The clickable card still works when preview fails.
  */
-async function previewSvgArtifact(path: string, card: HTMLElement): Promise<void> {
+async function previewArtifact(path: string, card: HTMLElement, ext: string): Promise<void> {
   const resolved = resolvePathForOpen(path);
   if (!resolved) return;
   const isAbsolute = resolved.startsWith('/') || resolved.startsWith('~') || /^[A-Za-z]:[\\/]/.test(resolved);
   if (!isAbsolute) return;
+  const preview = document.createElement('span');
+  preview.className = 'artifact-card-preview';
+  if (LOTTIE_PREVIEW_EXTENSIONS.has(ext)) {
+    const host = document.createElement('span');
+    host.className = 'md-lottie';
+    preview.appendChild(host);
+    card.insertBefore(preview, card.firstChild);
+    void mountLottie(host, resolved);
+    return;
+  }
+  if (RASTER_PREVIEW_EXTENSIONS.has(ext)) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.src = assetUrlFor(resolved);
+    preview.appendChild(img);
+    card.insertBefore(preview, card.firstChild);
+    return;
+  }
   const idx = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'));
   if (idx <= 0) return;
   const workspace = resolved.slice(0, idx);
@@ -443,8 +475,6 @@ async function previewSvgArtifact(path: string, card: HTMLElement): Promise<void
     const bytes = new TextEncoder().encode(content);
     let bin = '';
     for (const b of bytes) bin += String.fromCharCode(b);
-    const preview = document.createElement('span');
-    preview.className = 'artifact-card-preview';
     const img = document.createElement('img');
     img.alt = '';
     img.src = `data:image/svg+xml;base64,${btoa(bin)}`;
@@ -495,11 +525,11 @@ function createArtifactCard(item: ArtifactItem, workspace?: string): HTMLButtonE
   kindEl.textContent = artifactKindLabel(path);
   actionEl.textContent = t('artifacts.openAction');
   card.addEventListener('click', () => openPathLink(path, workspace));
-  // Inline preview for model-written .svg pictures (the write_file fallback
-  // path) so the image still renders in the chat even when the model chose to
-  // save a file instead of emitting a ```svg block.
-  if (artifactExtension(path) === 'svg' && isTauriRuntime()) {
-    void previewSvgArtifact(path, card);
+  // Inline preview for model-written pictures/animation files (the write_file
+  // fallback path) so the media still renders in the chat even when the model
+  // chose to save a file instead of emitting a fence.
+  if (hasInlineArtifactPreview(path) && isTauriRuntime()) {
+    void previewArtifact(path, card, artifactExtension(path));
   }
   return card;
 }

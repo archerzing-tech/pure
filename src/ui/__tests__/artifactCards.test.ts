@@ -1,6 +1,6 @@
 // src/ui/__tests__/artifactCards.test.ts
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { planArtifactDisplay, isIntermediateArtifact, isDataDumpPair, artifactKindLabel, fileIconMeta, MAX_FILE_CARDS, isCardFriendlyArtifact, computeProjectDir, type ArtifactItem } from '../artifactCards';
+import { planArtifactDisplay, isIntermediateArtifact, isDataDumpPair, artifactKindLabel, fileIconMeta, MAX_FILE_CARDS, isCardFriendlyArtifact, computeProjectDir, hasInlineArtifactPreview, type ArtifactItem } from '../artifactCards';
 import { setPathLinkWorkspace } from '../pathLink';
 
 describe('planArtifactDisplay', () => {
@@ -177,6 +177,18 @@ describe('isCardFriendlyArtifact', () => {
     expect(isCardFriendlyArtifact('slides.pptx')).toBe(true);
     expect(isCardFriendlyArtifact('src/main.ts')).toBe(false);
     expect(isCardFriendlyArtifact('package.json')).toBe(false);
+  });
+});
+
+describe('artifact media previews', () => {
+  it('previews Lottie and WebP deliverables inline', () => {
+    expect(hasInlineArtifactPreview('anim.lot')).toBe(true);
+    expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(true);
+    expect(hasInlineArtifactPreview('pic.webp')).toBe(true);
+    expect(hasInlineArtifactPreview('pic.svg')).toBe(true);
+    expect(hasInlineArtifactPreview('notes.txt')).toBe(false);
+    const items = [{ path: 'anim.lot' }];
+    expect(planArtifactDisplay(items)).toEqual({ mode: 'files', items });
   });
 });
 

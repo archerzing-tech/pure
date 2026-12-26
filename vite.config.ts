@@ -22,6 +22,7 @@ const LAZY_DIAGRAM_DEPS = [
   '@plantuml/core/themes.js',
   '@plantuml/core/emoji.js',
   '@plantuml/core/openiconic.js',
+  'lottie-web/build/player/lottie_light',
 ];
 
 const require = createRequire(import.meta.url);
@@ -282,6 +283,7 @@ export default defineConfig({
           }
           if (normalizedId.includes('/@mermaid-js/parser/')) return 'mermaid-parser';
           if (normalizedId.includes('/onnxruntime-web/')) return 'onnxruntime-web';
+          if (normalizedId.includes('/lottie-web/')) return 'lottie-vendor';
           if (normalizedId.includes('/katex/')) return 'katex';
           if (normalizedId.includes('/highlight.js/')) return 'highlight';
           return undefined;

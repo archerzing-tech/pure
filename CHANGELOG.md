@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.4
+
+**对话内支持 Lottie 矢量动画（`.lot` / `.lottie`）与 WebP 图片显示**
+
+模型在回复里输出 Lottie 动画文件，或用 `write_file` 把动画写到工作区时，气泡里现在直接播放（此前只有破图或普通文件卡）。对话 Markdown 图片认 `.lot`（IANA 注册的 Lottie JSON 扩展名）与 `.lottie`（dotLottie zip 包），通过按需加载的 lottie-web SVG 播放器渲染，加载失败显示明确错误态；同一消息重渲染时保留正在播放的节点，不从头重播。文件卡预览扩展到 `.lot` / `.lottie` 动画和 WebP 等位图缩略图。
+
+本地动画优先走 asset 协议按字节读取（dotLottie 单文件包是 zip 二进制），取不到时回退到 `read_file` 读 JSON 文本；`tauri.conf.json` 的 `connect-src` 补上 `asset:` 放行。播放器与 dotLottie 解压只在首次需要时加载，不进首屏包；动画离开视口自动暂停，节点移除后销毁，长会话不留下后台 rAF。
+
+验证：`bun run typecheck`、相关单元测试（markdown / artifactCards / lottiePlayer）与 `bun run lint:conventions` 通过；在本机已安装的 macOS 应用中确认 `.lot`、dotLottie 动画与 WebP 图片在对话里正常显示。
+
 ## v4.14.3
 
 **收紧验证与只读判定；模型切换提醒 4 秒退场并可恢复；技能与 MCP 可更新；修复额外请求体、MCP 更新与设置草稿校验**

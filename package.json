@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.14.3",
+  "version": "4.14.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -88,6 +88,7 @@
     "jszip": "^3.10.1",
     "katex": "^0.19.0",
     "leaflet": "^1.9.4",
+    "lottie-web": "^5.13.0",
     "marked": "^18.0.7",
     "mermaid": "^12.2.0",
     "onnxruntime-web": "1.26.0-dev.20260416-b7804b056c",
