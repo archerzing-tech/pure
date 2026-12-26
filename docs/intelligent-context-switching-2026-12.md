@@ -221,4 +221,30 @@ CLI 同一个 `Harness` 跨回合复用：`setContextMode(mode, cap)` 在档位�
 | 同会话「只回复：THANKS」 | chat | **299** | 自动降回轻聊档；零工具；仅投影最近文本；落盘转录仍完整保留 9 条消息（含上一轮 toolCalls 与 tool 结果），未丢工作账 |
 | CLI 单次「只回复：OK」 | chat | **290** | 同源判据在 CLI 生效（`PURE_USAGE_REPORT=1`） |
 
-补充验证：同进程 CLI REPL 连续输入 `hello → 列出当前目录的文件，只回复 DONE → 谢谢`，轻聊→任务（调用 `list_files`）→轻聊三档切换行为正确；`bun run typecheck`、`bun run lint:conventions` 通过；全量 `bun test` 6692 pass / 4 skip / 0 fail。任务档 96k 封顶与超线压缩由单测覆盖（`HarnessContextMode.test.ts` / `ContextEngine.test.ts`），超长真机会话留待后续观察。
+补充验证：同进程 CLI REPL 连续输入 `hello → 列出当前目录的文件，只回复 DONE → 谢谢`，轻聊→任务（调用 `list_files`）→轻聊三档切换行为正确；`bun run typecheck`、`bun run lint:conventions` 通过；全量 `bun test` 6692 pass / 4 skip / 0 fail。任务档 96k 封顶与超线压缩由单测覆盖（`HarnessContextMode.test.ts` / `ContextEngine.test.ts`）。
+
+### 多轮超长会话观察（2026-12-26，CLI `--resume` 实机 12 轮）
+
+工作区临时目录 + Provider `WorkBuddy / hy4-flash-free`，每轮输入约 8k 估算 token 的长文（>200 字自动走 work 档；要求只回复 `OK-N`），逐轮 `--resume` 同一会话，`PURE_USAGE_REPORT=1` 读数：
+
+| 轮次 | provider `promptTokens` | 压缩摘要 | 备注 |
+|---:|---:|---|---|
+| 1 | 27,926 | 无 | 固定 system+tools ≈24k + 本轮长文 |
+| 2 | 39,328 | 无 | 历史累积 |
+| 3 | 50,730 | 无 | 历史累积 |
+| 4 | 62,132 | 无 | 接近触发区 |
+| 5 | **51,454** | 有（2,370 字符） | 首次压缩：prompt 回落，摘要生成 |
+| 6 | 62,857 | 有（2,370 字符） | 增长 |
+| 7 | **52,277** | 有（4,307 字符） | 再次压缩 |
+| 8 | 63,630 | 有（4,307 字符） | 增长 |
+| 9 | **51,805** | 有（3,267 字符） | 再次压缩 |
+| 10 | 63,108 | 有（3,267 字符） | 增长 |
+| 11 | **51,271** | 有（2,334 字符） | 再次压缩 |
+| 12 | 62,574 | 有（2,334 字符） | 增长 |
+
+观察结论：
+
+- **有界窗口生效**：超过触发区后 prompt token 呈锯齿稳定在 **约 51k–63.6k**，远低于 96k 封顶，更不再是 1M 窗口下的 85 万才压缩；12 轮全部正常回复 `OK-N`，未因压缩中断。
+- **压缩节奏**：第 5 轮起每约 2 轮触发一次 L2 摘要 + 驱逐；摘要体积稳定在 2.3k–4.3k 字符，保留窗口约 10–18 条消息。
+- **延迟代价**：压缩轮耗时 33–51s，非压缩轮约 3–5s；主要成本是 L2 摘要的非流式 LLM 调用（GUI 有闲时后台预压缩可隐藏，CLI 一次性 `--resume` 无 idle 槽）。另外该摘要调用目前不计入 `PURE_USAGE_REPORT` 的 turn usage 读数（只统计主线流式调用），后续如需精确成本账可单独补记。
+- 观察用临时会话与脚本不入库；该实验验证了「摘要 + 滑动窗口」在真实多轮长会话中的效果与代价。
