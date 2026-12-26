@@ -142,6 +142,11 @@ function segmentIsVerification(segment: string, depth = 0): boolean {
   return args.some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
 }
 
+/** 剥掉 shell 循环外壳（`for … do … done`），供绿门/引擎共用同一判据。 */
+export function unwrapShellLoops(command: string): string {
+  return unwrapShellWrappers(command);
+}
+
 export function isVerificationScriptCommand(command: string): boolean {
   // 先按命令分隔符切段（cd 前缀、管道、分号、&& 都可能包住真正的验证命令），
   // 任一段认出「运行时跑一个 verify/e2e/... 脚本」就算。2026-12-25 复测：旧实现
