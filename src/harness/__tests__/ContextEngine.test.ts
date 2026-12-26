@@ -1224,14 +1224,14 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     const schedule = engine.suggestCompaction(msgs);
     expect(schedule.action).toBe('compact-now');
     expect(schedule.reason).toBe('cache-cold');
-    expect(schedule.triggerTokens).toBe(100_000);
-    expect(schedule.targetTokens).toBe(70_000);
+    expect(schedule.triggerTokens).toBe(60_000);
+    expect(schedule.targetTokens).toBe(42_000);
 
     const result = await engine.compactBeforeSend(msgs, schedule);
     expect(result.compacted).toBe(true);
     expect(result.messages.length).toBeLessThan(msgs.length);
     expect(result.evictedMessages).toBeGreaterThan(0);
-    expect(result.estimatedTokens).toBeLessThanOrEqual(70_000);
+    expect(result.estimatedTokens).toBeLessThanOrEqual(42_000);
     // 压完换代，旧代 0% 命中样本不再让下一发继续触发冷水位。
     expect(engine.suggestCompaction(result.messages).action).toBe('none');
   });

@@ -3206,3 +3206,12 @@ describe('mcpContentText：MCP 工具结果的可读正文', () => {
     expect(mcpContentText({ content: [{ type: 'image', data: 'AAA' }] })).toBe('{"content":[{"type":"image","data":"AAA"}]}');
   });
 });
+
+describe('REFLECT 后台适配器轻档（2026-12-26 真机反思长思考判例）', () => {
+  const src = readFileSync(new URL('../chat.ts', import.meta.url), 'utf8');
+  it('始终建 REFLECT 轻档适配器：关思考 + 低档推理 + 短输出上限', () => {
+    expect(src).toMatch(/phaseAdapters\.set\('REFLECT', createLLMAdapter\(/);
+    expect(src).toMatch(/disableThinking: true, reasoningEffort: 'low', maxTokens: REFLECTION_MAX_TOKENS/);
+    expect(src).toContain("import { REFLECTION_MAX_TOKENS } from '../harness/LessonReflector';");
+  });
+});

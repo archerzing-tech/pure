@@ -95,12 +95,29 @@ const READ_ONLY_REQUEST_PATTERNS = [
   /不改(?:任何)?(?:文件|代码|工作区|项目)/,
   /仅(?:运行|执行|检查|查看|测试)/,
   /只(?:运行|执行|检查|查看|跑)(?:测试|一下|一遍)?/,
+  // 命令保真约束（2026-12-26 真机判例）：用户要求「只执行一条命令，不要改写」
+  // 是只读执行意图，不是让模型改文件；不能被「改写」里的动作字误判成施工请求。
+  /原样(?:执行|运行)/,
+  /(?:不要|别|请勿|无需|不用)\s*(?:改写|篡改)\s*(?:这?条|该|上述|原)?\s*(?:命令|指令|命令行)/,
+  /(?:不要|别|请勿)\s*(?:改写|篡改)(?=[，,。.！!；;：:\s]|$)/,
   /\bread[\s-]?only\b/i,
   /\b(?:only|just)\s+(?:run|execute|check|read|inspect)\b/i,
+  /\b(?:do\s+not|don'?t)\s+(?:rewrite|modify|change)\s+(?:the\s+|this\s+)?command\b/i,
+  /\b(?:run|execute)\s+(?:this|the)\s+command\s+(?:verbatim|as[- ]is|exactly|unchanged)\b/i,
   // 英文同款：negation 后面跟的宾语必须是整体对象；「do not modify tests, but fix …」
   // 的宾语是 tests，不是整体只读，不命中。
   /\b(?:do\s+not|don'?t|without)\s+(?:modify|modifying|change|changing|edit|editing|write|writing)\s+(?:any\s+)?(?:files?|code|the\s+code|the\s+workspace|the\s+project|anything|changes?)\b/i,
   /\bno\s+(?:changes?|edits?|modifications?)\b/i,
+];
+
+/** 命令保真短语：只约束「怎么执行命令」，不表示要改工作区——判残留施工
+ *  动作前先剥掉，否则「不要改写」的「改」会把只读请求误判回施工。 */
+const COMMAND_FIDELITY_PATTERNS = [
+  /(?:不要|别|请勿|无需|不用)\s*(?:改写|篡改|修改|更改|改动|重写)\s*(?:这?条|该|上述|刚才的|原)?\s*(?:命令|指令|命令行)/g,
+  /(?:原样|照原样|一字不改地?)\s*(?:执行|运行|跑)/g,
+  /(?:不要|别|请勿|无需|不用)\s*(?:改写|篡改)(?=[，,。.！!；;：:\s]|$)/g,
+  /\b(?:do\s+not|don'?t)\s+(?:rewrite|modify|change)\s+(?:the\s+|this\s+)?command\b/gi,
+  /\b(?:run|execute)\s+(?:this|the)\s+command\s+(?:verbatim|as[- ]is|exactly|unchanged)\b/gi,
 ];
 
 /** 只读片段挖掉后，剩余文本里仍出现这些施工动作词 → 整句还有其它动手诉求
@@ -114,6 +131,7 @@ function stripReadOnlyPhrases(text: string): string {
     const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
     out = out.replace(g, ' ');
   }
+  for (const g of COMMAND_FIDELITY_PATTERNS) out = out.replace(g, ' ');
   return out.replace(/\s+/g, ' ').trim();
 }
 

@@ -335,6 +335,70 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
   return normalizedSegments.join(' && ');
 }
 
+/** 循环头里的迭代次数（`for i in 1 2 3` = 3；`seq 1 3` / `{1..3}` 同样认）。
+ *  while 不知道次数，保守按 2 处理，避免它被当一次普通调用绕过重复计数。 */
+function shellLoopIterations(loopText: string): number {
+  const forMatch = /^for\s+\w+\s+in\s+([^;]+?)\s*;?\s*do\b/i.exec(loopText);
+  if (forMatch) {
+    const tokens = commandTokens(forMatch[1]!);
+    if (tokens.length > 1) return tokens.length;
+    const token = tokens[0] ?? '';
+    const brace = /^\{(\d+)\.\.(\d+)\}$/.exec(token);
+    if (brace) return Math.abs(Number(brace[2]) - Number(brace[1])) + 1;
+  }
+  const seq = /\bseq\s+(-?\d+)\s+(-?\d+)/i.exec(loopText);
+  if (seq) return Math.abs(Number(seq[2]) - Number(seq[1])) + 1;
+  if (/^while\b/i.test(loopText)) return 2;
+  return 1;
+}
+
+/** 一条验证命令里真正会跑几次验证。重复验证守卫按调用次数记账，不能把
+ *  `echo RUN1; node verify; echo RUN2; node verify` 或 `for i in 1 2 3` 当成
+ *  一次调用整体放行（2026-12-26 真机实测：单条命令串了三次都真跑了）。 */
+export function verificationInvocationSignatures(
+  command: string,
+  workdir?: string,
+  isProjectVerification: (command: string) => boolean = () => false,
+): string[] {
+  const visit = (raw: string, dir: string, depth: number): string[] => {
+    const stripped = stripHeredocBodies(raw).replace(/\r/g, ' ').trim();
+    if (!stripped) return [];
+    if (depth < 2) {
+      const loop = SHELL_LOOP.exec(stripped);
+      if (loop) {
+        const inner = visit(stripLoopBody(loop[1]!), dir, depth + 1);
+        if (inner.length === 0) return [];
+        const count = Math.max(1, shellLoopIterations(stripped));
+        const repeated: string[] = [];
+        for (let i = 0; i < count; i++) repeated.push(...inner);
+        return repeated;
+      }
+      const wrapped = SHELL_WRAPPER_CALL.exec(stripped);
+      if (wrapped) return visit(stripWrappingQuotes(wrapped[1]!), dir, depth + 1);
+    }
+    const results: string[] = [];
+    let dirState = dir;
+    for (const piece of stripped.split(/\s*&&\s*|\s*;\s*|\r?\n/)) {
+      const segment = piece.trim();
+      if (!segment) continue;
+      const cd = /^(?:cd|pushd)\s+(.+)$/.exec(segment);
+      if (cd) {
+        const target = cd[1]!.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/\/+$/, '');
+        if (isAbsolutePath(target)) dirState = target;
+        else if (dirState) dirState = resolveRelative(dirState, target);
+        continue;
+      }
+      if (/^set\s+-o\s+pipefail$/.test(segment)) continue;
+      const normalized = normalizeCommand(segment);
+      if (!isProjectVerification(normalized) && !isVerificationScriptCommand(normalized)) continue;
+      const signature = normalizeVerificationCommand(segment, dirState);
+      if (signature) results.push(signature);
+    }
+    return results;
+  };
+  return visit(command, (workdir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, ''), 0);
+}
+
 /** 引号/转义之外的文本：引号里的 `>` 是字符串内容，不是重定向（
  *  `echo "a > b"` 曾被旧正则当成写文件）。 */
 function stripQuotedShellContent(text: string): string {
@@ -493,12 +557,12 @@ function toolBaseName(toolName: string): string {
   return toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
 }
 
-function verificationCommandOf(
+function verificationInvocationsOf(
   toolName: string,
   rawArgs: string | undefined,
   isProjectVerification: (command: string) => boolean,
-): string {
-  if (toolBaseName(toolName) !== 'execute_command' || !rawArgs) return '';
+): string[] {
+  if (toolBaseName(toolName) !== 'execute_command' || !rawArgs) return [];
   let command = '';
   let workdir: string | undefined;
   try {
@@ -507,12 +571,28 @@ function verificationCommandOf(
     if (typeof parsed.workdir === 'string') workdir = parsed.workdir;
     else if (typeof parsed.cwd === 'string') workdir = parsed.cwd;
   } catch {
-    return '';
+    return [];
   }
-  if (!command.trim()) return '';
+  if (!command.trim()) return [];
   const normalized = normalizeCommand(command);
-  if (!isProjectVerification(normalized) && !isVerificationScriptCommand(normalized)) return '';
-  return normalizeVerificationCommand(command, workdir);
+  if (!isProjectVerification(normalized) && !isVerificationScriptCommand(normalized)) return [];
+  const invocations = verificationInvocationSignatures(command, workdir, isProjectVerification);
+  if (invocations.length > 0) return invocations;
+  const fallback = normalizeVerificationCommand(command, workdir);
+  return fallback ? [fallback] : [];
+}
+
+/** 跨回合/复用账本的规范签名：同一脚本跑多次仍归到它自己的签名，换写法
+ *  （echo 包裹、管道尾巴）不会把「已通过」拆成另一条账。 */
+function verificationCommandOf(
+  toolName: string,
+  rawArgs: string | undefined,
+  isProjectVerification: (command: string) => boolean,
+): string {
+  const invocations = verificationInvocationsOf(toolName, rawArgs, isProjectVerification);
+  if (invocations.length === 0) return '';
+  const unique = [...new Set(invocations)];
+  return unique.length === 1 ? unique[0]! : unique.join(' && ');
 }
 
 /**
@@ -757,7 +837,10 @@ export function createVerificationReuseGuard(
       }
     },
     hasPassed(command) {
-      return passed.has(normalizeVerificationCommand(command));
+      const invocations = verificationInvocationSignatures(command, '', () => false);
+      const unique = [...new Set(invocations)];
+      const key = unique.length === 1 ? unique[0]! : (invocations.length > 0 ? invocations.join(' && ') : normalizeVerificationCommand(command));
+      return passed.has(key);
     },
   };
 }
@@ -785,40 +868,59 @@ export function createRepeatVerificationGuard(
   const runs = new Map<string, number>();
   const refusals = new Map<string, number>();
 
-  const guardedCommand = (toolName: string, rawArgs: string | undefined): string =>
-    verificationCommandOf(toolName, rawArgs, isProjectVerification);
+  const guardedInvocations = (toolName: string, rawArgs: string | undefined): string[] =>
+    verificationInvocationsOf(toolName, rawArgs, isProjectVerification);
+
+  const countBySignature = (invocations: readonly string[]): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (const sig of invocations) counts.set(sig, (counts.get(sig) ?? 0) + 1);
+    return counts;
+  };
 
   return {
     judge(toolName, rawArgs) {
-      const command = guardedCommand(toolName, rawArgs);
-      if (!command) return { refuse: false, message: '' };
-      const count = runs.get(command) ?? 0;
-      if (count < maxRuns) return { refuse: false, message: '' };
-      const refused = refusals.get(command) ?? 0;
+      const invocations = guardedInvocations(toolName, rawArgs);
+      if (invocations.length === 0) return { refuse: false, message: '' };
+      const counts = countBySignature(invocations);
+      const key = [...counts.keys()].sort().map((sig) => `${sig}*${counts.get(sig)}`).join(' && ');
+      let over: { sig: string; count: number; batch: number } | null = null;
+      for (const [sig, batch] of counts) {
+        const count = runs.get(sig) ?? 0;
+        if (count + batch > maxRuns) {
+          over = { sig, count, batch };
+          break;
+        }
+      }
+      if (!over) return { refuse: false, message: '' };
+      const refused = refusals.get(key) ?? 0;
       if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
-        // 模型坚持要跑：放行一次并清计数，避免把回合钉死在拒绝循环里。
-        runs.set(command, 0);
-        refusals.set(command, 0);
+        for (const sig of counts.keys()) runs.set(sig, 0);
+        refusals.set(key, 0);
         return { refuse: false, message: '' };
       }
-      refusals.set(command, refused + 1);
-      const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
+      refusals.set(key, refused + 1);
+      const shown = over.sig.length > 160 ? `${over.sig.slice(0, 157)}…` : over.sig;
+      const batchNote = over.batch > 1
+        ? `This single command asks to run it ${over.batch} times at once. `
+        : '';
       return {
         refuse: true,
-        message: `Refused: \`${shown}\` already ran ${count} times this turn without any code change in between — it will not produce a different result. Fix the root cause (edit the code) first, then re-run once; if it already passes, stop and hand the work over with what you have.`,
+        message: `Refused: ${batchNote}\`${shown}\` already ran ${over.count} times this turn without any code change in between — it will not produce a different result. Run it once; if it already passes, stop and hand the work over with what you have.`,
       };
     },
     observe(toolName, rawArgs) {
-      const command = guardedCommand(toolName, rawArgs);
-      if (!command) return;
-      runs.set(command, (runs.get(command) ?? 0) + 1);
+      for (const sig of guardedInvocations(toolName, rawArgs)) {
+        runs.set(sig, (runs.get(sig) ?? 0) + 1);
+      }
     },
     invalidate() {
       runs.clear();
       refusals.clear();
     },
     runCount(command) {
-      return runs.get(normalizeVerificationCommand(command)) ?? 0;
+      const signatures = verificationInvocationSignatures(command, '', isProjectVerification);
+      if (signatures.length === 0) return runs.get(normalizeVerificationCommand(command)) ?? 0;
+      return signatures.reduce((sum, sig) => sum + (runs.get(sig) ?? 0), 0);
     },
   };
 }

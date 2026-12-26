@@ -69,6 +69,9 @@ describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工
       'read-only check: run the test suite',
       'just run the tests without changing anything',
       'no changes needed, only check the test output',
+      '只执行一条命令，不要改写：node -e "console.log(1)" 2>&1 | tail -5',
+      '原样执行这条命令，不要改写',
+      'run this command verbatim, do not rewrite it',
     ]) {
       expect(isReadOnlyRequest(prompt)).toBe(true);
     }
@@ -85,6 +88,7 @@ describe('isReadOnlyRequest — 只读验证任务不被落定核查逼着改工
       '不要改代码，帮我写个新文件',
       '只运行测试，把失败修了',
       'read-only check, but fix the failing test first',
+      '只执行命令，然后修好失败的测试',
     ]) {
       expect(isReadOnlyRequest(prompt)).toBe(false);
     }

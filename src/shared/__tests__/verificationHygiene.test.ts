@@ -15,6 +15,7 @@ import {
   judgeVerificationLocation,
   shouldReuseVerification,
   normalizeVerificationCommand,
+  verificationInvocationSignatures,
   suggestVerificationScriptPath,
 } from '../verificationHygiene';
 
@@ -323,6 +324,37 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     guard.observe('execute_command', args(`bash -c "node ${abs}"`));
     expect(guard.runCount(`sh -c 'node ${abs}'`)).toBe(2);
     expect(guard.judge('execute_command', args(`sh -c 'node ${abs}'`)).refuse).toBe(true);
+  });
+
+  it('单条 shell 命令里串多次验证按调用次数计数：echo 串联与 for 循环都不能整体放行（2026-12-26 真机）', () => {
+    const chained = `echo '=== RUN 1 ==='; node game/verify.js; echo "EXIT=$?"; echo '=== RUN 2 ==='; node game/verify.js; echo "EXIT=$?"; echo '=== RUN 3 ==='; node game/verify.js`;
+    expect(verificationInvocationSignatures(chained, '/ws')).toEqual([
+      'node /ws/game/verify.js',
+      'node /ws/game/verify.js',
+      'node /ws/game/verify.js',
+    ]);
+    const guard = createRepeatVerificationGuard(() => false);
+    const raw = JSON.stringify({ command: chained, workdir: '/ws' });
+    const decision = guard.judge('execute_command', raw);
+    expect(decision.refuse).toBe(true);
+    expect(decision.message).toContain('3 times at once');
+    // 单次包装写法仍算一次，正常放行；执行后计数为一。
+    const single = JSON.stringify({ command: `echo READY; node game/verify.js 2>&1 | tail -5`, workdir: '/ws' });
+    expect(guard.judge('execute_command', single).refuse).toBe(false);
+    guard.observe('execute_command', single);
+    expect(guard.runCount('node /ws/game/verify.js')).toBe(1);
+    const loop = JSON.stringify({ command: 'for i in 1 2 3; do node game/verify.js; done', workdir: '/ws' });
+    expect(verificationInvocationSignatures(JSON.parse(loop).command, '/ws')).toHaveLength(3);
+    expect(guard.judge('execute_command', loop).refuse).toBe(true);
+  });
+
+  it('复用的规范签名把 echo 串联/循环都归到被跑的验证脚本本身', () => {
+    const reuse = createVerificationReuseGuard(() => false);
+    reuse.noteResult('execute_command', JSON.stringify({ command: 'node game/verify.js', workdir: '/ws' }), true);
+    const chained = JSON.stringify({ command: `echo RUN1; node game/verify.js; echo RUN2; node game/verify.js; echo RUN3; node game/verify.js`, workdir: '/ws' });
+    expect(reuse.judge('execute_command', chained).refuse).toBe(true);
+    expect(reuse.judge('execute_command', JSON.stringify({ command: 'for i in 1 2 3; do node game/verify.js; done', workdir: '/ws' })).refuse).toBe(true);
+    expect(reuse.hasPassed('node /ws/game/verify.js')).toBe(true);
   });
 
   it('重复守卫按归一化签名计数：换写法不绕过', () => {

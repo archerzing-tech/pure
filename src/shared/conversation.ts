@@ -43,24 +43,41 @@ export function mergeTranscriptWithTurn(
 }
 
 /**
- * 同一回合里模型复读同一条终态回复（2026-12-25 复测第 2 项判例：只读回合被
- * completion_audit 提醒后再答一次 ROUND7-OK，界面与存档出现两份）：相邻
- * assistant 文本完全相同、中间只隔着 internal user 提醒（没有工具消息或新的
- * 真实用户请求）时只保留第一条。
+ * 同一回合里模型对内部提醒的多次终态回复折叠（2026-12-25/26 复测判例）：
+ * completion_audit 等 internal user 提醒后模型会再答一次；旧规则只折叠逐字
+ * 相同的回复，措辞一变仍会在 UI 与存档留下多份终态答复。规则收紧为：
+ * 两个无工具的 assistant 文本之间只隔着 internal user 提醒（没有工具消息或
+ * 新的真实用户请求）时，只保留最新一份——旧回复连同中间提醒一起丢掉。
+ * 相邻且逐字相同的重复仍按原语义跳过（连内部提醒也不需要保留）。
  */
 export function collapseDuplicateAssistantReplies(messages: Message[]): Message[] {
   const out: Message[] = [];
   let lastAssistantText = '';
+  let lastPlainIndex = -1;
   let barrierSinceAssistant = false;
+  let internalSinceLastPlain = 0;
   for (const message of messages) {
     if (message.role === 'assistant') {
       const text = (message.content ?? '').trim();
       const isPlainText = text.length > 0 && !(message.toolCalls?.length);
-      if (isPlainText && lastAssistantText && !barrierSinceAssistant && text === lastAssistantText) {
-        continue;
+      if (isPlainText && lastPlainIndex >= 0 && !barrierSinceAssistant
+        && (text === lastAssistantText || internalSinceLastPlain > 0)) {
+        if (text === lastAssistantText && internalSinceLastPlain === 0) {
+          continue;
+        }
+        // 删掉上一份终态回复及夹在中间的 internal 提醒，保留最新这份。
+        out.splice(lastPlainIndex);
       }
       out.push(message);
-      lastAssistantText = isPlainText ? text : '';
+      if (isPlainText) {
+        lastPlainIndex = out.length - 1;
+        lastAssistantText = text;
+        internalSinceLastPlain = 0;
+      } else {
+        lastPlainIndex = -1;
+        lastAssistantText = '';
+        internalSinceLastPlain = 0;
+      }
       barrierSinceAssistant = false;
       continue;
     }
@@ -68,10 +85,16 @@ export function collapseDuplicateAssistantReplies(messages: Message[]): Message[
       if (!message.internal) {
         barrierSinceAssistant = true;
         lastAssistantText = '';
+        lastPlainIndex = -1;
+        internalSinceLastPlain = 0;
+      } else if (lastPlainIndex >= 0 && !barrierSinceAssistant) {
+        internalSinceLastPlain += 1;
       }
     } else if (message.role === 'tool' || message.role === 'system') {
       barrierSinceAssistant = true;
       lastAssistantText = '';
+      lastPlainIndex = -1;
+      internalSinceLastPlain = 0;
     }
     out.push(message);
   }

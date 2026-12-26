@@ -63,6 +63,7 @@ import { formatInteractionOutcome, normalizeInteractionRequest, normalizePresent
 import { askUserCard } from './interactionCard';
 import { failureHistoryFromMemories } from '../engine/FailurePolicy';
 import { ContextEngine, estimateTokens, type ContextCompactionResult, type ContextRehydrationConfig } from '../harness/ContextEngine';
+import { REFLECTION_MAX_TOKENS } from '../harness/LessonReflector';
 import { isGitMutationCommand, Tags, BUILT_IN_TOOLS } from '../coding-agent/ToolRegistry';
 import { IMAGE_GEN_TOOL_DEF } from '../shared/toolDefs';
 import type { BranchRawFilePort } from '../shared/branchOverlayPort';
@@ -1264,7 +1265,7 @@ export function isLightShapedTurn(
 // persona overlay and runs its A/B gate on the SAME provider/adapter pipeline.
 export function createLLMAdapter(
   config: ReturnType<typeof loadConfig>,
-  opts: { disableThinking?: boolean; reasoningEffort?: ReasoningEffortSetting; journalSessionId?: string } = {},
+  opts: { disableThinking?: boolean; reasoningEffort?: ReasoningEffortSetting; journalSessionId?: string; maxTokens?: number } = {},
 ): LLMAdapter {
   if (!config) {
     throw new Error('No configuration');
@@ -1283,7 +1284,7 @@ export function createLLMAdapter(
   // generating a full HTML animation) exhaust the budget on thinking and the
   // visible answer comes back EMPTY → verify failure → retry loop. Give
   // DeepSeek a larger budget; Qwen/GLM/custom keep the shared default.
-  const maxTokens = resolvePromptBudget(
+  const maxTokens = opts.maxTokens ?? resolvePromptBudget(
     promptBudgetForProvider(customs, config.provider, model, config.providerOverrides, config.capabilityProbes),
   ).outputReserveTokens;
   const builtinOverride = providerOverrideFor(config.providerOverrides, config.provider);
@@ -5916,15 +5917,21 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       const phaseOverrides = phaseModelOverrides(config.phaseModels, config.model);
       const phaseAdapters = new Map<EngineLlmPhase, LLMAdapter>();
       for (const [phase, model] of Object.entries(phaseOverrides) as [EngineLlmPhase, string][]) {
+        if (phase === 'REFLECT') continue;
         // THINK 相位路由的适配器同样是主流思考流——同包计数；其余相位走
         // complete()（旁答/judge），与「嘴」无关。
         phaseAdapters.set(phase, phase === 'THINK'
           ? this.wrapThinkStream(createLLMAdapter({ ...config, model }, sessionEffort ? { reasoningEffort: sessionEffort } : {}))
           : createLLMAdapter({ ...config, model }, sessionEffort ? { reasoningEffort: sessionEffort } : {}));
       }
-      const llmFor = phaseAdapters.size > 0
-        ? (phase: EngineLlmPhase) => phaseAdapters.get(phase)
-        : undefined;
+      // 后台反思/旁答始终走轻档：关暗思考（支持的 provider）+ 低档推理 +
+      // 短输出上限；模型若仍长思考会被输出预算截断，按 Harness 契约回落模板
+      // lesson，不让后台调用吃掉几十 K reasoning（2026-12-26 真机判例）。
+      phaseAdapters.set('REFLECT', createLLMAdapter(
+        { ...config, model: phaseOverrides.REFLECT ?? config.model },
+        { disableThinking: true, reasoningEffort: 'low', maxTokens: REFLECTION_MAX_TOKENS },
+      ));
+      const llmFor = (phase: EngineLlmPhase) => phaseAdapters.get(phase);
       // 插话重构 — side-channel mid-run questions answer on the REFLECT-phase
       // (cheap) adapter when routing is on, else the main model.
       this.turnPhaseLlm = phaseAdapters.get('REFLECT');

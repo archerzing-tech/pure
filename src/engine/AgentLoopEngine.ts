@@ -94,6 +94,9 @@ const VERIFIER_TIMEOUT_MS = 60_000;
 // think-text → nudge → think-text loop; three chances is enough to recover a
 // premature stop, after which the turn genuinely ends.
 const MAX_GUARD_CONTINUES = 3;
+/** 落定核查每回合最多注入一次：模型已说明只读/无变更后不再连续追问，
+ *  避免 2026-12-26 真机判例里 4 次审计、9 个额外回合、33 万 prompt 的空转。 */
+const MAX_COMPLETION_AUDITS = 1;
 // 9.1 — how many times a failing send-phase request may be answered by an
 // aggressive recompaction + retry before the turn stops cleanly. Two attempts:
 // the aggressive pass clears old tool results and targets a safety margin
@@ -730,6 +733,7 @@ export class AgentLoopEngine {
     // continueGuard re-entries this run (plan-incomplete nudges), and
     // disconnected-tool-call recoveries (stream cut off mid tool call).
     let guardContinues = 0;
+    let completionAuditCount = 0;
     // 阶段 3 落定核查：当前任务段有没有真的改变过什么。只读工具与引擎拒绝不算
     // ——核查的是「动手类请求是否只交了文字」，不是碰了几次工具。续跑轮的历史
     // 段先算一遍（historySegmentActed），本轮内的真实执行由下面批次记账接续。
@@ -2957,10 +2961,12 @@ export class AgentLoopEngine {
       // 只读验证类请求（只读 / 不要修改 / only run）：完成标准是命令真跑过 +
       // 结果说话，不是改工作区；跳过核查，避免逼模型绕复用重跑（§7.7 第 2 项）。
       if (completionAuditEnabled() && auditCanAct && guardContinues < MAX_GUARD_CONTINUES
+        && completionAuditCount < MAX_COMPLETION_AUDITS
         && !runActed && content.trim() && !isReadOnlyRequest(auditRequest)
         && looksLikeActionRequest(auditRequest)) {
         const auditNote = renderCompletionAuditNudge();
         guardContinues++;
+        completionAuditCount++;
         messages.push({ role: 'user' as const, content: auditNote, internal: true });
         budget.addTokens(auditNote);
         turnCount++;

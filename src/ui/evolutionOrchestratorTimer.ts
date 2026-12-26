@@ -36,6 +36,7 @@ import { buildOverlayFlowDeps } from './overlayFlowHost';
 import { runPersonaOverlayFlow } from './personaOverlayFlow';
 import { createLLMAdapter } from './chat';
 import { reflectModelFor } from '../shared/phaseModels';
+import { REFLECTION_MAX_TOKENS } from '../harness/LessonReflector';
 import { mergeFoldWithLog, parseSessionEvents } from '../shared/sessionEventLog';
 
 /** 轮询节奏：每 10 分钟醒来看一眼（开关/忙碌/间隔都可能在变）。 */
@@ -200,7 +201,10 @@ async function buildGuiSleepTimeDeps(cfg: PureConfig): Promise<SleepTimeDeps> {
     listPendingSessions,
     loadSession,
     memory: memoryStore,
-    llm: reflectModel ? createLLMAdapter({ ...cfg, model: reflectModel }) : createLLMAdapter(cfg),
+    llm: createLLMAdapter(
+      { ...cfg, model: reflectModel ?? cfg.model },
+      { disableThinking: true, reasoningEffort: 'low', maxTokens: REFLECTION_MAX_TOKENS },
+    ),
     projectPath: host.getWorkspace(),
     // 生成角色也在可委派面内：这是唯一会自动写盘的观察者，不接就等于
     // 13.2 的数据只通到设置页的显示层，通不到真正会动手的那一半。

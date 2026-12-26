@@ -953,6 +953,73 @@ describe('AgentLoopEngine', () => {
       && (completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
   });
 
+  it('阶段 3 落定核查：只执行命令且不要改写按只读处理，不再追着模型问变更', async () => {
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          yield { type: 'content', content: '命令真实退出码是 3。' };
+          yield { type: 'done', content: '命令真实退出码是 3。', toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const prompt = '只执行一条命令，不要改写：node -e "console.log(1)" 2>&1 | tail -5';
+    const events = await collect(engine.run(
+      { sessionId: 's-command-readonly', systemPrompt: 'Code.', userPrompt: prompt, budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'ok', success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [WRITE_TOOL],
+        },
+        toolsDefs: [WRITE_TOOL],
+        userRequestText: prompt,
+      }),
+    ));
+    expect(round).toBe(1);
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed?.type === 'Completed'
+      && (completed.payload.messages ?? []).some((m) => m.content.includes('completion_audit'))).toBe(false);
+  });
+
+  it('阶段 3 落定核查：每回合最多注入一次，模型说明只读/无变更后不再循环追问', async () => {
+    const engine = new AgentLoopEngine();
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        round++;
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          const text = `这是第 ${round} 次只读说明，没有修改工作区。`;
+          yield { type: 'content', content: text };
+          yield { type: 'done', content: text, toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: '', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-audit-cap', systemPrompt: 'Code.', userPrompt: '帮我实现一个计数器', budget: STD_BUDGET },
+      baseCtx({
+        llm,
+        tools: {
+          execute: async (tc: ToolCall): Promise<ToolResult> => ({ id: tc.id, toolName: tc.function.name, result: 'written', success: true, duration: 1 }),
+          getMetadata: () => undefined,
+          getTools: () => [WRITE_TOOL],
+        },
+        toolsDefs: [WRITE_TOOL],
+      }),
+    ));
+    expect(round).toBe(2);
+    const completed = events.find((e) => e.type === 'Completed');
+    const auditCount = completed?.type === 'Completed'
+      ? (completed.payload.messages ?? []).filter((m) => m.content.includes('<completion_audit>')).length
+      : 0;
+    expect(auditCount).toBe(1);
+  });
+
   it('空工作区扫家目录被拦下：不执行 find，合成拒绝喂回模型（2026-12-25 复测第 3 项）', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL]);

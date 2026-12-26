@@ -164,6 +164,20 @@ describe('conversation history helpers', () => {
     expect(collapsed[1]).toEqual({ role: 'assistant', content: 'ROUND7-OK' });
   });
 
+  it('collapseDuplicateAssistantReplies：internal 提醒后措辞不同的重复终态回复只保留最新一份', () => {
+    const messages: Message[] = [
+      { role: 'user', content: '只执行一条命令，不要改写' },
+      { role: 'assistant', content: '这是只读检查，未修改任何文件。' },
+      { role: 'user', content: '<completion_audit>…</completion_audit>', internal: true },
+      { role: 'assistant', content: '这轮仍是只读收尾，没有改文件。' },
+    ];
+    const collapsed = collapseDuplicateAssistantReplies(messages);
+    expect(collapsed).toEqual([
+      { role: 'user', content: '只执行一条命令，不要改写' },
+      { role: 'assistant', content: '这轮仍是只读收尾，没有改文件。' },
+    ]);
+  });
+
   it('collapseDuplicateAssistantReplies：有工具调用或新用户请求时不误删', () => {
     const withTool: Message[] = [
       { role: 'assistant', content: 'OK' },

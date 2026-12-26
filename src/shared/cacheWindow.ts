@@ -63,15 +63,16 @@ export const DEFAULT_CACHE_WINDOW_CONFIG: CacheWindowConfig = {
   deferHeadroomRatio: 0.05,
   hardMarginTokens: 4_000,
   maxSamples: 12,
-  coldFloorTokens: 100_000,
+  coldFloorTokens: 60_000,
 };
 
-/** env 可覆盖（A/B 与回退用）；缺省 10 万 token，约等于 11 万/步判例的线。 */
+/** env 可覆盖（A/B 与回退用）；缺省 6 万 token：0% 命中会话在 6 万即压，
+ *  原 10 万线对几万 token 的单步上下文永远不触发（2026-12-26 真机实测）。 */
 export function coldCompactionFloorTokens(): number {
   const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_COLD_COMPACT_FLOOR_TOKENS;
-  if (raw === undefined) return 100_000;
+  if (raw === undefined) return 60_000;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 100_000;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 60_000;
 }
 
 export interface CacheWindowState {

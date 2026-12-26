@@ -473,6 +473,9 @@ export function shouldReflect(
 /** Reflection calls get the same wall-clock budget the HANDOVER phase gets —
  *  a hung provider must degrade to the template lesson, not hang the drain. */
 const REFLECTION_TIMEOUT_MS = 60_000;
+/** 反思只需要一份短 JSON：给输出预算硬上限，避免模型把几十 K 思考塞进后台调用
+ *  （2026-12-26 实测：22,484 字符 reasoning 才产出 1,420 字符 JSON）。 */
+export const REFLECTION_MAX_TOKENS = 2_048;
 
 /** One reflection round-trip: transcript → cheap model → validated lesson.
  *  REJECTS on transport failure / timeout (caller falls back to the template

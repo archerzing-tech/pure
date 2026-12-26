@@ -8,10 +8,13 @@ describe('reasoningNudge', () => {
     expect(nudge.takeNudge()).toBe('');
   });
 
-  it('越阈后给出带体量的处方', () => {
+  it('越阈后给出带体量的处方（8K 线）', () => {
     const nudge = createReasoningNudgeTracker();
-    nudge.noteRoundVolume(27_000);
-    const note = nudge.takeNudge();
+    nudge.noteRoundVolume(9_700);
+    expect(nudge.takeNudge()).toContain('9,700 characters');
+    const nudge2 = createReasoningNudgeTracker();
+    nudge2.noteRoundVolume(27_000);
+    const note = nudge2.takeNudge();
     expect(note).toContain('27,000 characters');
     expect(note).toContain('next concrete action');
   });
