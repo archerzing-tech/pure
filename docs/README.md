@@ -6,6 +6,7 @@
 
 | 文档 | 状态 | 一句话 |
 |---|---|---|
+| [intelligent-context-switching-2026-12.md](intelligent-context-switching-2026-12.md) | 设计稿（待评审，2026-12-26） | 智能上下文切换：轻聊/任务双档、同会话动态升降档、任务档有界窗口 + 摘要/滑动窗口；含实测依据、替代方案否决与分期验收 |
 | [decision-boundary-2026-11.md](decision-boundary-2026-11.md) | 铁律权威（v4.2.0 起） | 四分归属判据（模型决策/系统手脚/物理不变量/契约）+ 准入铁律 |
 | [framework-reform-2026-11.md](framework-reform-2026-11.md) | 当前框架权威 | 薄 harness 审计与四期规划：四期已落（2026-11-01）；提示词/形态判定/终态验收（≈4k tk）的唯一准确口径 |
 | [conversational-intelligence-upgrade.md](conversational-intelligence-upgrade.md) | 主线蓝图（1–4 期落；5–8 期候选，开工前需按决策边界重裁） | 对话智能八期：调度与止损分寸是后续候选 |
