@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'bun:test';
 import { Harness } from '../Harness';
-import { ContextEngine } from '../ContextEngine';
+import { ContextEngine, estimateTokens } from '../ContextEngine';
 import { createDefaultHarnessConfig } from '../../coding-agent/defaultHarnessConfig';
 import type {
   BudgetConfig,
@@ -189,6 +189,43 @@ describe('Harness 智能上下文档位', () => {
     // 更小的真实上限仍然生效。
     engine.configureBudget(30_000);
     expect(engine.inputWindowTokens()).toBe(30_000);
+  });
+
+  it('任务档 96k 封顶让摘要+滑动窗口在 ~82k 触发，而不是等 1M 窗口的 85 万', async () => {
+    const summaryLlm: LLMAdapter = {
+      stream: async function* () { yield { type: 'done' as const, content: '', toolCalls: [] }; },
+      complete: async () => ({ content: 'SUMMARY OF EVICTED WORK', toolCalls: [] }),
+    };
+    const buildLongHistory = (): Message[] => {
+      const messages: Message[] = [{ role: 'user', content: '继续完成项目' }];
+      // 用不可被 L1 微压缩清空的 assistant 正文撑到 85% 线之上，逼出真正的
+      // 驱逐 + L2 摘要 + 滑动窗口。
+      for (let i = 0; i < 22; i++) {
+        messages.push({ role: 'assistant', content: `阶段 ${i} 记录：${'工'.repeat(4_000)}` });
+      }
+      messages.push({ role: 'user', content: '继续下一步' });
+      return messages;
+    };
+    const messages = buildLongHistory();
+    const estimated = estimateTokens(messages);
+    // 构造在 96k 窗口 85% 线（≈82k）之上、但在 1M 窗口 85% 线（85 万）之下。
+    expect(estimated).toBeGreaterThan(82_000);
+    expect(estimated).toBeLessThan(200_000);
+
+    const uncapped = new ContextEngine({ maxMessages: 1000, maxTokens: 1_000_000, llm: summaryLlm });
+    uncapped.configureBudget(1_000_000);
+    expect(uncapped.suggestCompaction(messages).action).toBe('none');
+
+    const capped = new ContextEngine({ maxMessages: 1000, maxTokens: 1_000_000, llm: summaryLlm });
+    capped.setBudgetCap(96_000);
+    capped.configureBudget(1_000_000);
+    const schedule = capped.suggestCompaction(messages);
+    expect(schedule.action).toBe('compact-now');
+    const compacted = await capped.compactBeforeSend(messages, schedule);
+    expect(compacted.summarized).toBe(true);
+    expect(compacted.evictedMessages).toBeGreaterThan(0);
+    expect(compacted.messages.some(m => m.content?.includes('SUMMARY OF EVICTED WORK'))).toBe(true);
+    expect(compacted.estimatedTokens).toBeLessThanOrEqual(96_000);
   });
 
   it('默认 Harness 工厂支持 maxTokensCap', () => {
