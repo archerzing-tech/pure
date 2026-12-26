@@ -54,6 +54,9 @@ export interface DroppedFileRecord {
  * (800 characters — up to that the textarea handles it inline). */
 export const PASTE_FILE_THRESHOLD = 800;
 export const LONG_TEXT_MEMORY_FALLBACK_LIMIT = 4 * 1024 * 1024;
+/** 折叠态最多展示的附件 chip 数；再多就收进「+N」开关，避免输入框被撑高
+ *  （2026-12-26 用户反馈：一次贴入多个文档后输入窗口被撑得很大）。 */
+export const COLLAPSED_VISIBLE_CHIPS = 2;
 
 /** Images larger than this are rejected (bounds memory + the base64 IPC). */
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -362,6 +365,8 @@ export class PasteChipManager {
   private getWorkspace: () => string;
   private onChanged: () => void;
   private pendingReads = new Set<Promise<void>>();
+  /** 超过折叠上限时的展开态（点击「+N」切换；clear/移除到上限内复位）。 */
+  private expanded = false;
 
   constructor(getSessionId: () => string, onChanged: () => void = () => {}, getWorkspace: () => string = () => '') {
     this.getSessionId = getSessionId;
@@ -374,6 +379,19 @@ export class PasteChipManager {
     if (this.hosts.has(host)) return;
     const row = document.createElement('div');
     row.className = 'paste-chips';
+    const list = document.createElement('div');
+    list.className = 'paste-chips-list';
+    row.appendChild(list);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'paste-chips-toggle';
+    toggle.hidden = true;
+    toggle.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.expanded = !this.expanded;
+      this.render();
+    });
+    row.appendChild(toggle);
     host.insertBefore(row, host.firstChild);
     this.hosts.set(host, row);
     this.render();
@@ -433,6 +451,7 @@ export class PasteChipManager {
 
   remove(id: string): void {
     this.attachments = this.attachments.filter(a => a.id !== id);
+    if (this.attachments.length <= COLLAPSED_VISIBLE_CHIPS) this.expanded = false;
     this.render();
     this.onChanged();
   }
@@ -440,6 +459,7 @@ export class PasteChipManager {
   clear(): void {
     if (this.attachments.length === 0) return;
     this.attachments = [];
+    this.expanded = false;
     this.render();
     this.onChanged();
   }
@@ -646,8 +666,28 @@ export class PasteChipManager {
 
   private render(): void {
     for (const row of this.hosts.values()) {
-      row.replaceChildren();
-      for (const a of this.attachments) {
+      const list = row.querySelector<HTMLDivElement>('.paste-chips-list');
+      const toggle = row.querySelector<HTMLButtonElement>('.paste-chips-toggle');
+      if (!list || !toggle) continue;
+      list.replaceChildren();
+      row.hidden = this.attachments.length === 0;
+      const overLimit = this.attachments.length > COLLAPSED_VISIBLE_CHIPS;
+      const visible = overLimit && !this.expanded
+        ? this.attachments.slice(0, COLLAPSED_VISIBLE_CHIPS)
+        : this.attachments;
+      row.classList.toggle('expanded', overLimit && this.expanded);
+      row.classList.toggle('collapsible', overLimit);
+      toggle.hidden = !overLimit;
+      if (overLimit) {
+        const label = this.expanded
+          ? t('paste.collapseAttachments')
+          : t('paste.showMore').replace('{n}', String(this.attachments.length - COLLAPSED_VISIBLE_CHIPS));
+        toggle.textContent = label;
+        toggle.title = label;
+        toggle.setAttribute('aria-label', label);
+        toggle.setAttribute('aria-expanded', this.expanded ? 'true' : 'false');
+      }
+      for (const a of visible) {
         const chip = document.createElement('div');
         chip.className = `paste-chip paste-chip-${a.kind}`;
         chip.dataset.id = a.id;
@@ -697,7 +737,7 @@ export class PasteChipManager {
             open();
           }
         });
-        row.appendChild(chip);
+        list.appendChild(chip);
       }
     }
   }

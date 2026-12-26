@@ -1568,6 +1568,8 @@ const translations: Record<Language, Record<string, string>> = {
     'paste.viewContent': '查看内容',
     'paste.copy': '复制内容',
     'paste.copied': '已复制到剪贴板',
+    'paste.showMore': '+{n} 个附件（展开）',
+    'paste.collapseAttachments': '收起附件',
 
     // ── Temp paste files (Settings → General) ──
     'tmp.title': '临时粘贴文件',
@@ -3152,6 +3154,8 @@ const translations: Record<Language, Record<string, string>> = {
     'paste.kind.doc': 'Document',
     'paste.kind.binary': 'File',
     'paste.viewContent': 'View content',
+    'paste.showMore': '+{n} more (expand)',
+    'paste.collapseAttachments': 'Collapse attachments',
     'paste.copy': 'Copy content',
     'paste.copied': 'Copied to clipboard',
 

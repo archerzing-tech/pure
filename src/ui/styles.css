@@ -11526,21 +11526,65 @@ button svg,
 /* ── Attachment chips and merged composer ── */
 .paste-chips {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-6);
   /* The chip row lives inside COLUMN-flex hosts (#composer-box / the landing
      wrap), so a row-axis `flex: 1 0 100%` grows VERTICALLY and stretches the
      chips (~145px). Basis stays auto (content height); `width: 100%` covers
      the row width. */
   flex: 0 1 auto;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: var(--sp-8);
   width: 100%;
   min-width: 0;
   order: -1;
   padding: 0 var(--sp-2) var(--sp-2);
 }
-.paste-chips:empty {
+.paste-chips[hidden] {
   display: none;
+}
+.paste-chips-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--sp-8);
+  width: 100%;
+  min-width: 0;
+  /* 输入框高度上限：折叠态最多两行 chip；展开态也封顶四行并在内部滚动，
+     不再让多个文档把整个输入区撑高（2026-12-26 用户反馈）。 */
+  max-height: calc(var(--sp-42) * 2 + var(--sp-8) + var(--sp-2));
+  overflow: hidden;
+}
+.paste-chips.expanded .paste-chips-list {
+  max-height: calc(var(--sp-42) * 4 + var(--sp-8) * 3 + var(--sp-2));
+  overflow-y: auto;
+}
+.paste-chips-list:empty {
+  display: none;
+}
+.paste-chips-toggle {
+  align-self: flex-start;
+  padding: var(--sp-3) var(--sp-10);
+  font-family: var(--font-sans);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: var(--lh-none);
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--transition), border-color var(--transition), background var(--transition);
+}@media (hover: hover) {
+.paste-chips-toggle:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+}
+}
+.paste-chips-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
 }
 .paste-chip {
   display: grid;

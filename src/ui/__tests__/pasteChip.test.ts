@@ -1,9 +1,12 @@
 // src/ui/__tests__/pasteChip.test.ts
 
 import { describe, expect, it, beforeAll, afterAll } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import {
   PASTE_FILE_THRESHOLD,
+  COLLAPSED_VISIBLE_CHIPS,
+  PasteChipManager,
   purePasteName,
   pureStamp,
   imageExtOf,
@@ -78,6 +81,54 @@ describe('purePasteName', () => {
     const seen = new Set<string>();
     for (let i = 0; i < 50; i++) seen.add(purePasteName());
     expect(seen.size).toBe(50);
+  });
+});
+
+describe('PasteChipManager 多个附件折叠（输入框高度上限）', () => {
+  it('默认只显示前 COLLAPSED_VISIBLE_CHIPS 个 + 「+N」开关，点击展开/收起，附件数不变', () => {
+    const host = document.createElement('div');
+    const mgr = new PasteChipManager(() => 'session-fold');
+    mgr.mount(host);
+    const row = host.querySelector<HTMLElement>('.paste-chips')!;
+    expect(row.hidden).toBe(true);
+    for (let i = 0; i < 5; i++) mgr.addLongText(`doc-${i}-` + 'x'.repeat(PASTE_FILE_THRESHOLD + 1));
+    expect(row.hidden).toBe(false);
+    expect(row.querySelectorAll('.paste-chip').length).toBe(COLLAPSED_VISIBLE_CHIPS);
+    const toggle = row.querySelector<HTMLButtonElement>('.paste-chips-toggle')!;
+    expect(toggle.hidden).toBe(false);
+    expect(toggle.textContent).toContain(`+${5 - COLLAPSED_VISIBLE_CHIPS}`);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(mgr.getAttachments().length).toBe(5);
+
+    toggle.click();
+    expect(row.classList.contains('expanded')).toBe(true);
+    expect(row.querySelectorAll('.paste-chip').length).toBe(5);
+    expect(toggle.textContent).toBe('收起附件');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    toggle.click();
+    expect(row.querySelectorAll('.paste-chip').length).toBe(COLLAPSED_VISIBLE_CHIPS);
+
+    // 删除到上限内后折叠开关消失，重新添加多个时仍从折叠态开始。
+    toggle.click();
+    const ids = mgr.getAttachments().map(a => a.id);
+    for (const id of ids.slice(0, 3)) mgr.remove(id);
+    expect(row.querySelectorAll('.paste-chip').length).toBe(2);
+    expect(toggle.hidden).toBe(true);
+    mgr.addLongText('again-' + 'y'.repeat(PASTE_FILE_THRESHOLD + 1));
+    mgr.addLongText('again2-' + 'y'.repeat(PASTE_FILE_THRESHOLD + 1));
+    expect(row.classList.contains('expanded')).toBe(false);
+    expect(row.querySelectorAll('.paste-chip').length).toBe(COLLAPSED_VISIBLE_CHIPS);
+    mgr.clear();
+    expect(row.hidden).toBe(true);
+  });
+
+  it('CSS 给 chip 区域设了高度上限与展开滚动兜底', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.paste-chips-list \{[\s\S]{0,500}max-height: calc\(var\(--sp-42\) \* 2 \+ var\(--sp-8\) \+ var\(--sp-2\)\);/);
+    expect(css).toMatch(/\.paste-chips\.expanded \.paste-chips-list \{[\s\S]{0,200}max-height: calc\(var\(--sp-42\) \* 4 \+ var\(--sp-8\) \* 3 \+ var\(--sp-2\)\);[\s\S]{0,80}overflow-y: auto;/);
+    expect(css).toContain('.paste-chips[hidden]');
+    expect(css).toContain('.paste-chips-toggle {');
   });
 });
 
