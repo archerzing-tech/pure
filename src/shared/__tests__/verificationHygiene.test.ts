@@ -275,6 +275,16 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     expect(isVerificationScriptCommand('cmd /c "node tests/run_tests.mjs"')).toBe(true);
   });
 
+  it('shell 循环包住的验证同样是验证命令（2026-12-26 真机：for 循环把 3 次验证当一个工具调用）', () => {
+    const loop = `for i in 1 2 3; do echo "=== RUN $i ==="; node --test tests/analytics.test.mjs; done`;
+    expect(isVerificationScriptCommand(loop)).toBe(true);
+    expect(normalizeVerificationCommand(loop, '/ws')).toBe('node --test');
+    expect(normalizeVerificationCommand(`while true; do node --test tests/analytics.test.mjs; done`, '/ws')).toBe('node --test');
+    // for 循环里的 echo 不算验证；只有循环体里的 node --test 算。
+    expect(isVerificationScriptCommand('for i in 1 2 3; do echo $i; done')).toBe(false);
+    expect(normalizeVerificationCommand('for i in 1 2 3; do echo $i; done')).toBe('echo $i');
+  });
+
   it('包一层 shell 的重复验证同样被拦（2026-12-26 探针：旧实现当普通成功命令还清掉已通过结论）', () => {
     const abs = '/Users/ericever/.pure/workspace/x/game/verify.mjs';
     const guard = createRepeatVerificationGuard(() => false);

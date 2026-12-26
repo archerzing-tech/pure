@@ -97,10 +97,22 @@ function stripWrappingQuotes(text: string): string {
   return t;
 }
 
+/** shell 循环包住的命令：`for i in 1 2 3; do node --test …; done`。
+ *  2026-12-26 真机：模型把 3 次验证塞进一个 `for` 循环当一个工具调用，旧判据按
+ *  段首词 `for` 当普通 shell —— 重复验证不计数，还在验证账里把已通过结论清空。 */
+const SHELL_LOOP = /^(?:for|while)\b[\s\S]*?\bdo\b([\s\S]*?)\bdone\s*$/i;
+
+function stripLoopBody(body: string): string {
+  return body.replace(/^\s*;+/, '').replace(/;+\s*$/, '').trim();
+}
+
 /** 去掉最多两层 shell 包装器，返回真正要执行的命令文本。 */
 function unwrapShellWrappers(command: string, depth = 0): string {
   if (depth >= 2) return command;
-  const m = SHELL_WRAPPER_CALL.exec(command.trim());
+  const trimmed = command.trim();
+  const loop = SHELL_LOOP.exec(trimmed);
+  if (loop) return unwrapShellWrappers(stripLoopBody(loop[1]!), depth + 1);
+  const m = SHELL_WRAPPER_CALL.exec(trimmed);
   if (!m) return command;
   return unwrapShellWrappers(stripWrappingQuotes(m[1]!), depth + 1);
 }
@@ -229,6 +241,11 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
   const stripped = stripHeredocBodies(command).replace(/\r/g, ' ').trim();
   if (!stripped) return '';
   if (depth < 2) {
+    const loop = SHELL_LOOP.exec(stripped);
+    if (loop) {
+      const inner = normalizeVerificationCommand(stripLoopBody(loop[1]!), workdir, depth + 1);
+      if (inner) return inner;
+    }
     const wrapped = SHELL_WRAPPER_CALL.exec(stripped);
     if (wrapped) {
       const inner = normalizeVerificationCommand(stripWrappingQuotes(wrapped[1]!), workdir, depth + 1);
