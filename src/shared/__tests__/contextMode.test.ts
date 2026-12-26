@@ -11,6 +11,7 @@ import {
   resolveContextMode,
 } from '../contextMode';
 import type { Message } from '../types';
+import { mergeTranscriptWithTurn } from '../conversation';
 
 describe('resolveContextMode — 轻聊/任务动态切换', () => {
   it('简单问候、闲聊、常识问答与纯文本创作走轻聊档', () => {
@@ -110,5 +111,36 @@ describe('projectHistoryForChat — 轻聊回合只投影最近文本 + 既有�
   it('预算为 0 或空历史返回空数组', () => {
     expect(projectHistoryForChat(messages, 0)).toEqual([]);
     expect(projectHistoryForChat([], CHAT_HISTORY_BUDGET_TOKENS)).toEqual([]);
+  });
+
+  it('轻聊投影剥离工作档完整 <session_memory> 块，不把长记忆搬进轻聊档', () => {
+    const withMemory: Message[] = [
+      { role: 'user', content: '<session_memory>\n' + '- 很长的偏好 '.repeat(200) + '\n</session_memory>\n\n帮我修个 bug' },
+      { role: 'assistant', content: '修好了' },
+    ];
+    const projected = projectHistoryForChat(withMemory, 4_000);
+    expect(projected.some(m => m.content?.includes('<session_memory>'))).toBe(false);
+    expect(projected.some(m => m.content?.includes('帮我修个 bug'))).toBe(true);
+  });
+
+  it('轻聊档发送投影不截断宿主完整转录：mergeTranscriptWithTurn 保留工作账', () => {
+    const transcript: Message[] = [
+      { role: 'user', content: '帮我做一个记账应用' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'write_file', arguments: '{}' } }] },
+      { role: 'tool', toolCallId: 'c1', toolName: 'write_file', content: 'ok' },
+      { role: 'assistant', content: '记账应用已做好。' },
+    ];
+    const projected = projectHistoryForChat(transcript, CHAT_HISTORY_BUDGET_TOKENS);
+    const modelMessages: Message[] = [
+      ...projected,
+      { role: 'user', content: '谢谢' },
+      { role: 'assistant', content: '不客气！' },
+    ];
+    const merged = mergeTranscriptWithTurn(transcript, modelMessages, '谢谢');
+    expect(merged).toEqual([
+      ...transcript,
+      { role: 'user', content: '谢谢' },
+      { role: 'assistant', content: '不客气！' },
+    ]);
   });
 });

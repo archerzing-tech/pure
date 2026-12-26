@@ -142,9 +142,11 @@ export function projectHistoryForChat(
     const message = messages[index];
     if (message.role !== 'user' && message.role !== 'assistant') continue;
     if (message.internal) continue;
-    const text = message.content ?? '';
-    if (!text.trim()) continue;
-    if (message.role === 'assistant' && (message.toolCalls?.length || !text.trim())) continue;
+    // 轻聊投影不搬工作档的完整 <session_memory> 块（可能上千 token，违背
+    // 极短摘要约定）；剥掉后宿主会按 chat 档重新注入 ≤240 字符的 <chat_memory>。
+    const text = (message.content ?? '').replace(/<session_memory>[\s\S]*?<\/session_memory>\s*/g, '').trim();
+    if (!text) continue;
+    if (message.role === 'assistant' && message.toolCalls?.length) continue;
     const tokens = estimateTextTokens(text);
     const remaining = budget - used;
     if (tokens > remaining) {
