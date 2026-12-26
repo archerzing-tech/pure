@@ -226,3 +226,4 @@
 - **未能修复的观察项**：① 常量开销 — 「只回复 READY」的纯回复轮也花 24,063 prompt tokens（~/.pure/AGENTS.md 13KB + 工具 schema），单轮工具任务放大到 ~10 万；② cacheHit 6 轮全 0；③ GUI 探针等待时间与引擎时长不符（只读轮 193s、无变更轮 314s，引擎仅 7s / 26s），其中 314s 是预期串写错导致，193s 可能来自无 `--expect` 分支的稳定判据，未排查；④ `node --test tests/` 在 Node v24.16 报 MODULE_NOT_FOUND，模型换文件/通配写法解决，非 pure 缺陷。
 - **验证**：`verificationHygiene` 31 例通过（新增 3 例）、`AgentLoopEngine` 147 例通过、`bun run typecheck` 通过。本轮两处修正未重建 app，未再跑 GUI 复测。
 
+- **4.14.3 真机复测（2026-12-26，基于 `ebd6f3a` 构建，会话 `session_1798255491361_2`）**：新会话 READY 轮 prompt 24,036、cache 0%（常量开销与低命中仍同前）；修口径轮含「不要写注释」20.8s，正确改实现并同步冲突测试、只跑一次 `node --test tests/analytics.test.mjs`。强制连跑 3 次的轮次模型用 `for i in 1 2 3; do … node --test …; done` 单次工具调用完成：修复前该循环被当普通 shell（绿门不认、验证账清空已通过），修复后循环被剥壳认成验证命令并记绿证据；同轮内复用守卫会拒绝重复循环（单测模拟确认），跨回合命令复用账仍按原始参数串记 key，换写法（循环/包装器）不命中——留作观察。探针等待时长仍远大于引擎时长（90s 超时 vs 引擎约 9s），未排查。
