@@ -223,26 +223,48 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     expect(normalizeVerificationCommand('cd /ws && node tests/run_tests.mjs && echo OK', '/other')).toBe('node /ws/tests/run_tests.mjs');
   });
 
-  it('测试运行器按同一签名：node --test 选哪些文件不影响签名（2026-12-26 真机）', () => {
-    expect(normalizeVerificationCommand('node --test tests/analytics.test.mjs', '/ws')).toBe('node --test');
-    expect(normalizeVerificationCommand(`node --test 'tests/*.test.mjs'`, '/ws')).toBe('node --test');
+  it('测试运行器保留范围：不同文件/通配/过滤条件是不同签名，等价路径写法归一', () => {
+    expect(normalizeVerificationCommand('node --test tests/analytics.test.mjs', '/ws'))
+      .toBe('node --test /ws/tests/analytics.test.mjs');
+    expect(normalizeVerificationCommand(`node --test 'tests/*.test.mjs'`, '/ws'))
+      .toBe('node --test /ws/tests/*.test.mjs');
+    expect(normalizeVerificationCommand('cd /ws && node --test tests/analytics.test.mjs', '/other'))
+      .toBe('node --test /ws/tests/analytics.test.mjs');
+    // 整套（无参数）与窄范围不是同一签名：只跑一个文件不能冒充全套通过。
     expect(normalizeVerificationCommand('node --test', '/ws')).toBe('node --test');
-    expect(normalizeVerificationCommand('bun test tests/foo.test.ts', '/ws')).toBe('bun test');
+    expect(normalizeVerificationCommand('bun test tests/foo.test.ts', '/ws')).toBe('bun test /ws/tests/foo.test.ts');
+    expect(normalizeVerificationCommand('bun test', '/ws')).toBe('bun test');
+    // --test-name-pattern 的取值（过滤范围）也进签名。
+    expect(normalizeVerificationCommand('node --test --test-name-pattern foo tests/a.mjs', '/ws'))
+      .toBe('node --test --test-name-pattern foo /ws/tests/a.mjs');
+    expect(normalizeVerificationCommand('node --test --test-name-pattern foo tests/a.mjs', '/ws'))
+      .not.toBe(normalizeVerificationCommand('node --test --test-name-pattern bar tests/a.mjs', '/ws'));
     // 非 --test 的脚本运行不折叠：它们指向不同脚本。
     expect(normalizeVerificationCommand('node tests/run_tests.mjs && node tests/report.test.mjs', '/ws'))
       .toBe('node /ws/tests/run_tests.mjs && node /ws/tests/report.test.mjs');
   });
 
-  it('commandWritesFiles：只认真改写工作区的 shell 命令', () => {
+  it('commandWritesFiles：只认真改写工作区的 shell 命令，引号里的 > 不算重定向', () => {
     for (const command of [
       'printf x > /tmp/a.js',
       'cat > tests/verify.js <<\'EOF\'\n1\nEOF',
       'echo hi | tee out/summary.json',
       'sed -i "s/a/b/" src/analytics.mjs',
+      'sed -i.bak "s/a/b/" src/analytics.mjs',
+      'perl -pi -e "s/a/b/" src/analytics.mjs',
       'mv a.mjs b.mjs',
       'cp tests/verify.mjs /tmp/verify.mjs',
       'rm -f out/summary.json',
       'mkdir -p out',
+      'git checkout -- src/analytics.mjs',
+      'git reset --hard HEAD',
+      'git restore src/analytics.mjs',
+      'node -e "require(\'fs\').writeFileSync(\'a.mjs\', \'x\')"',
+      'python3 -c "open(\'a.txt\', \'w\').write(\'x\')"',
+      'cargo fix --allow-dirty',
+      'npm run build',
+      'curl -sSo out.bin https://example.com/x',
+      'patch -p1 < fix.diff',
     ]) {
       expect(commandWritesFiles(command)).toBe(true);
     }
@@ -251,8 +273,16 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
       'node --test tests/analytics.test.mjs',
       'ls -la',
       'git status',
+      'git diff --stat',
       'node src/analytics.mjs 2>&1 | tail -20',
+      'node --test tests/analytics.test.mjs 2>/dev/null',
       'cat README.md',
+      'echo "a > b"',
+      'echo "mv a b"',
+      'node -e "console.log(1)"',
+      'git log --oneline -5',
+      'npm test',
+      'curl -s https://example.com/data.json',
     ]) {
       expect(commandWritesFiles(command)).toBe(false);
     }
@@ -278,8 +308,9 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
   it('shell 循环包住的验证同样是验证命令（2026-12-26 真机：for 循环把 3 次验证当一个工具调用）', () => {
     const loop = `for i in 1 2 3; do echo "=== RUN $i ==="; node --test tests/analytics.test.mjs; done`;
     expect(isVerificationScriptCommand(loop)).toBe(true);
-    expect(normalizeVerificationCommand(loop, '/ws')).toBe('node --test');
-    expect(normalizeVerificationCommand(`while true; do node --test tests/analytics.test.mjs; done`, '/ws')).toBe('node --test');
+    expect(normalizeVerificationCommand(loop, '/ws')).toBe('node --test /ws/tests/analytics.test.mjs');
+    expect(normalizeVerificationCommand(`while true; do node --test tests/analytics.test.mjs; done`, '/ws'))
+      .toBe('node --test /ws/tests/analytics.test.mjs');
     // for 循环里的 echo 不算验证；只有循环体里的 node --test 算。
     expect(isVerificationScriptCommand('for i in 1 2 3; do echo $i; done')).toBe(false);
     expect(normalizeVerificationCommand('for i in 1 2 3; do echo $i; done')).toBe('echo $i');
@@ -348,16 +379,31 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(guard.judge('execute_command', args('node /ws/game/verify.mjs')).refuse).toBe(true);
   });
 
-  it('同一套测试换写法（文件 vs 通配）也被复用与重复守卫认成同一条（2026-12-26 真机）', () => {
+  it('测试范围不同的命令互不复用、互不累加；同一范围换写法仍命中同一条（2026-12-26 审计）', () => {
+    const ws = (command: string) => JSON.stringify({ command, workdir: '/ws' });
     const reuse = createVerificationReuseGuard(() => false);
-    reuse.noteResult('execute_command', args('node --test tests/analytics.test.mjs'), true);
-    expect(reuse.hasPassed('node --test')).toBe(true);
-    expect(reuse.judge('execute_command', args(`node --test 'tests/*.test.mjs'`)).refuse).toBe(true);
+    reuse.noteResult('execute_command', ws('node --test tests/analytics.test.mjs'), true);
+    expect(reuse.hasPassed('node --test /ws/tests/analytics.test.mjs')).toBe(true);
+    // 换写法但仍是同一文件 → 同一条签名，复用。
+    expect(reuse.judge('execute_command', ws('cd /ws && node --test tests/analytics.test.mjs')).refuse).toBe(true);
+    // 其它文件、通配（不同范围）、整套、不同过滤条件都不能拿这份结论复用。
+    expect(reuse.judge('execute_command', ws('node --test tests/other.test.mjs')).refuse).toBe(false);
+    expect(reuse.judge('execute_command', ws(`node --test 'tests/*.test.mjs'`)).refuse).toBe(false);
+    expect(reuse.judge('execute_command', ws('node --test')).refuse).toBe(false);
+    expect(reuse.judge('execute_command', ws('node --test --test-name-pattern other tests/analytics.test.mjs')).refuse).toBe(false);
 
     const repeat = createRepeatVerificationGuard(() => false);
-    repeat.observe('execute_command', args('node --test tests/analytics.test.mjs'));
-    repeat.observe('execute_command', args(`node --test 'tests/*.test.mjs'`));
-    expect(repeat.judge('execute_command', args('node --test')).refuse).toBe(true);
+    const a = ws('node --test tests/analytics.test.mjs');
+    const b = ws('node --test tests/other.test.mjs');
+    repeat.observe('execute_command', a);
+    repeat.observe('execute_command', a);
+    expect(repeat.judge('execute_command', a).refuse).toBe(true);
+    // 另一个文件是另一本账：前两次不牵连它，它自己跑满两次才拦。
+    expect(repeat.judge('execute_command', b).refuse).toBe(false);
+    repeat.observe('execute_command', b);
+    repeat.observe('execute_command', b);
+    expect(repeat.judge('execute_command', b).refuse).toBe(true);
+    expect(repeat.judge('execute_command', ws('node --test')).refuse).toBe(false);
   });
 
   it('坚持拒绝两次后放行一次；invalidate 清空；非验证命令不管', () => {

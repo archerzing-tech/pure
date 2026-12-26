@@ -237,6 +237,21 @@ function resolveRelative(dir: string, rel: string): string {
 }
 
 /**
+ * 测试运行器参数归一：保留所有范围/过滤参数（选文件、通配、`--test-name-pattern`
+ * 的取值），只把相对路径按 cwd 展开成绝对路径，让 `cd /ws && bun test a` 与
+ * `bun test /ws/a` 仍能复用同一结论。`foo` 这类 flag 取值不是路径，原样保留。
+ */
+function normalizeTestRunnerArgs(args: string[], dir: string): string[] {
+  return args.map((arg) => {
+    if (arg.startsWith('-')) return arg;
+    const norm = arg.replace(/\\/g, '/');
+    const pathLike = /[/\\*?]/.test(arg) || /\.(?:[cm]?[jt]sx?)$/i.test(norm);
+    if (pathLike && !isAbsolutePath(norm)) return resolveRelative(dir, norm);
+    return norm;
+  });
+}
+
+/**
  * 验证命令签名（2026-12-25 复测）：同一份脚本换个写法就绕过了守卫——
  * `node game/verify.mjs`（workdir=工作区）与 `cd .../game && node verify.mjs 2>&1 | tail -40`
  * 在字面上完全不同，实际跑的是同一个文件。签名把 `cd` 前缀折叠进脚本路径、
@@ -291,18 +306,17 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
     // （多脚本 `node a && node b`），只丢掉这类无副作用尾巴。
     if (!commandWord || /^(?:echo|printf|true|:|exit)$/i.test(commandWord)) continue;
     const runner = commandWord;
-    // 测试运行器把「选哪些测试文件」归一到一条签名（2026-12-26 真机）：
-    // `node --test tests/a.mjs` 与 `node --test 'tests/*.test.mjs'` 跑的是同一套
-    // 测试，旧签名却把它们算成两条——复用已通过结论后模型换个写法就真跑了一次。
-    const runnerFlags = tokens.slice(i + 1).filter((arg) => arg.startsWith('-'));
-    const isNodeTest = runner === 'node' && runnerFlags.includes('--test');
-    const isBunTest = (runner === 'bun' || runner === 'deno') && tokens[i + 1] === 'test';
-    if (isNodeTest) {
-      normalizedSegments.push([commandWord, ...runnerFlags].join(' '));
+    const rest = tokens.slice(i + 1);
+    // 测试运行器必须保留「跑哪些测试」的范围 token：旧实现把选文件/过滤参数
+    // 全折叠成 `node --test` / `bun test` 一条签名，结果只跑一个文件也被当成
+    // 整套通过复用、不同范围还互相累加计数（2026-12-26 审计）。这里只把等价
+    // 写法（相对/绝对路径、cd 前缀）归到同一路径，范围本身绝不丢弃。
+    if (runner === 'node' && rest.includes('--test')) {
+      normalizedSegments.push([commandWord, ...normalizeTestRunnerArgs(rest, dir)].join(' '));
       continue;
     }
-    if (isBunTest) {
-      normalizedSegments.push([commandWord, 'test', ...runnerFlags].join(' '));
+    if ((runner === 'bun' || runner === 'deno') && rest[0] === 'test') {
+      normalizedSegments.push([commandWord, 'test', ...normalizeTestRunnerArgs(rest.slice(1), dir)].join(' '));
       continue;
     }
     if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
@@ -321,21 +335,151 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
   return normalizedSegments.join(' && ');
 }
 
-/** shell 命令会不会改写工作区文件（重定向写、tee、sed -i、搬运/删除/创建）。
- *  重复验证守卫的计数只该被真实代码改动清零（2026-12-26 真机判例：模型交替跑
- *  `node src/analytics.mjs` 与 `node --test …`，每次跑程序都清计数，同一套测试
- *  跑了 4 次一次没拦）。heredoc 正文不算——它只是数据。 */
-export function commandWritesFiles(command: string): boolean {
+/** 引号/转义之外的文本：引号里的 `>` 是字符串内容，不是重定向（
+ *  `echo "a > b"` 曾被旧正则当成写文件）。 */
+function stripQuotedShellContent(text: string): string {
+  let out = '';
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) { i++; continue; }
+      if (ch === quote) { quote = null; out += ' '; }
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\' && i + 1 < text.length) { i++; out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+/** 取出未被引号包住的重定向目标（`2>&1` 这类 fd 复制跳过），
+ *  引号内的目标（`>"$f"`）仍要认出来。 */
+function shellRedirectTargets(text: string): string[] {
+  const targets: string[] = [];
+  let i = 0;
+  let quote: string | null = null;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+    if (ch === '\\') { i += 2; continue; }
+    if (ch !== '>') { i++; continue; }
+    let j = i + 1;
+    if (text[j] === '>') j++;
+    while (j < text.length && /\s/.test(text[j]!)) j++;
+    if (text[j] === '&') { i = j + 1; continue; }
+    let target = '';
+    let tq: string | null = null;
+    while (j < text.length) {
+      const c = text[j]!;
+      if (tq) {
+        if (c === '\\' && tq === '"' && j + 1 < text.length) { target += text[j + 1]!; j += 2; continue; }
+        if (c === tq) { tq = null; j++; continue; }
+        target += c; j++; continue;
+      }
+      if (c === '"' || c === "'") { tq = c; j++; continue; }
+      if (/\s/.test(c) || ';|&<>()'.includes(c)) break;
+      target += c; j++;
+    }
+    if (target) targets.push(target);
+    i = j;
+  }
+  return targets;
+}
+
+const NULL_DEVICE = /^(?:\/dev\/null|\$null|nul)$/i;
+
+/** sed/perl 的原地写：`-i`、`-i.bak`、`perl -pi` 这类短选项簇都要认。 */
+function hasInPlaceFlag(args: string[]): boolean {
+  return args.some((arg) => /^--in-place(?:=|$)/.test(arg) || /^-[A-Za-z]*i/.test(arg));
+}
+
+/** git 的改树子命令（checkout/reset --hard/restore/merge…）。 */
+function gitSubcommandWrites(args: string[]): boolean {
+  const valueFlags = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--exec-path']);
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i]!;
+    if (valueFlags.has(arg)) { i += 2; continue; }
+    if (arg.startsWith('-')) { i++; continue; }
+    break;
+  }
+  const sub = (args[i] ?? '').toLowerCase();
+  if (!sub) return false;
+  if (['checkout', 'switch', 'restore', 'clean', 'merge', 'rebase', 'cherry-pick', 'revert', 'apply', 'am', 'reset'].includes(sub)) return true;
+  if (sub === 'stash' && ['pop', 'apply', 'drop', 'clear', 'branch'].includes((args[i + 1] ?? '').toLowerCase())) return true;
+  if (sub === 'branch') {
+    return args.slice(i + 1).some((arg) => /^-[dDmMcCf]$/.test(arg) || /^--(?:delete|move|copy|force)/.test(arg));
+  }
+  return false;
+}
+
+const BUILD_SCRIPT_NAME = /^(?:build|bundle|compile|dist|prepare|prepack|prepublish(?:Only)?|postinstall)$/i;
+
+/** npm/pnpm/yarn/bun 跑构建类脚本会产出文件（`npm run build`、`pnpm build`…）。 */
+function packageScriptWrites(args: string[]): boolean {
+  let i = 0;
+  while (i < args.length && args[i]!.startsWith('-')) i++;
+  const first = args[i] ?? '';
+  if (!first) return false;
+  if (['exec', 'dlx', 'x', 'create', 'init', 'install', 'i', 'add', 'remove', 'uninstall', 'link'].includes(first)) return false;
+  const script = first === 'run' || first === 'run-script' ? (args[i + 1] ?? '') : first;
+  return BUILD_SCRIPT_NAME.test(script);
+}
+
+function curlWrites(args: string[]): boolean {
+  return args.some((arg) =>
+    arg === '-o' || arg === '-O' || arg === '--output' || arg === '--remote-name' || arg === '--remote-name-all'
+    || arg.startsWith('--output=')
+    || (/^-[A-Za-z]+$/.test(arg) && /[oO]/.test(arg)));
+}
+
+/** `node -e` / `python -c` 内联脚本里出现写文件 API 才算写；`console.log` 仍只读。 */
+function interpreterInlineWrites(word: string, piece: string, args: string[]): boolean {
+  if (!/^(?:node|nodejs|bun|deno|python|python3|py)$/i.test(word)) return false;
+  const hasEval = (word === 'deno' && args[0] === 'eval')
+    || /(?:^|\s)(?:-e|--eval|-p|--print|-c)(?=\s|$)/.test(piece);
+  if (!hasEval) return false;
+  return /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|renameSync|rmSync|rmdirSync|unlinkSync|mkdirSync|copyFileSync|truncateSync|symlinkSync)\b|\.write\s*\(|\.writeFile\s*\(|open\s*\([^)]*['"][wax+]|write_text\s*\(|write_bytes\s*\(/i.test(piece);
+}
+
+/** shell 命令会不会改写工作区文件（重定向写、tee、sed -i、搬运/删除/创建、
+ *  git 改树、构建脚本、curl 下载、内联解释器写）。重复验证守卫的计数只该被
+ *  真实代码改动清零（2026-12-26 真机判例：模型交替跑 `node src/analytics.mjs`
+ *  与 `node --test …`，每次跑程序都清计数，同一套测试跑了 4 次一次没拦）。
+ *  heredoc 正文不算——它只是数据；引号里的 `>` / 命令名也不算。 */
+export function commandWritesFiles(command: string, depth = 0): boolean {
   const head = stripHeredocBodies(command);
-  if (/(?:^|[^<>&0-9])>>?\s*[^&\s]/.test(head)) return true;
-  if (/\btee\b/.test(head)) return true;
-  if (/\b(?:sed|perl)\b[^;&|]*\s-i\b/.test(head)) return true;
+  if (shellRedirectTargets(head).some((target) => !NULL_DEVICE.test(target))) return true;
+  if (depth < 2) {
+    const wrapped = SHELL_WRAPPER_CALL.exec(head.trim());
+    if (wrapped) return commandWritesFiles(stripWrappingQuotes(wrapped[1]!), depth + 1);
+    const loop = SHELL_LOOP.exec(head.trim());
+    if (loop) return commandWritesFiles(stripLoopBody(loop[1]!), depth + 1);
+  }
+  if (/\btee\b/.test(stripQuotedShellContent(head))) return true;
   for (const piece of head.split(/\s*(?:&&|\|\||;|\n)\s*/)) {
     const tokens = commandTokens(piece);
     let i = 0;
     while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(tokens[i]!))) i++;
     const word = (tokens[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
-    if (/^(?:mv|cp|rm|rmdir|install|touch|mkdir|truncate|dd|ln)$/i.test(word)) return true;
+    const args = tokens.slice(i + 1);
+    if (!word) continue;
+    if (/^(?:mv|cp|rm|rmdir|install|touch|mkdir|truncate|dd|ln|patch)$/i.test(word)) return true;
+    if (/^(?:sed|perl)$/i.test(word) && hasInPlaceFlag(args)) return true;
+    if (/^git$/i.test(word) && gitSubcommandWrites(args)) return true;
+    if (/^(?:npm|pnpm|yarn|bun)$/i.test(word) && packageScriptWrites(args)) return true;
+    if (/^cargo$/i.test(word) && /^(?:fix|fmt)$/.test(args.find((arg) => !arg.startsWith('-')) ?? '') && !args.includes('--check')) return true;
+    if (/^curl$/i.test(word) && curlWrites(args)) return true;
+    if (/^wget$/i.test(word)) return true;
+    if (interpreterInlineWrites(word, piece, args)) return true;
   }
   return false;
 }
