@@ -21,6 +21,12 @@ describe('模型/供应商切换的会话内披露 + 恢复入口（2026-12-24�
     expect(chat).toContain("t('chat.modelRestore'");
   });
 
+  it('chat.ts：提醒显示 5s 后自动消失，并从状态行账上同步摸走（2026-12-26 要求第 5 条）', () => {
+    expect(chat).toContain('const MODEL_SWITCH_NOTICE_MS = 5_000;');
+    // 先摘 DOM（removeStatusLine 只销账），再销 statusLines 记录。
+    expect(chat).toMatch(/setTimeout\(\(\) => \{\s*bubble\.parentElement\?\.remove\(\);\s*this\.removeStatusLine\(bubble\);\s*\}, MODEL_SWITCH_NOTICE_MS\);/);
+  });
+
   it('chat.ts：恢复按钮写回本会话覆盖表（不经全局配置），基准同步回切换前', () => {
     expect(chat).toMatch(/this\.lastSentModel = \{ \.\.\.sw\.from \};[\s\S]{0,120}this\.applySessionModel\?\.\(sw\.from\.provider, sw\.from\.model\);/);
     expect(chat).toMatch(/applySessionModel: \(provider, model\) => \{[\s\S]{0,140}this\.sessionModels\.set\(sessionId, \{ provider, model \}\);[\s\S]{0,120}this\.modelChangedCb\?\.\(provider, model\);/);

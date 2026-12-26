@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.14.4
+
+**模型切换提醒 5 秒后自动消失；技能与 MCP 服务器可以更新，不再装一次就永远停在那一版**
+
+会话内「本会话模型已切换…」提示现在显示 5 秒后自动消失，并从状态行账上同步移走，回放不再复活；恢复按钮仍在这 5 秒内可点。
+
+技能更新：设置 → 技能里的磁盘技能按 sidecar 记的来源仓库回源重拉 SKILL.md，内容变才覆盖（错保留，hash 相同如实说已是最新）；Skill Hub 已装技能卡片同样加了「更新」按钮，回源比对 hash 后更新并保留启停开关。
+
+MCP 更新：卡上给包管理器拉起的 stdio 服务器（npx/bunx/pnpx/uvx）加「更新到最新」按钮：启动命令改写成始终取最新（npm 系包规格加/改 `@latest`，uvx 插 `--refresh`），改完立即重新探测，启动即触发拉取最新版并刷新工具列表。HTTP 服务器没有本地版本，不显示该按钮。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`cargo check` 通过；`mcpUpdate`、`modelSwitchNoticeUi`、`i18n` 测试通过。
+
 ## v4.14.3
 
 **收紧迭代验证与已通过复用的计数，堵住只读判定误报、宽搜索与验证落点绕路，并按同一张表对齐 macOS 与 Windows**

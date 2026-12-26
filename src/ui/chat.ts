@@ -208,6 +208,10 @@ import { warmPathIndex, type PathRepair } from './pathIndex';
 // `content`, a whole HTML file) grows the buffer to tens of KB; re-parsing it
 // and rebuilding the Input panel on every token is O(n²) and freezes the UI.
 // Mirrors the 100ms streaming-render throttle (markdown.ts).
+/** 会话内模型切换提示的屏上存活时间（2026-12-26 用户要求第 5 条：显示 5s 后自动消失）。
+ *  它是一次性提醒，不是对话内容；5s 后连同记录一起从状态行账上摸走，回放不复活。 */
+const MODEL_SWITCH_NOTICE_MS = 5_000;
+
 const TOOL_CALL_REFRESH_MS = 120;
 // 回合中途检查点落盘的最小间隔（2026-11-09 强杀丢会话判例）：TurnCheckpoint
 // 随每个工具批到达，长回合工具批可以很密；全量快照+写盘不便宜，3s 一拍足够
@@ -10587,6 +10591,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     });
     bubble.appendChild(document.createTextNode(' '));
     bubble.appendChild(button);
+    // 5s 后自动消失（用户要求）。点恢复的窗口就在这几秒内，之后这条提醒
+    // 不再占对话空间；先摘 DOM 再销账（removeStatusLine 只销账不摘字），
+    // 回放不复活。
+    setTimeout(() => {
+      bubble.parentElement?.remove();
+      this.removeStatusLine(bubble);
+    }, MODEL_SWITCH_NOTICE_MS);
   }
 
   // Fallback tool-result status bubble (no live tool row existed for this

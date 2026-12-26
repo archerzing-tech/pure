@@ -9743,6 +9743,16 @@ async fn list_app_skills(workspace: String) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+/// Sidecar 元数据：(来源仓库, 安装时内容 hash)。旧安装或缺失 sidecar 时各自为 None。
+fn read_skill_sidecar_meta(dir: &std::path::Path) -> (Option<String>, Option<String>) {
+    let Ok(text) = fs::read_to_string(dir.join(SKILL_SIDECAR_FILE)) else { return (None, None); };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return (None, None); };
+    (
+        value.get("source").and_then(|v| v.as_str()).map(str::to_string),
+        value.get("hash").and_then(|v| v.as_str()).map(str::to_string),
+    )
+}
+
 fn list_app_skills_impl(workspace: String) -> Vec<serde_json::Value> {
     let mut out: Vec<serde_json::Value> = Vec::new();
     let mut dirs: Vec<(PathBuf, &str)> = vec![(app_skills_dir(), "user")];
@@ -9765,12 +9775,20 @@ fn list_app_skills_impl(workspace: String) -> Vec<serde_json::Value> {
             let skill_file = entry.path().join("SKILL.md");
             let Ok(text) = std::fs::read_to_string(&skill_file) else { continue };
             if let Some((name, description, body)) = parse_skill_markdown(&text) {
+                // 项目目录的技能不记 sidecar（用户自己放的），只报 user 目录的源头。
+                let (repo, hash) = if source == "user" {
+                    read_skill_sidecar_meta(&entry.path())
+                } else {
+                    (None, None)
+                };
                 out.push(serde_json::json!({
                     "name": name,
                     "description": description,
                     "body": body,
                     "source": source,
                     "path": entry.path().to_string_lossy(),
+                    "repo": repo,
+                    "hash": hash,
                 }));
             }
         }

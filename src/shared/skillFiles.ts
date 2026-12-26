@@ -23,6 +23,10 @@ export interface AppSkillEntry extends AppSkillFile {
   source?: 'user' | 'project';
   /** Absolute path of the skill's directory. */
   path?: string;
+  /** Sidecar 记录的来源仓库（owner/repo）——有它才能从源头检查并更新（2026-12-26）。 */
+  repo?: string;
+  /** Sidecar 记录的安装时内容 hash（旧安装可能没有）。 */
+  hash?: string;
 }
 
 /** Parse a SKILL.md file: YAML-ish frontmatter (`---\nname: …\ndescription:

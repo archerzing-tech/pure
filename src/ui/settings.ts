@@ -157,6 +157,7 @@ import {
 } from '../shared/githubAccel';
 import { listToolInventory } from './toolInventory';
 import { probeMcpServerTools, renderMcpPoisonRow, renderMcpResourcesRow, type McpProbeResult, type McpProbeResource } from './mcpProbe';
+import { planMcpCommandRefresh } from '../shared/mcpUpdate';
 import { loginMcpServer, logoutMcpServer, mcpLoginState, type McpLoginState, type McpOAuthStage } from './mcpOAuthFlow';
 import type { MCPResourceSummary } from '../harness/mcp/MCPClient';
 import type { AppSkillEntry } from '../shared/skillFiles';
@@ -680,6 +681,18 @@ export class SettingsPanel {
       }
     });
     hubInstalledEl?.addEventListener('click', (e) => {
+      const updateBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('.hub-update-btn');
+      if (updateBtn) {
+        const idx = parseInt(updateBtn.dataset.index || '', 10);
+        if (isNaN(idx) || updateBtn.disabled) return;
+        updateBtn.disabled = true;
+        updateBtn.textContent = t('skills.updating');
+        void this.updateHubSkillFromSource(idx).finally(() => {
+          updateBtn.disabled = false;
+          updateBtn.textContent = t('skills.update');
+        });
+        return;
+      }
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.hub-remove-btn');
       if (!btn) return;
       const idx = parseInt(btn.dataset.index || '', 10);
@@ -2843,6 +2856,7 @@ export class SettingsPanel {
             <span class="mcp-server-name">${escapeHtml(s.name)}</span>
             <span class="mcp-server-badge">${escapeHtml(s.transport)}</span>${builtin}
             <div class="mcp-server-command">${escapeHtml(label)}</div>
+            ${this.mcpUpdateButtonHtml(s, i)}
             <div class="mcp-server-tools">${this.mcpToolsRowHtml(s, i)}</div>
             ${this.mcpAuthRowHtml(s, i)}
             ${this.mcpPoisonRowHtml(s)}
@@ -2869,6 +2883,14 @@ export class SettingsPanel {
         e.stopPropagation();
         const idx = parseInt(btn.getAttribute('data-index') || '', 10);
         if (!isNaN(idx)) void this.probeMcpTools(idx);
+      });
+    });
+    // 更新到最新：改写启动命令后立刻重新探测，启动即触发包管理器拉取最新版。
+    list.querySelectorAll('.mcp-update-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-index') || '', 10);
+        if (!isNaN(idx)) this.updateMcpServerCommand(idx);
       });
     });
     // Bind OAuth login / logout (6.4)
@@ -2918,6 +2940,37 @@ export class SettingsPanel {
 
   /** Second row of an MCP server card: probe button → probing state → tool
    *  chips (excluded ones struck through) or the failure reason. */
+  /** 可更新的 MCP 服务器（启动命令是包管理器拉包的）：卡片上出示「更新到最新」。 */
+  private mcpUpdateButtonHtml(s: PureConfig['mcpServers'][number], index: number): string {
+    if (s.transport !== 'stdio' || !s.command) return '';
+    if (!planMcpCommandRefresh(s.command)) return '';
+    return `<div class="mcp-update-row"><button class="mcp-probe-btn mcp-update-btn" data-index="${index}" title="${escapeHtml(t('mcp.updateHint'))}">${escapeHtml(t('mcp.update'))}</button></div>`;
+  }
+
+  /** 把启动命令改成始终取最新（npm 系 @latest / uvx --refresh）并立即重连拉取。 */
+  private updateMcpServerCommand(index: number): void {
+    const server = this.mcpServers[index];
+    if (!server || server.transport !== 'stdio' || !server.command) return;
+    const plan = planMcpCommandRefresh(server.command);
+    if (!plan) return;
+    if (plan.changed) {
+      const cfg = loadConfig() ?? defaults();
+      const servers = [...(cfg.mcpServers ?? [])];
+      const cfgIdx = servers.findIndex((x) => x.name === server.name);
+      if (cfgIdx >= 0) {
+        servers[cfgIdx] = { ...servers[cfgIdx], command: plan.command };
+        cfg.mcpServers = servers;
+        persistConfig(cfg);
+        invalidateConfigCache();
+      }
+      this.mcpServers = this.mcpServers.map((s, i) => (i === index ? { ...s, command: plan.command } : s));
+    }
+    this.mcpToolProbes.delete(server.name);
+    this.toast(t('mcp.updated').replace('{name}', server.name));
+    this.renderMcpServers();
+    void this.probeMcpTools(index);
+  }
+
   private mcpToolsRowHtml(s: PureConfig['mcpServers'][number], index: number): string {
     if (this.mcpProbing.has(s.name)) {
       return `<span class="mcp-probe-status">${t('mcp.tools.probing')}</span>`;
@@ -3267,11 +3320,17 @@ export class SettingsPanel {
     const deleteButton = (entry: AppSkillEntry) => entry.source === 'user' && entry.name.startsWith('auto-')
       ? `<button class="settings-btn app-skill-delete" data-skill-delete="${escapeHtml(entry.name)}">${escapeHtml(t('skills.installed.delete'))}</button>`
       : '';
+    // 记了来源仓库的用户技能可以回源更新（2026-12-26 要求第 6 条）；
+    // 手工放的、项目目录里的、自动沉淀的没有源头，不给按钮。
+    const updateButton = (entry: AppSkillEntry) => entry.source === 'user' && entry.repo
+      ? `<button class="settings-btn app-skill-update" data-skill-update="${escapeHtml(entry.name)}">${escapeHtml(t('skills.update'))}</button>`
+      : '';
     listEl.innerHTML = entries.map((entry) => `
       <div class="skill-card app-skill-card" title="${escapeHtml(entry.path ?? '')}">
         <div class="skill-card-header">
           <span class="skill-name">${escapeHtml(entry.name)}</span>
           ${sourceBadge(entry.source)}
+          ${updateButton(entry)}
           ${deleteButton(entry)}
         </div>
         <p class="skill-desc">${escapeHtml(entry.description || '')}</p>
@@ -3287,6 +3346,20 @@ export class SettingsPanel {
         } catch (err) {
           btn.disabled = false;
           this.toast(err instanceof Error ? err.message : String(err));
+        }
+      });
+    });
+    listEl.querySelectorAll<HTMLButtonElement>('.app-skill-update').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.getAttribute('data-skill-update');
+        if (!name) return;
+        btn.disabled = true;
+        btn.textContent = t('skills.updating');
+        try {
+          await this.updateAppSkill(name);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = t('skills.update');
         }
       });
     });
@@ -3437,6 +3510,85 @@ export class SettingsPanel {
     this.toast(t('toast.scraplingAdded'));
   }
 
+  /** Hub 已装技能从源头仓库重新拉取 SKILL.md：内容变则覆盖（保留启停开关），
+   *  没变就如实说已是最新。2026-12-26 要求：技能要可更新，不能装一次永远同版。 */
+  private async updateHubSkillFromSource(index: number): Promise<void> {
+    const cfg = loadConfig() ?? defaults();
+    const skills = [...(cfg.hubSkills ?? [])];
+    const skill = skills[index];
+    if (!skill || !skill.source) return;
+    try {
+      const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', cfg.githubMirror, cfg.customGithubMirror, Date.now(), { proxyUrl: effectiveProxyUrl(cfg.proxy) });
+      const raw = await fetchSkillBody(skill.source, skill.name, '', mirrorPrefixes);
+      if (raw === null) {
+        this.toast(t('skills.updateFailed').replace('{s}', skill.name).replace('{err}', t('hub.bodyFailed').replace('{s}', skill.name)));
+        return;
+      }
+      const split = splitSkillMarkdown(raw);
+      const body = split.body || raw;
+      const hash = skillContentHash(body);
+      if (skill.hash && skill.hash === hash) {
+        this.toast(t('skills.upToDate').replace('{s}', skill.name));
+        return;
+      }
+      const oldHash = skill.hash || '—';
+      skills[index] = { ...skill, body, description: split.description || skill.description, hash };
+      cfg.hubSkills = skills;
+      persistConfig(cfg);
+      invalidateConfigCache();
+      this.toast(t('skills.updatedToast').replace('{s}', skill.name).replace('{old}', oldHash).replace('{new}', hash));
+      this.renderInstalledHubSkills();
+    } catch (err) {
+      this.toast(t('skills.updateFailed').replace('{s}', skill.name).replace('{err}', err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /** 磁盘技能（~/.pure/skills）从 sidecar 记的来源仓库重新拉取：先拉新正文，
+   *  不同才经 write_app_skill 覆盖（同一个 hash 口径，相同则不动）。 */
+  private async updateAppSkill(name: string): Promise<void> {
+    const cfg = loadConfig() ?? defaults();
+    const core = await loadTauriCore();
+    if (!core) return;
+    try {
+      const entries = await core.invoke<AppSkillEntry[]>('list_app_skills', { workspace: this.getWorkspace() });
+      const entry = (entries ?? []).find((e) => e.name === name && e.source === 'user');
+      if (!entry?.repo) {
+        this.toast(t('skills.updateFailed').replace('{s}', name).replace('{err}', t('skills.updateNoSource')));
+        return;
+      }
+      const mirrorPrefixes = githubMirrorLadderPrefixes('https://raw.githubusercontent.com/', cfg.githubMirror, cfg.customGithubMirror, Date.now(), { proxyUrl: effectiveProxyUrl(cfg.proxy) });
+      const raw = await fetchSkillBody(entry.repo, name, '', mirrorPrefixes);
+      if (raw === null) {
+        this.toast(t('skills.updateFailed').replace('{s}', name).replace('{err}', t('hub.bodyFailed').replace('{s}', name)));
+        return;
+      }
+      const split = splitSkillMarkdown(raw);
+      const body = split.body.trim();
+      if (!body) {
+        this.toast(t('skills.updateFailed').replace('{s}', name).replace('{err}', t('hub.bodyFailed').replace('{s}', name)));
+        return;
+      }
+      const outcome = await core.invoke<{ updated?: boolean; hash?: string; previousHash?: string | null } | string>('write_app_skill', {
+        name,
+        description: split.description ?? entry.description ?? '',
+        body,
+        source: entry.repo,
+      });
+      if (typeof outcome === 'object' && outcome) {
+        if (outcome.updated === false) {
+          this.toast(t('skills.upToDate').replace('{s}', name));
+        } else {
+          this.toast(t('skills.updatedToast').replace('{s}', name).replace('{old}', outcome.previousHash || '—').replace('{new}', outcome.hash || ''));
+        }
+      } else {
+        this.toast(t('skills.updatedToast').replace('{s}', name).replace('{old}', '—').replace('{new}', '—'));
+      }
+      void this.renderAppSkills();
+    } catch (err) {
+      this.toast(t('skills.updateFailed').replace('{s}', name).replace('{err}', err instanceof Error ? err.message : String(err)));
+    }
+  }
+
   // ── Skill Hub installed-list rendering (shared by bindActions + loadToForm) ──
 
   /** Render the installed third-party skills (toggle + remove per card).
@@ -3457,6 +3609,7 @@ export class SettingsPanel {
           <label class="toggle"><input type="checkbox" class="cfg-hub-skill-toggle" data-hub-skill="${i}" ${s.enabled ? 'checked' : ''} /><span class="toggle-slider"></span></label>
         </div>
         <p class="skill-desc">${escapeHtml(s.description || '')}</p>
+        <button class="hub-update-btn" data-index="${i}" data-i18n="skills.update">更新</button>
         <button class="hub-remove-btn" data-index="${i}" data-i18n="hub.remove">移除</button>
       </div>`).join('');
     applyTranslations();
