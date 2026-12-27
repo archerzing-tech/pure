@@ -74,7 +74,8 @@
 
 - `filter` 只允许地址/符号名字符（字母、数字、`_ . $ @ : + -`）；其它字符会被拒绝，防 rizin 命令注入。
 - `decompile` 优先 `pdc`（伪 C），不可用或空输出时退回 `pdf`（反汇编），结果标明 `engine`。
-- 工具缺席时返回 `available:false` 与安装/降级提示，**不会失败掉整次探查**：退回 `symbols/imports/strings` + 动态观测（`desktop_ui_map` / `app_runtime_probe`）。
+- rizin/radare2 缺席但检测到 Ghidra headless（`analyzeHeadless`）时，同一 `functions` / `xrefs` / `decompile` 查询回退到 Ghidra：工具把只读脚本写到 `~/.pure/appmap/<slug>/ghidra/PureBinaryQuery.java`，在临时项目上运行并解析 `PURE_GHIDRA_BEGIN/END` 之间的结果；原始日志仍落 `probes/`。
+- 两种深度工具都缺席时返回 `available:false` 与安装/降级提示，**不会失败掉整次探查**：退回 `symbols/imports/strings` + 动态观测（`desktop_ui_map` / `app_runtime_probe`）。
 - 只读，不自动安装工具；大输出落 `probes/`，只回摘要与匹配行。
 
 对 stripped 原生二进制：`symbols` 可能为空 → 用 `functions` 找地址 → 对关键调用 `xrefs` / `decompile` → 结合动态 trace（日志/UI/端口）定位扩展点；证据不足时不要提出 T2/T3 改动。

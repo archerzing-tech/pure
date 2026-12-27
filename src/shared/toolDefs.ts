@@ -481,7 +481,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'binary_query',
-    description: 'Bounded static query on app bundle/exe/.asar/AppMap slug: plist, codesign, symbols (nm), imports (otool -L/ldd), exports, strings (filtered, bounded bytes), asar (optional CLI), functions/xrefs/decompile (rizin/radare2 if installed; filter=symbol/address for xrefs/decompile; available:false + hint when deep tool missing). Raw output saved to ~/.pure/appmap/<slug>/probes/; only limited summary/matches returns — use filter/maxResults. Read-only; never installs tools.',
+    description: 'Bounded static query on app bundle/exe/.asar/AppMap slug: plist, codesign, symbols (nm), imports (otool -L/ldd), exports, strings (filtered, bounded bytes), asar (optional CLI), functions/xrefs/decompile (rizin/radare2, or Ghidra headless fallback when installed; filter=symbol/address for xrefs/decompile; available:false + hint when no deep tool). Raw output saved to ~/.pure/appmap/<slug>/probes/; only limited summary/matches returns — use filter/maxResults. Read-only; never installs tools.',
     input_schema: {
       type: 'object',
       properties: {

@@ -1,6 +1,6 @@
 # 桌面应用智能：已编译应用的探索、理解与能力扩展设计（2026-12-27）
 
-> 状态：**P0–P3 核心已落地（2026-12-27，按 §八 建议默认开工：先 macOS、只读探索优先、外部工具不自动安装、AppMap 落 `~/.pure/appmap/`）** | 设计锚：`19f6d68`
+> 状态：**P0–P3 核心已落地（2026-12-27，按 §八 建议默认开工：先 macOS、只读探索优先、外部工具不自动安装、AppMap 落 `~/.pure/appmap/`）；depth 查询新增 Ghidra headless 回退** | 设计锚：`19f6d68`
 >
 > 目标场景：用户说「帮我在当前 xxx 应用的基础上增加一个 xxx 能力」，即使该应用是已编译的桌面二进制（`.app` / `.exe` / 安装目录 / 正在运行的进程），pure 也能先探索清楚它是什么、怎么工作、有哪些可扩展缝，再选择最小侵入的方式实现、验证并可回滚。
 >
@@ -170,7 +170,7 @@
 
 | 能力 | 命令/工具 | 用途 | 接入 |
 |---|---|---|---|
-| 反编译/函数图 | Ghidra `analyzeHeadless` / `GhidraMCP` | 原生二进制深度理解 | 检测本地安装；CLI adapter 或已有 MCP 客户端连接（按需） |
+| 反编译/函数图 | Ghidra `analyzeHeadless` / `GhidraMCP` | 原生二进制深度理解 | 已接入 `binary_query` 的 `functions`/`xrefs`/`decompile` 回退（rizin/radare2 缺席时走 `analyzeHeadless` + AppMap 内脚本）；MCP 按需 |
 | 轻量反汇编 | `rizin`/`radare2` | 符号/引用/反汇编/字符串快速查询 | 本地 CLI 适配 |
 | 动态 Hook/trace | `frida`/`frida-trace`/`lldb` | 定位运行时入口、验证扩展点 | 本地 CLI；注入动作确认 |
 | 托管运行时 | `ilspycmd`、`jadx`、`java`/`javap` | .NET/Java 反编译与补丁 | 本地 CLI 适配 |

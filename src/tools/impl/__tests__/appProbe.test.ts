@@ -3,7 +3,7 @@
 // 真机探测（plutil/codesign/otool 等）由宿主命令完成；这里锁纯逻辑与失败路径。
 
 import { describe, expect, it } from 'bun:test';
-import { appSlug, classifyAppForm, extensionSeamsFor, isSafeRizinSelector, runAppProbeTool, runBinaryQueryTool } from '../appProbe';
+import { appSlug, classifyAppForm, extensionSeamsFor, isSafeRizinSelector, parseGhidraMarkedOutput, runAppProbeTool, runBinaryQueryTool } from '../appProbe';
 import type { ToolRuntime } from '../../runtime';
 
 function fakeRuntime(): ToolRuntime {
@@ -106,5 +106,38 @@ describe('deep-query selector safety (P3)', () => {
     expect(isSafeRizinSelector('main; !rm -rf /')).toBe(false);
     expect(isSafeRizinSelector('main;q')).toBe(false);
     expect(isSafeRizinSelector('a'.repeat(129))).toBe(false);
+  });
+});
+
+describe('Ghidra headless fallback parsing (P3)', () => {
+  it('extracts lines between markers and strips Ghidra log prefixes', () => {
+    const raw = [
+      'INFO  Using log config file',
+      'INFO  PureBinaryQuery.java> PURE_GHIDRA_BEGIN',
+      'INFO  PureBinaryQuery.java> 0x100000f50 sym.helper',
+      '0x100000f80 sym.main',
+      'INFO  PureBinaryQuery.java> PURE_GHIDRA_END',
+      'INFO  cleanup complete',
+    ].join('\n');
+    const parsed = parseGhidraMarkedOutput(raw);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.lines).toEqual(['0x100000f50 sym.helper', '0x100000f80 sym.main']);
+  });
+
+  it('reports script errors and missing end marker honestly', () => {
+    const scriptErr = parseGhidraMarkedOutput([
+      'PURE_GHIDRA_BEGIN',
+      'PURE_GHIDRA_ERROR: function not found: sym.missing',
+      'PURE_GHIDRA_END',
+    ].join('\n'));
+    expect(scriptErr.error).toContain('function not found');
+
+    const truncated = parseGhidraMarkedOutput('INFO  analysis started\nPURE_GHIDRA_BEGIN\n0x1 sym.a');
+    expect(truncated.lines).toEqual(['0x1 sym.a']);
+    expect(truncated.error).toContain('PURE_GHIDRA_END');
+
+    const noMarkers = parseGhidraMarkedOutput('INFO  failed to analyze');
+    expect(noMarkers.lines).toEqual([]);
+    expect(noMarkers.error).toContain('no script markers');
   });
 });

@@ -963,6 +963,132 @@ export function isSafeRizinSelector(label: string): boolean {
   return label.length > 0 && label.length <= 128 && /^[A-Za-z0-9_.$@:+\-]+$/.test(label);
 }
 
+// Ghidra headless 回退脚本（rizin/radare2 缺席时使用）。脚本只读当前程序，
+// 用 PURE_GHIDRA_BEGIN/END 标记把结果与 analyzeHeadless 的冗长日志分开；
+// 选择子先经 isSafeRizinSelector 校验，再作为脚本参数传入（不经 shell 拼接）。
+const GHIDRA_BINARY_QUERY_SCRIPT = `import ghidra.app.decompiler.DecompInterface;
+import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.decompiler.DecompiledFunction;
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.address.Address;
+import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.symbol.Reference;
+import ghidra.program.model.symbol.ReferenceIterator;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolIterator;
+
+public class PureBinaryQuery extends GhidraScript {
+    @Override
+    public void run() throws Exception {
+        String[] argv = getScriptArgs();
+        String mode = argv.length > 0 ? argv[0] : "functions";
+        String selector = argv.length > 1 ? argv[1] : "";
+        println("PURE_GHIDRA_BEGIN");
+        try {
+            if ("functions".equals(mode)) {
+                FunctionIterator it = currentProgram.getFunctionManager().getFunctions(true);
+                while (it.hasNext()) {
+                    Function f = it.next();
+                    println(f.getEntryPoint() + " " + f.getName());
+                }
+            } else if ("xrefs".equals(mode)) {
+                Address target = resolveAddress(selector);
+                if (target == null) {
+                    println("PURE_GHIDRA_ERROR: selector not found: " + selector);
+                } else {
+                    ReferenceIterator refs = currentProgram.getReferenceManager().getReferencesTo(target);
+                    while (refs.hasNext()) {
+                        Reference ref = refs.next();
+                        Address from = ref.getFromAddress();
+                        Function fn = currentProgram.getFunctionManager().getFunctionContaining(from);
+                        println(from + " -> " + target + " [" + ref.getReferenceType() + "] " + (fn != null ? fn.getName() : "?"));
+                    }
+                }
+            } else if ("decompile".equals(mode)) {
+                Address target = resolveAddress(selector);
+                Function fn = null;
+                if (target != null) {
+                    fn = currentProgram.getFunctionManager().getFunctionContaining(target);
+                    if (fn == null) fn = currentProgram.getFunctionManager().getFunctionAt(target);
+                }
+                if (fn == null) {
+                    println("PURE_GHIDRA_ERROR: function not found: " + selector);
+                } else {
+                    DecompInterface ifc = new DecompInterface();
+                    ifc.openProgram(currentProgram);
+                    DecompileResults res = ifc.decompileFunction(fn, 60, monitor);
+                    if (res != null && res.decompileCompleted()) {
+                        DecompiledFunction df = res.getDecompiledFunction();
+                        String c = df != null ? df.getC() : null;
+                        if (c != null) {
+                            for (String line : c.split("\\n")) println(line);
+                        }
+                    } else {
+                        println("PURE_GHIDRA_ERROR: decompile failed: " + (res != null ? res.getErrorMessage() : "null result"));
+                    }
+                    ifc.dispose();
+                }
+            } else {
+                println("PURE_GHIDRA_ERROR: unknown mode " + mode);
+            }
+        } catch (Throwable t) {
+            println("PURE_GHIDRA_ERROR: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+        println("PURE_GHIDRA_END");
+    }
+
+    private Address resolveAddress(String selector) {
+        SymbolIterator syms = currentProgram.getSymbolTable().getSymbols(selector);
+        while (syms.hasNext()) {
+            return syms.next().getAddress();
+        }
+        try {
+            Address a = currentProgram.getAddressFactory().getAddress(selector);
+            if (a != null && currentProgram.getMemory().contains(a)) return a;
+        } catch (Throwable ignored) {
+            // fall through to full symbol scan
+        }
+        SymbolIterator all = currentProgram.getSymbolTable().getAllSymbols(true);
+        while (all.hasNext()) {
+            Symbol s = all.next();
+            String nm = s.getName(true);
+            if (nm != null && nm.equals(selector)) return s.getAddress();
+        }
+        return null;
+    }
+}
+`;
+
+/** 从 analyzeHeadless 日志里切出脚本标记之间的行（去 Ghidra 日志前缀），
+ * 标记缺失说明分析失败/超时，按错误返回。 */
+export function parseGhidraMarkedOutput(raw: string): { lines: string[]; error?: string } {
+  const all = raw.split(/\r?\n/);
+  const findMarker = (name: string, from: number): number => all.findIndex((l, i) => i >= from && l.includes(name));
+  const begin = findMarker('PURE_GHIDRA_BEGIN', 0);
+  if (begin < 0) return { lines: [], error: 'Ghidra headless produced no script markers (analysis may have failed or timed out)' };
+  const end = findMarker('PURE_GHIDRA_END', begin + 1);
+  const bodyEnd = end < 0 ? all.length : end;
+  const stripPrefix = (line: string): string => line
+    .replace(/^\s*(?:INFO|WARN|ERROR|DEBUG|TRACE)\s+/i, '')
+    .replace(/^\s*\S*PureBinaryQuery\.java>\s*/i, '')
+    .trim();
+  const lines: string[] = [];
+  let error: string | undefined;
+  for (const rawLine of all.slice(begin + 1, bodyEnd)) {
+    const line = stripPrefix(rawLine);
+    if (!line) continue;
+    if (line.startsWith('PURE_GHIDRA_ERROR:')) {
+      error = line.slice('PURE_GHIDRA_ERROR:'.length).trim();
+      continue;
+    }
+    lines.push(line);
+  }
+  if (error) return { lines, error };
+  if (end < 0) return { lines, error: 'Ghidra headless output ended before PURE_GHIDRA_END (timed out or crashed)' };
+  return { lines };
+}
+
 function unavailable(query: BinaryQuery, target: string, slug: string | undefined, reason: string, hint: string, artifactPaths: string[] = []): AppIntelOutcome {
   return {
     ok: true,
@@ -1268,18 +1394,17 @@ export async function runBinaryQueryTool(
     }
 
     // 深度查询（P3）：functions / xrefs / decompile 优先走 rizin/radare2；
-    // 外部工具缺席时诚实降级（available:false + 安装提示），不失败整次查询。
+    // rizin/radare2 缺席但检测到 Ghidra headless 时回退到 analyzeHeadless；
+    // 两者都缺席时诚实降级（available:false + 安装提示），不失败整次查询。
     const deepTool = host.external.rizin ?? host.external.radare2;
-    if (!deepTool) {
-      const ghidra = host.external.ghidra;
+    const ghidraTool = host.external.ghidra;
+    if (!deepTool && !ghidraTool) {
       return unavailable(
         query,
         resolved.appRoot,
         appSlugValue,
-        `${query} needs an optional deep-analysis tool (rizin or radare2) — none found on PATH`,
-        ghidra
-          ? `Ghidra headless detected at ${ghidra}; run analyzeHeadless on a copy with a list-functions/decompile postScript, or install rizin for built-in deep queries.`
-          : 'Install rizin/radare2 for functions/xrefs/decompile; without them use symbols/imports/strings plus dynamic observation (desktop_ui_map / app_runtime_probe).',
+        `${query} needs an optional deep-analysis tool (rizin or radare2, or Ghidra headless) — none found on PATH`,
+        'Install rizin/radare2 or Ghidra (analyzeHeadless) for functions/xrefs/decompile; without them use symbols/imports/strings plus dynamic observation (desktop_ui_map / app_runtime_probe).',
         artifactPaths,
       );
     }
@@ -1296,6 +1421,70 @@ export async function runBinaryQueryTool(
         'Example filter: sym.imp.objc_msgSend or 0x100003f20 (only letters, digits, _ . $ @ : + - allowed). Use query=functions first to list addresses.',
         artifactPaths,
       );
+    }
+    if (!deepTool && ghidraTool) {
+      const scriptPath = await writeAppMapFile(runtime, appSlugValue, 'ghidra/PureBinaryQuery.java', GHIDRA_BINARY_QUERY_SCRIPT);
+      if (!scriptPath) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'could not write the Ghidra helper script into the AppMap', 'Install rizin/radare2 for built-in deep queries, or run analyzeHeadless manually on a copy.', artifactPaths);
+      }
+      const scriptDir = scriptPath.replace(/[\\/][^\\/]+$/, '');
+      const projectDir = `${scriptDir}/project`;
+      if (host.mode === 'windows' && host.powershell) {
+        await runPowerShell(runtime, host, `New-Item -ItemType Directory -Force -Path $args[0] | Out-Null`, [projectDir], 5000, signal);
+      } else if (host.sh) {
+        await runSh(runtime, host, `mkdir -p "$1"`, [projectDir], 5000, signal);
+      }
+      const projectName = `pureq-${fnv1a(`${appSlugValue}:${exe}:${Date.now()}`)}`;
+      const ghidraArgv = [
+        ghidraTool,
+        projectDir,
+        projectName,
+        '-import',
+        exe,
+        '-scriptPath',
+        scriptDir,
+        '-postScript',
+        'PureBinaryQuery.java',
+        query,
+        selector,
+        '-deleteProject',
+      ];
+      const r = await runCappedLines(runtime, host, ghidraArgv, 8000, 120000, signal);
+      await writeRaw('raw', r.stdout);
+      const parsed = parseGhidraMarkedOutput(r.stdout);
+      if (parsed.error) {
+        return wrap({
+          available: false,
+          tool: ghidraTool,
+          engine: `ghidra-${query}`,
+          selector: query === 'functions' ? undefined : selector,
+          reason: `Ghidra headless ${query} failed: ${parsed.error}`,
+          hint: 'Run analyzeHeadless manually on a copy with the script saved under the AppMap (ghidra/PureBinaryQuery.java), or install rizin/radare2 for the built-in deep path.',
+          rawPath: artifactPaths[0],
+        });
+      }
+      const { matches, matched } = summarizeLines(parsed.lines, query === 'functions' ? filter : undefined, maxResults);
+      return wrap({
+        available: true,
+        tool: ghidraTool,
+        engine: `ghidra-${query}`,
+        selector: query === 'functions' ? undefined : selector,
+        summary: `${parsed.lines.length} ${query === 'functions' ? 'functions' : query === 'xrefs' ? 'xref lines' : 'decompile lines'} from Ghidra headless${query === 'functions' && filter ? `; ${matched} matched "${filter}"` : ''}`,
+        matches,
+        totalLines: parsed.lines.length,
+        matched,
+        truncated: matched > matches.length,
+        rawPath: artifactPaths[0],
+        confidence: parsed.lines.length > 0 ? (query === 'functions' ? 0.8 : 0.75) : 0.4,
+        evidence: [`${ghidraTool} -import ${exe} -postScript PureBinaryQuery.java ${query}${query === 'functions' ? '' : ` ${selector}`}`],
+        next: query === 'functions'
+          ? 'Pick a function address/symbol from matches and call xrefs or decompile with filter=<address|symbol> (raw output may be large; use filter).'
+          : undefined,
+        note: 'Ghidra headless output is evidence, not a finished patch. Validate behavior on a working copy (app_copy + app_verify) before proposing any T2/T3 change.',
+      });
+    }
+    if (!deepTool) {
+      return unavailable(query, resolved.appRoot, appSlugValue, `${query} needs an optional deep-analysis tool`, 'Install rizin/radare2 or Ghidra headless.', artifactPaths);
     }
     const rizinScript = `"$1" -q -e scr.color=0 -c "$3" "$2" 2>&1 | head -n 5000`;
     const runRizin = async (cmd: string): Promise<ArgvRunResult> =>
