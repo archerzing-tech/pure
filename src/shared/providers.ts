@@ -1014,6 +1014,49 @@ export function planThinkingOffExtraBody(
 }
 
 /**
+ * 后台轻档调用（反思 / 旁答 / 判定类）当前端点能否真正压住暗思考。
+ * 判据按可靠度递减：
+ *   1. 有显式关思考/降档旋钮的端点（GLM 两条路）；
+ *   2. 能发 reasoning_effort 且模型族/设置允许压到 low；
+ *   3. 官方 Claude 3.7/4 走原生 thinking 预算控制；
+ *   4. 其余模型：只要名字不像已知会暗推理的族，轻档调用本身就是普通补全。
+ * 命中已知推理族却没有任何可用旋钮（例如不认 reasoning_effort 的老
+ * reasoner 端点）返回 false —— 调用方（Harness 反思阶段）应直接走模板
+ * lesson，而不是把主模型原样当轻档再烧一遍长思考。
+ */
+export function supportsLightAuxCall(cfg: {
+  provider?: string | null;
+  model?: string | null;
+  baseURL?: string | null;
+  protocol?: string | null;
+  customProviders?: readonly CustomProvider[] | null;
+  providerOverrides?: Record<string, ProviderOverride> | null;
+}): boolean {
+  const provider = cfg.provider ?? '';
+  const model = (cfg.model ?? customDefaultModel(cfg.customProviders, provider) ?? '').trim();
+  if (!model) return false;
+  const custom = customProviderFor(cfg.customProviders, provider);
+  const builtinOverride = providerOverrideFor(cfg.providerOverrides, provider);
+  const baseURL = cfg.baseURL ?? customBaseURL(cfg.customProviders, provider, cfg.providerOverrides);
+  const protocol = cfg.protocol ?? resolveProviderProtocol(
+    providerDef(provider)?.protocol,
+    baseURL,
+    Boolean(custom?.baseURL) || Boolean(builtinOverride?.baseURL),
+    custom?.protocol ?? builtinOverride?.protocol,
+  );
+  if (planThinkingOffExtraBody(provider, baseURL, model)) return true;
+  const effort = resolveReasoningEffort(
+    { provider, model, customProviders: cfg.customProviders, providerOverrides: cfg.providerOverrides, protocol },
+    'low',
+  );
+  if (effort.supported && effort.effort === 'low') return true;
+  if (protocol === 'anthropic' && /claude-(?:[a-z]+-)?(?:3[-.]7|4)/i.test(model)) return true;
+  if (isReasoningModelName(model)) return false;
+  if (/(?:reasoner|\br[1-9]\b|thinking|qwq|\bo[1-9]\b)/i.test(model)) return false;
+  return true;
+}
+
+/**
  * 解析设置面板里手填的额外请求体。空白 = 撤掉该字段；只接受 JSON 对象
  * （数组 / 字符串 / 数字不是合法的顶层请求体合并源）；格式错时返回 ok:false，
  * 由 UI 提示并保留上次有效值，不把半截 JSON 写进配置或发到端点。

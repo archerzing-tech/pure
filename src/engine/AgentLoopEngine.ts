@@ -650,6 +650,9 @@ export class AgentLoopEngine {
     // iteration's stream yields a `usage` chunk) — surfaced on Completed so
     // the GUI can accumulate per-session token totals + cost.
     let turnUsage: TokenUsage | undefined;
+    // 每发请求的聚合 usage（含 cache 命中）：随 Completed 回宿主落 stats/events，
+    // 用来校准冷压缩水位与逐步骤缓存行为（只保留最近 200 发，防止长任务无界增长）。
+    const requestUsages: TokenUsage[] = [];
     let verification: VerificationSummary = { status: 'not_run', evidence: [] };
     // Consecutive tool rounds made up entirely of web-research tools (see the
     // research-loop guard above). Reset by any non-research tool or answer.
@@ -1139,6 +1142,7 @@ export class AgentLoopEngine {
                     evictedMessages: inspected.evictedMessages ?? 0,
                     reclaimedTokens: inspected.reclaimedTokens ?? 0,
                     estimatedTokens: inspected.estimatedTokens ?? 0,
+                    reason: cacheSchedule?.reason ?? 'legacy',
                   },
                   timestamp: Date.now(),
                 };
@@ -1299,6 +1303,7 @@ export class AgentLoopEngine {
           // 请求级缓存窗口观测：聚合后一次（逐帧会把一次请求记成两次，命中
           // 连续性与冷却计时都翻倍）。观测失败不该影响回合。
           if (requestUsage) {
+            if (requestUsages.length < 200) requestUsages.push(requestUsage);
             try {
               ctx.contextEngine?.observeRequestUsage?.(requestUsage, messages);
             } catch {
@@ -1495,6 +1500,7 @@ export class AgentLoopEngine {
                     evictedMessages: compacted.evictedMessages ?? 0,
                     reclaimedTokens: compacted.reclaimedTokens ?? 0,
                     estimatedTokens: compacted.estimatedTokens ?? 0,
+                    reason: 'provider-rejected',
                   },
                   timestamp: Date.now(),
                 };
@@ -1641,6 +1647,7 @@ export class AgentLoopEngine {
                     evictedMessages: compacted.evictedMessages ?? 0,
                     reclaimedTokens: compacted.reclaimedTokens ?? 0,
                     estimatedTokens: compacted.estimatedTokens ?? 0,
+                    reason: 'timeout-salvage',
                   },
                   timestamp: Date.now(),
                 };
@@ -3018,7 +3025,7 @@ export class AgentLoopEngine {
 
     yield {
       type: 'Completed',
-      payload: { finalOutput, isComplete: !interrupted, interrupted, turnCount, messages, usage: turnUsage, verification },
+      payload: { finalOutput, isComplete: !interrupted, interrupted, turnCount, messages, usage: turnUsage, ...(requestUsages.length > 0 ? { requestUsages: [...requestUsages] } : {}), verification },
       timestamp: Date.now(),
     };
   }

@@ -2214,6 +2214,8 @@ describe('AgentLoopEngine', () => {
     expect(notices.map(e => e.payload.stage)).toEqual(['start', 'done']);
     expect(notices[0].payload).toMatchObject({ attempt: 0 });
     expect(notices[1].payload).toMatchObject({ attempt: 0, reclaimedTokens: 900 });
+    // 压缩触发原因随 done 事件落账（供 stats.json / turn_settled 校准水位）。
+    expect(typeof notices[1].payload.reason).toBe('string');
     expect(events.find(e => e.type === 'Completed')?.payload.isComplete).toBe(true);
   });
 
@@ -5244,7 +5246,8 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     ));
 
     expect(observed).toEqual([4321]);
-    expect(events.find(e => e.type === 'Completed')).toBeDefined();
+    const completed = events.find(e => e.type === 'Completed')!;
+    expect(completed.payload.requestUsages).toEqual([{ promptTokens: 4321, completionTokens: 12 }]);
   });
 
   // ── A-P2：缓存窗口观测与排期闸门 ─────────────────────────────────────

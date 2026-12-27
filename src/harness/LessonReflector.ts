@@ -13,7 +13,7 @@
 import { sha256Hex } from '../shared/sha256';
 import { withTimeout } from '../shared/timing';
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
-import type { LLMAdapter, Message } from '../shared/types';
+import type { LLMAdapter, Message, TokenUsage } from '../shared/types';
 import type { IMemoryStore, MemoryEntry } from '../shared/types';
 
 /** 反思产出的证据引用都带这个前缀，每日上限靠它数当天已写条目。 */
@@ -486,6 +486,8 @@ export async function reflectTurn(
   llm: LLMAdapter,
   input: ReflectTurnInput,
   signal?: AbortSignal,
+  /** 可选用量回报：宿主据此把后台反思 token 单独记账（不进主回合账）。 */
+  onUsage?: (usage: TokenUsage | undefined) => void,
 ): Promise<ReflectedLesson | undefined> {
   const reply = await withTimeout(
     llm.complete(
@@ -499,5 +501,6 @@ export async function reflectTurn(
     REFLECTION_TIMEOUT_MS,
     'lesson reflection',
   );
+  onUsage?.(reply.usage);
   return parseReflectedLesson(reply.content, input.evidence);
 }

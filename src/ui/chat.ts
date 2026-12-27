@@ -16,7 +16,7 @@ import { takeSchemaQuarantineFacts } from '../shared/schemaQuarantineHeal';
 import { abortPaused, upgradeToHardStop, abortReenter } from '../shared/pauseSignal';
 import { settleWithin } from '../shared/timing';
 import { currentTimeContext, formatTimeContextLine } from '../shared/timeContext';
-import { defaultModelFor, baseURLFor, isDeepSeekFamily, customProviderFor, customBaseURL, customDefaultModel, customProviderLabel, isCustomKeyless, providerOverrideFor, providerDef, promptBudgetForProvider, imageGenEnabled, imageGenModelFor, estimatePromptTokens, estimateToolDefinitionTokens, resolveProviderProtocol, firstTokenHintTimeoutMs, resolveReasoningEffort, resolveAnthropicThinkingBudget, planThinkingOffExtraBody, type ReasoningEffortSetting } from '../shared/providers';
+import { defaultModelFor, baseURLFor, isDeepSeekFamily, customProviderFor, customBaseURL, customDefaultModel, customProviderLabel, isCustomKeyless, providerOverrideFor, providerDef, promptBudgetForProvider, imageGenEnabled, imageGenModelFor, estimatePromptTokens, estimateToolDefinitionTokens, resolveProviderProtocol, firstTokenHintTimeoutMs, resolveReasoningEffort, resolveAnthropicThinkingBudget, planThinkingOffExtraBody, supportsLightAuxCall, type ReasoningEffortSetting } from '../shared/providers';
 import { detectModelSwitch, type ModelIdentity, type ModelSwitch } from '../shared/modelSwitchNotice';
 import { saveSession, loadLastSession, loadSession, flushSessionSaves, saveSessionStats, loadSessionStats, refreshSessionStatsFromDisk, addRunTurns, dedupeFileWrites, upsertFileWrite, limitConversationMessages, mergeSessionSnapshotMetadata, createSessionSnapshot, createSessionPlanProgressPersistence, createSessionTaskScriptPersistence, MAX_PERSISTED_MESSAGES, extractTitle, turnCheckpointGateMs, lastPersistedSnapshotBytes, lastSavedTranscript, type TranscriptDraft, type ToolExecMeta, type SessionSnapshotV2, type SessionSnapshot, type SessionEvent, type SessionStats, type TurnTiming, type PlanCardSnapshot, type SessionPlanProgressPersistence, type SessionTaskScriptPersistence, type StatusLineRecord } from './store';
 import { mergeTokenUsage, readDelegationUsage } from '../shared/usage';
@@ -2519,6 +2519,9 @@ export class ChatController {
    *  phase 路由关着时 turnPhaseLlm 为 undefined，但旁答仍想按当前回合的
    *  主模型答而不是全局兜底，所以把 llmFor 函数本身也存一份。 */
   private turnLlmFor?: (phase: EngineLlmPhase) => import('../shared/types').LLMAdapter | undefined;
+  /** 本回合后端是否支持轻档辅助调用（反思/旁答）：不支持的端点跳过旁答
+   *  与反思 LLM，直接走模板 lesson / 留给收尾统一作答。 */
+  private turnAuxLightSupported = true;
   // Background pre-compaction cache: the ContextEngine's LLM summarization —
   // the dominant pre-send cost once a long session crosses the token budget —
   // runs
@@ -3431,6 +3434,19 @@ export class ChatController {
     }
   }
 
+  /** 后台辅助调用记账（2026-12-26 backlog 5）：反思/旁答的调用次数与 token
+   *  单独成账，不进主回合 usage——用来确认轻档适配器是否真的按预期生效，
+   *  以及长思考有没有在后台调用里抬头。 */
+  private recordAuxUsage(kind: 'reflect' | 'sideAnswer', usage?: TokenUsage): void {
+    const calls = this.sessionStats.auxCalls ?? (this.sessionStats.auxCalls = {});
+    calls[kind] = (calls[kind] ?? 0) + 1;
+    if (usage) {
+      const map = this.sessionStats.auxUsage ?? (this.sessionStats.auxUsage = {});
+      map[kind] = mergeTokenUsage(map[kind], usage) ?? usage;
+    }
+    this.persistStats();
+  }
+
   /** 跨回合命令复用的灰度入口（2026-12-06 第 4 步）：renderer 里没有
    *  process.env，所以桌面端走 config.json 的 crossTurnDedupe（手改即生效，
    *  与 sandboxCommands 同一条约定）；CLI 走环境变量。两者都关时返回
@@ -3494,9 +3510,20 @@ export class ChatController {
   /** 压缩埋点（2026-12）：压缩是缓存前缀最大的破坏源，次数必须落进
    *  sessionStats（stats.json），与同一份 usage 里的命中率同屏可比。
    *  只在压缩真发生（引擎 done 事件 / idle 预压实改动了窗口）时调用。 */
-  private recordCompaction(): void {
+  private recordCompaction(reason?: string): void {
     this.sessionStats.compactions = (this.sessionStats.compactions ?? 0) + 1;
+    if (reason) {
+      const reasons = this.sessionStats.compactionReasons ?? (this.sessionStats.compactionReasons = {});
+      reasons[reason] = (reasons[reason] ?? 0) + 1;
+    }
     this.persistStats();
+  }
+
+  /** 本回合按原因记一次压缩（turn_settled 与 turnTimings 用）。 */
+  private noteTurnCompaction(turnTiming: TurnTiming, reason?: string): void {
+    if (!reason) return;
+    const reasons = turnTiming.compactionReasons ?? (turnTiming.compactionReasons = {});
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
   }
 
   /** 回合落定三件套一次提交：耗时账入 turnTimings、转录增量落 turn_messages、
@@ -3540,6 +3567,8 @@ export class ChatController {
       branches: turnTiming.branches,
     };
     if (turnTiming.usage) settledPayload.usage = turnTiming.usage;
+    if (turnTiming.requests?.length) settledPayload.requests = turnTiming.requests;
+    if (turnTiming.compactionReasons) settledPayload.compactionReasons = turnTiming.compactionReasons;
     void getSessionEventSink(this.sessionId).append({
       ts: Date.now(),
       kind: 'turn_settled',
@@ -4369,7 +4398,9 @@ export class ChatController {
     let answer = '';
     // 选档：优先本回合的 REFLECT 相位适配器（便宜快模型，旁答是总结类零活）；
     // 相位路由关着时退回本回合主模型，再退全局兜底。
-    const llm = this.turnLlmFor?.('REFLECT') ?? this.turnPhaseLlm ?? this.turnLlm;
+    const llm = this.turnAuxLightSupported
+      ? (this.turnLlmFor?.('REFLECT') ?? this.turnPhaseLlm ?? this.turnLlm)
+      : undefined;
     if (llm) {
       // 时间事实由引擎机械注入（钟表算术豁免类，「现在几点」零工具直答）；
       // 本地时区，每次调用现取。
@@ -4384,8 +4415,10 @@ ${this.buildInsertionContext(images).slice(0, 3_200)}
       ];
       try {
         const response = await llm.complete(request, [], this.abortController?.signal);
+        this.recordAuxUsage('sideAnswer', response.usage);
         answer = response.content?.trim() ?? '';
       } catch {
+        this.recordAuxUsage('sideAnswer', undefined);
         answer = '';
       }
     }
@@ -5927,10 +5960,23 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 后台反思/旁答始终走轻档：关暗思考（支持的 provider）+ 低档推理 +
       // 短输出上限；模型若仍长思考会被输出预算截断，按 Harness 契约回落模板
       // lesson，不让后台调用吃掉几十 K reasoning（2026-12-26 真机判例）。
-      phaseAdapters.set('REFLECT', createLLMAdapter(
-        { ...config, model: phaseOverrides.REFLECT ?? config.model },
-        { disableThinking: true, reasoningEffort: 'low', maxTokens: REFLECTION_MAX_TOKENS },
-      ));
+      // 端点若没有可压住暗思考的旋钮（已知推理族但不认 reasoning_effort、
+      // 也没有关思考开关），轻档形同虚设：不建 REFLECT 适配器、关掉反思
+      // LLM 调用与旁答，直接优先模板 lesson / 收尾统一作答（backlog 5）。
+      const reflectModel = phaseOverrides.REFLECT ?? config.model;
+      const auxLightSupported = supportsLightAuxCall({
+        provider: config.provider,
+        model: reflectModel,
+        customProviders: config.customProviders,
+        providerOverrides: config.providerOverrides,
+      });
+      this.turnAuxLightSupported = auxLightSupported;
+      if (auxLightSupported) {
+        phaseAdapters.set('REFLECT', createLLMAdapter(
+          { ...config, model: reflectModel },
+          { disableThinking: true, reasoningEffort: 'low', maxTokens: REFLECTION_MAX_TOKENS },
+        ));
+      }
       const llmFor = (phase: EngineLlmPhase) => phaseAdapters.get(phase);
       // 插话重构 — side-channel mid-run questions answer on the REFLECT-phase
       // (cheap) adapter when routing is on, else the main model.
@@ -6366,6 +6412,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 记账与 E1.1 反思器（P0-1：关掉时 agent_run 记录与旧格式逐字节一致、
         // 回合末零反思 LLM 调用）。
         evolutionEnabled: config.skills?.evolution !== false,
+        // 轻档不可用的端点直接跳过反思 LLM（模板 lesson 兜底）。
+        reflection: { enabled: this.turnAuxLightSupported },
+        onAuxUsage: (kind, usage) => this.recordAuxUsage(kind, usage),
         injectedSkills: chatTurn ? [] : [
           ...(config.hubSkills ?? []).filter((s) => s.enabled).map((s) => s.name),
           ...(await loadAppSkills(effectiveWorkspace)).map((s) => s.name),
@@ -7955,7 +8004,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 埋点：done 只在窗口真被改写后发出（消息数组换了引用），这里
               // 是主动预压缩与被动压缩两条路的共同落点。idle 预压缩不走
               // 引擎事件，单独在 scheduleBackgroundPreCompaction 里记。
-              this.recordCompaction();
+              this.recordCompaction(event.payload.reason);
+              this.noteTurnCompaction(turnTiming, event.payload.reason);
             }
             break;
           }
@@ -9141,6 +9191,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 账也钉在回合时序记录上——累计值看不出缓存是哪一回合被打掉的，
             // 逐回合的 prompt/cacheHit/cacheMiss 才能归因。commitTurnSettled
             // 在其后（7710/7830），引用后赋值即随落定账一起进 turn_settled。
+            if (event.payload.requestUsages?.length) {
+              turnTiming.requests = [...(turnTiming.requests ?? []), ...event.payload.requestUsages].slice(-200);
+            }
             if (event.payload.usage) {
               turnTiming.usage = mergeTokenUsage(turnTiming.usage, event.payload.usage);
               this.sessionStats.usage = mergeTokenUsage(this.sessionStats.usage, event.payload.usage);
@@ -10100,7 +10153,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 淘汰过历史（evictedMessages>0）就让分区指针全部失效——指针引用的
       // 全量拷贝可能正好在被淘汰的那段里。
       if (compaction.evictedMessages > 0) this.worldState.reset();
-      if (compaction.messages !== compactionInput) this.recordCompaction();
+      if (compaction.messages !== compactionInput) this.recordCompaction(schedule.reason);
       return true;
     } catch {
       return true;
@@ -10479,7 +10532,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 指针引用的全量拷贝可能正好在被淘汰的那段里。
               if (compaction.evictedMessages > 0) this.worldState.reset();
               // idle 预压缩不走引擎的 ContextCompactRetry，改动同样要计数。
-              if (compaction.messages !== compactionInput) this.recordCompaction();
+              if (compaction.messages !== compactionInput) this.recordCompaction(schedule?.reason ?? 'idle');
             }
           } catch {
             // Background pre-compaction must never break the session.

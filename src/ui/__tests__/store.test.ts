@@ -63,6 +63,49 @@ describe('通知跟做率落盘（2026-12-09）', () => {
   });
 });
 
+describe('aux usage stats persistence (2026-12-26 backlog 5)', () => {
+  it('round-trips separate reflect / sideAnswer counts and token usage, ignoring garbage', () => {
+    const previousStorage = (globalThis as any).localStorage;
+    const values = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    try {
+      const sessionId = `stats-aux-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      saveSessionStats(sessionId, {
+        turns: 2,
+        auxCalls: { reflect: 1, sideAnswer: 2 },
+        auxUsage: {
+          reflect: { promptTokens: 1_200, completionTokens: 340 },
+          sideAnswer: { promptTokens: 800, completionTokens: 90, cacheHitTokens: 600 },
+        },
+        searches: [], fileWrites: [], fileReads: [], commands: [],
+      });
+      const loaded = loadSessionStats(sessionId);
+      expect(loaded.auxCalls).toEqual({ reflect: 1, sideAnswer: 2 });
+      expect(loaded.auxUsage).toEqual({
+        reflect: { promptTokens: 1_200, completionTokens: 340 },
+        sideAnswer: { promptTokens: 800, completionTokens: 90, cacheHitTokens: 600 },
+      });
+
+      const badId = `${sessionId}-bad`;
+      saveSessionStats(badId, {
+        turns: 1,
+        auxCalls: { reflect: -1, bogus: Number.NaN } as any,
+        auxUsage: { reflect: { promptTokens: -5, completionTokens: 'x' }, empty: {} } as any,
+        searches: [], fileWrites: [], fileReads: [], commands: [],
+      });
+      const bad = loadSessionStats(badId);
+      expect(bad.auxCalls).toBeUndefined();
+      expect(bad.auxUsage).toBeUndefined();
+    } finally {
+      (globalThis as any).localStorage = previousStorage;
+    }
+  });
+});
+
 describe('session stats persistence', () => {
   it('round-trips the number of LLM interaction turns', () => {
     const previousStorage = (globalThis as any).localStorage;

@@ -25,6 +25,7 @@ import type {
   MessageImage,
   ToolAdapter,
   ToolDefinition,
+  TokenUsage,
   VerificationSummary,
 } from '../shared/types';
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
@@ -228,6 +229,9 @@ export interface HarnessConfig {
   /** E1.1 lesson reflector tuning; omitted = defaults (enabled, 20/day,
    * multi-step threshold 3 tool calls). */
   reflection?: ReflectionConfig;
+  /** 反思/旁答等后台辅助调用的用量回报（诊断统计用，与主回合账分开）。
+   *  调用失败传 undefined，仍计一次调用；不接 = 不记。 */
+  onAuxUsage?: (kind: 'reflect' | 'sideAnswer', usage?: TokenUsage) => void;
   /** P0 棘轮 — 进化总开关（宿主从 config.skills.evolution / PURE_EVOLUTION_DISABLED
    *  解析后传入）。false 时 Harness 少记一笔归因（agent_run 不带 memoryInjection
    *  字段，与旧格式逐字节一致），并强制 E1.1 反思器关闭（P0-1：回合末零反思
@@ -1505,6 +1509,11 @@ export class Harness {
     const memory = this.config.memory;
     if (!memory) return;
     let lesson: ReflectedLesson | undefined;
+    let usageReported = false;
+    const reportUsage = (usage?: TokenUsage) => {
+      usageReported = true;
+      this.config.onAuxUsage?.('reflect', usage);
+    };
     try {
       // E0.3 single-model contract: a missing or throwing REFLECT resolver
       // falls back to the main adapter, same as the engine phases do.
@@ -1524,8 +1533,9 @@ export class Harness {
         })),
         verificationSummary: this.verificationSummary,
         verificationPassed: this.verificationPassed,
-      });
+      }, undefined, reportUsage);
     } catch {
+      if (!usageReported) this.config.onAuxUsage?.('reflect', undefined);
       lesson = undefined;
     }
     if (!lesson) {

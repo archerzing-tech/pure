@@ -177,6 +177,8 @@ export interface CodingAgentConfig {
   isDelegationCall?: EngineContext['isDelegationCall'];
   /** E1.1 lesson reflector tuning; omitted = defaults. */
   reflection?: ReflectionConfig;
+  /** 后台辅助调用（反思/旁答）用量回报，透传给 Harness。 */
+  onAuxUsage?: HarnessConfig['onAuxUsage'];
   /** P0 棘轮 — 进化总开关（GUI 从 config.skills.evolution 解析）；false 时
    *  agent_run 不带 memoryInjection 字段，且 E1.1 反思器强制关闭（P0-1）。 */
   evolutionEnabled?: boolean;
@@ -471,6 +473,7 @@ export class CodingAgent {
       // 引擎在 HANDOVER 里引用它——收尾总结不能把还在飞的支写成完成。
       liveBranchFacts: () => renderBranchLedger(this.subagentOrchestrator.branchView()),
       reflection: config.reflection,
+      onAuxUsage: config.onAuxUsage,
       evolutionEnabled: config.evolutionEnabled,
       injectedSkills: config.injectedSkills,
       // 人格轨道 刀 5 — 长会话人格漂移探针（每个回合免层抽查 + 每 8 轮/命中时

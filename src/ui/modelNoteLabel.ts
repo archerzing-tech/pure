@@ -67,6 +67,14 @@ const WRITE_REWRITE: Label = {
   key: 'toolNote.write.rewrite',
   fallback: '✎ 整篇重写：{path} 之前已有内容，这次又整份重写（{kb}）——局部改动用 edit_file，续写用 append',
 };
+const WRITE_VERIFY: Label = {
+  key: 'toolNote.write.verifyScript',
+  fallback: '✎ 验证脚本偏大：{path}（{kb}）——验证脚本只需覆盖被测行为，收敛 stub、去掉无关仿真',
+};
+const WRITE_TRUNCATED: Label = {
+  key: 'toolNote.write.truncated',
+  fallback: '⚠ 写入可能缺尾：{path}（{kb}，{signal}）——先 append 缺失尾部或整份重写，再验证',
+};
 const WRITE_OTHER: Label = { key: 'toolNote.write.other', fallback: '✎ 写入提示：{path}（{kb}）' };
 
 const PARALLEL: Label = {
@@ -84,11 +92,20 @@ const RENDERERS: Record<string, NoteRenderer> = {
   reuse: (field) => labelOf(REUSE, field('reason'), REUSE_FALLBACK),
   write: (field) => {
     const template = labelOf(
-      { first: WRITE_FIRST, rewrite: WRITE_REWRITE },
+      {
+        first: WRITE_FIRST,
+        rewrite: WRITE_REWRITE,
+        'verify-script': WRITE_VERIFY,
+        truncated: WRITE_TRUNCATED,
+      },
       field('kind'),
       WRITE_OTHER,
     );
-    return fill(template, { path: humanPath(field('path')), kb: field('kb') ?? '' });
+    return fill(template, {
+      path: humanPath(field('path')),
+      kb: field('kb') ?? '',
+      signal: field('signal') ?? '',
+    });
   },
   parallel: (field) => fill(t(PARALLEL.key, PARALLEL.fallback), {
     files: field('main_writes') ?? '?',

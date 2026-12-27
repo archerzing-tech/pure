@@ -952,6 +952,11 @@ export interface TurnTiming {
    *  全期累计，缓存被哪一回合打掉无从归因——逐回合账读这里；provider 没
    *  报 usage 就不写字段（与 branches 同款：没报与零分开）。 */
   usage?: TokenUsage;
+  /** 本回合每一发请求的原始 usage（最近 200 发），逐步骤看 prompt 体积与
+   *  cache 命中随压缩的变化；只在引擎 Completed 带了 requestUsages 时写。 */
+  requests?: TokenUsage[];
+  /** 本回合按触发原因分的压缩次数（与 sessionStats.compactionReasons 同键）。 */
+  compactionReasons?: Record<string, number>;
 }
 
 /** 一条分支事件记录（第 2 期第四刀）：分支事件一等化后的落账形态。 */
@@ -990,6 +995,15 @@ export interface SessionStats {
    *  idle pre-pass). 埋点（2026-12）：压缩是缓存前缀最大的破坏源，按会话计数
    *  才能拿到「多久压一次 / 命中率与压缩次数的关系」，而不是凭体感排期。 */
   compactions?: number;
+  /** 按触发原因分的压缩次数（cache-cold / hard-budget / stale-write /
+   *  provider-rejected / timeout-salvage…）：校准 60K 冷水位与压缩震荡。 */
+  compactionReasons?: Record<string, number>;
+  /** 后台辅助调用次数（reflect = 回合末反思，sideAnswer = 插话旁答）。
+   *  与主回合轮次分开记，才能确认轻档适配器是否在被调用。 */
+  auxCalls?: Record<string, number>;
+  /** 后台辅助调用按类别累计的 token 用量：单独成账，避免把轻档调用的
+   *  消耗混进主回合 usage 掩盖长思考抬头的信号。 */
+  auxUsage?: Record<string, TokenUsage>;
   /** Latency breakdown of recent turns (oldest first, capped — the newest 20). */
   turnTimings?: TurnTiming[];
   /** web_search history (query + timestamp). */
@@ -1073,6 +1087,32 @@ export function groupFileWrites(
   return [...latest.values()].sort((a, b) => b.ts - a.ts);
 }
 
+function normalizeTokenUsageMap(raw: unknown): Record<string, TokenUsage> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, TokenUsage> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const src = value as Record<string, unknown>;
+    const usage: TokenUsage = {};
+    for (const field of ['promptTokens', 'completionTokens', 'cacheHitTokens', 'cacheMissTokens'] as const) {
+      const n = src[field];
+      if (typeof n === 'number' && Number.isFinite(n) && n >= 0) usage[field] = Math.floor(n);
+    }
+    if (Object.keys(usage).length > 0) out[key] = usage;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeReasonCounts(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
+    out[key] = Math.floor(value);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeStats(stats: SessionStats): SessionStats {
   const turns = Number.isFinite(stats.turns) ? Math.max(0, Math.floor(stats.turns as number)) : 0;
   // 旧档只有单次 run 峰值没有累计字段：拿峰值播种，历史会话接着长，不从 0 起。
@@ -1080,13 +1120,24 @@ function normalizeStats(stats: SessionStats): SessionStats {
     ? Math.max(0, Math.floor(stats.totalTurns as number))
     : turns;
   const compactions = Number.isFinite(stats.compactions) ? Math.max(0, Math.floor(stats.compactions as number)) : 0;
+  const compactionReasons = normalizeReasonCounts(stats.compactionReasons);
+  const auxCalls = normalizeReasonCounts(stats.auxCalls);
+  const auxUsage = normalizeTokenUsageMap(stats.auxUsage);
   const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
   const subagentCommandReuseHits = Number.isFinite(stats.subagentCommandReuseHits) ? Math.max(0, Math.floor(stats.subagentCommandReuseHits as number)) : 0;
+  // 先剥掉待规范化的字段再展开：只写「有效才带」，无效/脏值不得随 ...stats 漏回去。
+  const { compactionReasons: _rawReasonCounts, auxCalls: _rawAuxCalls, auxUsage: _rawAuxUsage, ...rest } = stats;
+  void _rawReasonCounts;
+  void _rawAuxCalls;
+  void _rawAuxUsage;
   return {
-    ...stats,
+    ...rest,
     turns,
     totalTurns,
     compactions,
+    ...(compactionReasons ? { compactionReasons } : {}),
+    ...(auxCalls ? { auxCalls } : {}),
+    ...(auxUsage ? { auxUsage } : {}),
     commandReuseHits,
     subagentCommandReuseHits,
     noteFollowThrough: normalizeNoteFollowThrough(stats.noteFollowThrough),
@@ -1128,6 +1179,9 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     turns: data.turns,
     totalTurns: data.totalTurns,
     compactions: data.compactions,
+    compactionReasons: data.compactionReasons,
+    auxCalls: data.auxCalls,
+    auxUsage: data.auxUsage,
     searches: data.searches ?? [],
     fileWrites: data.fileWrites ?? [],
     fileReads: data.fileReads ?? [],

@@ -19,7 +19,8 @@
 // 词表（模型读到的字段名，界面按同名 key 取文案参数，改名前先想清楚两边）：
 //   reuse    executed · reason · scope · workspace_changed · next
 //   write    path [· path_encoding] · chars · kb · kind [· previous_chars · shrink]
-//            · cost · next
+//            · cost · next；kind=verify-script 为 path/chars/kb/kind/next，
+//            kind=truncated 为 path/chars/kb/kind/signal/next
 //   parallel main_writes · main_bytes · delegations · cost · action · if_split · if_coupled
 //
 // 值来自不可控输入时（如用户传的 path）生产端必须先编码成无空白形态，不能指望

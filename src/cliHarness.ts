@@ -51,7 +51,7 @@ import { createEmbeddingMemoryStore } from './shared/memoryFactory';
 import { harvestUserPreferences } from './shared/memory';
 import { distillSkill, pickDistillSource } from './shared/skillDistill';
 import { writeAutoSkillDir } from './cliSkillStore';
-import { promptBudgetForProvider, promptBudgetLiveLine } from './shared/providers';
+import { promptBudgetForProvider, promptBudgetLiveLine, supportsLightAuxCall } from './shared/providers';
 import { buildExtractPrompt, type SummarizeForExtract } from './shared/webExtract';
 import { promptAssembler, type PromptSkill } from './shared/PromptAssembler';
 import { renderBranchLedger } from './shared/branchLedger';
@@ -62,7 +62,7 @@ import { failureHistoryFromMemories } from './engine/FailurePolicy';
 import { cyan, dim, green, red, yellow } from './termcolors';
 import type { MCPServerConfig } from './adapter/mcp/MCPTransport';
 import type { IStateStore, IMemoryStore, LLMAdapter, ToolAdapter, ToolDefinition, EngineLlmPhase } from './shared/types';
-import { phaseModelOverrides } from './shared/phaseModels';
+import { phaseModelOverrides, reflectModelFor } from './shared/phaseModels';
 import { createAdapter } from './cliAdapter';
 import { DEFAULT_BUDGET, evolutionCfg, PURE_DIR } from './cliConfig';
 import { loadUserHooks } from './shared/userHooks';
@@ -891,6 +891,15 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
   const harness = new Harness({
     sessionId,
     llm: adapter,
+    // 反思 LLM 只在能压住暗思考的端点上跑；不支持的端点直接走模板 lesson。
+    reflection: {
+      enabled: supportsLightAuxCall({
+        provider: args.provider,
+        model: reflectModelFor(args.phaseModels, args.model) ?? args.model,
+        customProviders: args.customProviders,
+        providerOverrides: args.providerOverrides,
+      }),
+    },
     // 下层 AGENTS.md 的引擎侧通路（2026-11-15）：模型真读了哪个文件，就把
     // 那个目录的规则带进下一轮。请求文本里的路径提示仍是提前量，两条口子
     // 共用 conventionsForPaths 一份实现。

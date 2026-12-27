@@ -25,6 +25,8 @@ const keysOf = (note: ModelNote): string[] => note.fields.map(([key]) => key);
 const REUSE_KEYS = ['executed', 'reason', 'scope', 'workspace_changed', 'next'];
 const WRITE_KEYS = ['path', 'chars', 'kb', 'kind', 'cost', 'next'];
 const WRITE_REWRITE_KEYS = ['path', 'chars', 'kb', 'kind', 'previous_chars', 'shrink', 'next'];
+const WRITE_VERIFY_KEYS = ['path', 'chars', 'kb', 'kind', 'next'];
+const WRITE_TRUNCATED_KEYS = ['path', 'chars', 'kb', 'kind', 'signal', 'next'];
 const PARALLEL_KEYS = ['main_writes', 'main_bytes', 'delegations', 'cost', 'action', 'if_split', 'if_coupled'];
 
 const writeFacts = (path: string, content: string) => ({
@@ -61,6 +63,20 @@ describe('方言词表：每个域产出的字段名与顺序', () => {
     const note = watch.noteModel(writeFacts('docs/My Design.md', 'x'.repeat(7_000)));
     expect(note).not.toBeNull();
     expect(keysOf(note!)).toEqual(['path', 'path_encoding', 'chars', 'kb', 'kind', 'cost', 'next']);
+  });
+
+  it('write 验证脚本过大：path/chars/kb/kind/next', () => {
+    const watch = createWriteFeedbackWatch();
+    const note = watch.noteModel(writeFacts('tests/verify.js', 'x'.repeat(8_500)));
+    expect(note).not.toBeNull();
+    expect(keysOf(note!)).toEqual(WRITE_VERIFY_KEYS);
+  });
+
+  it('write 截断启发式：path/chars/kb/kind/signal/next', () => {
+    const watch = createWriteFeedbackWatch();
+    const note = watch.noteModel(writeFacts('data.json', '{"a":'));
+    expect(note).not.toBeNull();
+    expect(keysOf(note!)).toEqual(WRITE_TRUNCATED_KEYS);
   });
 
   it('parallel：主线直写越阈值且零委派时，字段表固定', () => {

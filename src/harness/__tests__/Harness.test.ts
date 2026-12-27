@@ -1745,7 +1745,7 @@ describe('Harness lesson reflector (E1.1)', () => {
     };
   }
 
-  function reflectLLM(reply: () => Promise<{ content: string }>): LLMAdapter & { calls: number } {
+  function reflectLLM(reply: () => Promise<{ content: string; usage?: { promptTokens?: number; completionTokens?: number } }>): LLMAdapter & { calls: number } {
     const adapter = {
       calls: 0,
       stream: async function* (): AsyncGenerator<LLMChunk, void, void> { yield { type: 'done', content: '', toolCalls: [] }; },
@@ -1760,6 +1760,7 @@ describe('Harness lesson reflector (E1.1)', () => {
     reflect?: LLMAdapter;
     reflection?: { enabled?: boolean; dailyCap?: number; sessionCap?: number };
     evolutionEnabled?: boolean;
+    onAuxUsage?: (kind: 'reflect' | 'sideAnswer', usage?: { promptTokens?: number; completionTokens?: number }) => void;
   }): Harness {
     // A working read_file adapter so the engine actually executes the tool
     // rounds — without one it abandons the loop after the first call and the
@@ -1786,6 +1787,7 @@ describe('Harness lesson reflector (E1.1)', () => {
       llmFor: (phase) => (phase === 'REFLECT' ? opts.reflect : undefined),
       reflection: opts.reflection,
       evolutionEnabled: opts.evolutionEnabled,
+      onAuxUsage: opts.onAuxUsage,
     });
   }
 
@@ -1817,6 +1819,33 @@ describe('Harness lesson reflector (E1.1)', () => {
     expect(reflect.calls).toBe(1);
     // The template lesson is NOT written when reflection succeeded.
     expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(false);
+  });
+
+  it('reports reflection usage separately through onAuxUsage even when the call fails', async () => {
+    const memStore = new FakeMemoryStore();
+    const main = multiStepLLM(3, 'all done');
+    const reported: Array<{ kind: string; usage?: { promptTokens?: number; completionTokens?: number } }> = [];
+    const reflect = reflectLLM(async () => ({
+      content: JSON.stringify({ symptom: 's', rootCause: 'r', prevention: 'p', recovery: 'r', evidence: [] }),
+      usage: { promptTokens: 120, completionTokens: 34 },
+    }));
+    const harness = harnessWith({
+      memStore, llm: main, reflect,
+      onAuxUsage: (kind, usage) => reported.push({ kind, usage }),
+    });
+    await collect(harness.run('SYS', 'inspect several files'));
+    await harness.settleReflections();
+    expect(reported).toEqual([{ kind: 'reflect', usage: { promptTokens: 120, completionTokens: 34 } }]);
+
+    const failingReported: Array<{ kind: string; usage?: unknown }> = [];
+    const failing = harnessWith({
+      memStore: new FakeMemoryStore(), llm: multiStepLLM(3, 'all done'),
+      reflect: reflectLLM(async () => { throw new Error('provider down'); }),
+      onAuxUsage: (kind, usage) => failingReported.push({ kind, usage }),
+    });
+    await collect(failing.run('SYS', 'inspect several files'));
+    await failing.settleReflections();
+    expect(failingReported).toEqual([{ kind: 'reflect', usage: undefined }]);
   });
 
   it('cites real evidence ids as high confidence when the model uses the catalog', async () => {

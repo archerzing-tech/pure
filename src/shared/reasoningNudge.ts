@@ -17,7 +17,11 @@
 /** 单轮 reasoning 正文到这个量才提醒（正常编码轮多为 1–5K；2026-12-26 真机
  *  单步 9.7K 仍无成本信号，阈值从 12K 收到 8K，让软提醒先到一步）。 */
 const REASONING_NUDGE_CHARS = 8_000;
-const DEFAULT_CAP_CHARS = 32_000;
+/** 首轮规划保留完整硬顶：首步要定方案，32K 与旧行为一致。 */
+export const PLANNING_REASONING_CAP_CHARS = 32_000;
+/** 执行中后续步骤收紧到 14K（2026-12-26 分档）：正常编码轮 1–5K，14K 仍
+ *  是 3–10 倍余量；首轮 9.7K 的规划空间不再延续到每一轮工具之后。 */
+export const EXECUTION_REASONING_CAP_CHARS = 14_000;
 /** 被验证守卫拦下后的思考硬顶（2026-12-25 复测判例）：守卫已经给出「别再
  *  重跑、改代码或收尾」的确定性理由，模型却继续在脑内演算测试 stub 的帧
  *  时间（单步 31s）。此时把下一轮思考收紧到 6k 字符，逼它动手或收手。 */
@@ -40,9 +44,9 @@ export interface ReasoningNudgeTracker {
  * 思考硬顶（阶段 1）：单轮 reasoning 字符数到这个量就停消费本轮流——不
  * 是劝，是断。appwall 判例单轮烧到 5 万字符还在自检，正文只剩 1.3K；
  * 软提醒（12K 线）只在配平点送达一次，救不了已经在流里烧的这一轮。
- * 32K 是正常编码轮（1–5K）的 6 倍以上，深推理任务（复杂规划/调试）仍有
- * 足够空间。env `PURE_REASONING_CAP_CHARS` 可覆盖，0 = 关（A/B 对照需要
- * 同一代码跑两个臂，关闸与开闸必须同源，见 stopAtGreenEnabled 判例）。
+ * 首轮 32K 给规划留足空间，后续执行轮收到 14K；env
+ * `PURE_REASONING_CAP_CHARS` 可覆盖，0 = 关（A/B 对照需要同一代码跑两个臂，
+ * 关闸与开闸必须同源，见 stopAtGreenEnabled 判例）。
  * WebView 里没有 process，落到默认分支。
  */
 function envCapChars(): number | undefined {
@@ -62,7 +66,8 @@ export function createReasoningNudgeTracker(): ReasoningNudgeTracker {
     capChars(): number {
       const fromEnv = envCapChars();
       if (fromEnv !== undefined) return fromEnv;
-      return tightenedRound === round ? GUARD_TIGHTENED_CAP_CHARS : DEFAULT_CAP_CHARS;
+      if (tightenedRound === round) return GUARD_TIGHTENED_CAP_CHARS;
+      return round <= 1 ? PLANNING_REASONING_CAP_CHARS : EXECUTION_REASONING_CAP_CHARS;
     },
     tightenNextRound(): void {
       tightenedRound = round + 1;

@@ -16,12 +16,29 @@
 // shared 层不碰存储、不读 i18n（parallelNudge / providerSelfHeal 同构）。
 
 import { buildModelNote, type ModelNote } from './modelVoice';
+import { isVerificationScriptPath } from './verificationHygiene';
+import { detectTruncatedWrite } from './writeTruncation';
 
 /** 单次 write_file 正文到这个体量才提醒（≈ 一篇长文档或一个中等模块）。 */
 export const LARGE_WRITE_CHARS = 6_000;
 
 /** 同路径再次整写时，正文超过这个量才算「重写」——几百字符的补丁不值得拦。 */
 export const REWRITE_MIN_CHARS = 1_200;
+
+/** 验证脚本超过这个体量就提示精简（2026-12-26 backlog 1）：验证脚本本该只
+ *  覆盖要测的行为，几千行 stub 本身会变成第二份产品代码。 */
+export const VERIFICATION_SCRIPT_LARGE_CHARS = 8_000;
+/** 验证脚本逼近主产物体量的判据：主产物至少 6KB，脚本 ≥4KB 且 ≥主产物一半。 */
+const VERIFICATION_PRODUCT_MIN_CHARS = 6_000;
+const VERIFICATION_SCRIPT_MIN_FOR_RATIO = 4_000;
+
+/** 验证脚本是否过大：绝对阈值优先，其次看是否逼近本次会话写入的最大主产物。 */
+export function verificationScriptOversized(chars: number, largestProductChars: number): boolean {
+  if (chars >= VERIFICATION_SCRIPT_LARGE_CHARS) return true;
+  return largestProductChars >= VERIFICATION_PRODUCT_MIN_CHARS
+    && chars >= VERIFICATION_SCRIPT_MIN_FOR_RATIO
+    && chars >= largestProductChars * 0.5;
+}
 
 /** 回退开关：`PURE_WRITE_FEEDBACK=0`（与验收即停/无进展同款，便于同码 A/B）。 */
 export function writeFeedbackEnabled(): boolean {
@@ -119,6 +136,8 @@ export function getWriteFeedbackWatch(): WriteFeedbackWatch {
 export function createWriteFeedbackWatch(): WriteFeedbackWatch {
   const seen = new Map<string, PathRecord>();
   const announced = new Set<string>();
+  // 本次会话写过的最大主产物体量（不含验证脚本），用来判验证脚本是否逼近主产物。
+  let largestProductChars = 0;
 
   const noteModel = (facts: WriteCallFacts): ModelNote | null => {
     if (!facts.success) return null;
@@ -144,6 +163,39 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
     const previousChars = entry.chars;
     entry.chars += content.length;
     entry.writes += 1;
+
+    const verifyScript = isVerificationScriptPath(path);
+    if (!verifyScript) largestProductChars = Math.max(largestProductChars, content.length);
+
+    // 截断启发式（2026-12-26 backlog 2）：内容呈明显缺尾时，体量成本先让位给
+    // 「先补完再谈优化」，否则模型可能带着半截文件继续往下走。
+    const truncated = detectTruncatedWrite(path, content);
+    if (truncated) {
+      return buildModelNote('write', [
+        ...pathFields(path),
+        ['chars', String(content.length)],
+        ['kb', kb(content.length)],
+        ['kind', 'truncated'],
+        ['signal', truncated.signal],
+        ['next', 'append-the-missing-tail-or-re-emit-the-complete-file-before-verifying'],
+      ]);
+    }
+
+    // 验证脚本体积反馈（2026-12-26 backlog 1）：过大的验证脚本本身会变成第二份
+    // 产品代码，且每轮重读；给体量事实，建议收敛到被测行为本身。
+    if (verifyScript && verificationScriptOversized(content.length, largestProductChars)) {
+      const key = `verify:${path}`;
+      if (!announced.has(key)) {
+        announced.add(key);
+        return buildModelNote('write', [
+          ...pathFields(path),
+          ['chars', String(content.length)],
+          ['kb', kb(content.length)],
+          ['kind', 'verify-script'],
+          ['next', 'keep-the-verification-script-minimal-to-the-behavior-under-test'],
+        ]);
+      }
+    }
 
     if (firstWrite) {
       // 首次提示只管「大写入」：几百到几千字符的首次写入不值得讲拆分形状。
@@ -193,6 +245,7 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
     reset(): void {
       seen.clear();
       announced.clear();
+      largestProductChars = 0;
     },
   };
 }

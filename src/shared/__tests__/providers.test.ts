@@ -32,6 +32,7 @@ import {
   resolveReasoningEffort,
   resolveAnthropicThinkingBudget,
   planThinkingOffExtraBody,
+  supportsLightAuxCall,
   isCustomKeyless,
   isCustomProviderId,
   isLocalEndpoint,
@@ -996,6 +997,31 @@ describe('planThinkingOffExtraBody（压暗思考参数）', () => {
   it('custom provider 名字不带 glm 但端点是 bigmodel 也命中（host 兜底）', () => {
     expect(planThinkingOffExtraBody('my-relay', 'https://open.bigmodel.cn/api/anthropic', 'glm-5.3-flash'))
       .toEqual({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+  });
+});
+
+describe('supportsLightAuxCall（后台轻档调用能力）', () => {
+  it('支持 reasoning_effort low / GLM 关思考 / 官方 Claude 的端点可用', () => {
+    // DeepSeek V4 系：能发 reasoning_effort=low（词表允许 low）。
+    expect(supportsLightAuxCall({ provider: 'deepseek', model: 'deepseek-v4-flash' })).toBe(true);
+    // GLM 5.3：走 thinking enabled + reasoning_effort low。
+    expect(supportsLightAuxCall({ provider: 'glm', model: 'glm-5.3-flash' })).toBe(true);
+    // 普通无暗推理模型：轻档补全本身就很轻。
+    expect(supportsLightAuxCall({ provider: 'openai', model: 'gpt-4o' })).toBe(true);
+    // 官方 Claude 3.7/4：走原生 thinking 预算控制。
+    expect(supportsLightAuxCall({ provider: 'anthropic', model: 'claude-sonnet-4-5', protocol: 'anthropic' })).toBe(true);
+  });
+
+  it('命中已知推理族却没有可用旋钮时返回 false（应走模板 lesson）', () => {
+    // deepseek-reasoner 不在 2026+ reasoning_effort 名单，也没有关思考开关。
+    expect(supportsLightAuxCall({ provider: 'deepseek', model: 'deepseek-reasoner' })).toBe(false);
+    // 模型行显式关闭 reasoning_effort（撤参）时，推理族仍然会暗思考。
+    const custom: CustomProvider = {
+      ...OLLAMA_PRESET, id: 'ds', name: 'DS', baseURL: 'https://api.deepseek.com/v1',
+      defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'],
+      modelBudgets: { 'deepseek-v4-flash': { reasoningEffort: 'off' } },
+    };
+    expect(supportsLightAuxCall({ provider: 'ds', model: 'deepseek-v4-flash', customProviders: [custom] })).toBe(false);
   });
 });
 

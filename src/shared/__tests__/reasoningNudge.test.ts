@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'bun:test';
-import { createReasoningNudgeTracker } from '../reasoningNudge';
+import { createReasoningNudgeTracker, EXECUTION_REASONING_CAP_CHARS, PLANNING_REASONING_CAP_CHARS } from '../reasoningNudge';
 
 describe('reasoningNudge', () => {
   it('低于阈值的思考不注水', () => {
@@ -36,11 +36,15 @@ describe('reasoningCapChars 硬顶', () => {
   const orig = process.env.PURE_REASONING_CAP_CHARS;
   afterEach(() => { if (orig === undefined) delete process.env.PURE_REASONING_CAP_CHARS; else process.env.PURE_REASONING_CAP_CHARS = orig; });
 
-  it('缺省 32K', () => {
+  it('缺省首轮 32K，执行中后续轮收紧到 14K', () => {
     delete process.env.PURE_REASONING_CAP_CHARS;
     const nudge = createReasoningNudgeTracker();
     nudge.beginRound();
+    expect(nudge.capChars()).toBe(PLANNING_REASONING_CAP_CHARS);
     expect(nudge.capChars()).toBe(32_000);
+    nudge.beginRound();
+    expect(nudge.capChars()).toBe(EXECUTION_REASONING_CAP_CHARS);
+    expect(nudge.capChars()).toBe(14_000);
   });
 
   it('env 覆盖与关闸', () => {
@@ -57,8 +61,10 @@ describe('reasoningCapChars 硬顶', () => {
     const nudge = createReasoningNudgeTracker();
     nudge.beginRound();
     expect(nudge.capChars()).toBe(32_000);
+    nudge.beginRound();
+    expect(nudge.capChars()).toBe(14_000);
     process.env.PURE_REASONING_CAP_CHARS = '-5';
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(14_000);
   });
 
   it('验证守卫拒绝后只收紧下一轮 6K，再下一轮恢复；env 显式覆盖仍优先', () => {
@@ -75,7 +81,7 @@ describe('reasoningCapChars 硬顶', () => {
     expect(nudge.capChars()).toBe(100);
     delete process.env.PURE_REASONING_CAP_CHARS;
     nudge.beginRound();
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(14_000);
   });
 
   it('两个 tracker 的收紧状态互不影响（子代理不压主会话，反之亦然）', () => {
@@ -87,6 +93,6 @@ describe('reasoningCapChars 硬顶', () => {
     a.beginRound();
     b.beginRound();
     expect(a.capChars()).toBe(6_000);
-    expect(b.capChars()).toBe(32_000);
+    expect(b.capChars()).toBe(14_000);
   });
 });

@@ -965,7 +965,7 @@ export type EngineEvent =
   // `attempt: 0` is the engine's PROACTIVE pre-send pass (no provider
   // rejection involved); 1..N are the reactive retries. Observability only —
   // the compaction itself is transparent to the user.
-  | { type: 'ContextCompactRetry'; payload: { stage?: 'start' | 'done'; attempt: number; evictedMessages: number; reclaimedTokens: number; estimatedTokens: number }; timestamp: number }
+  | { type: 'ContextCompactRetry'; payload: { stage?: 'start' | 'done'; attempt: number; evictedMessages: number; reclaimedTokens: number; estimatedTokens: number; /** 触发原因（cache-cold / hard-budget / stale-write / provider-rejected / timeout-salvage…），落 stats.json 与 turn_settled 供校准水位。 */ reason?: string }; timestamp: number }
   // Wire-layer lifecycle (retries / backoff / route failover) forwarded from
   // the transport so a long silent connect window can be labeled honestly
   // ("连接不太顺，正在重试…") instead of reading as a frozen model.
@@ -984,5 +984,5 @@ export type EngineEvent =
   // what the subagent is actually doing instead of a silent spinner.
   | { type: 'SubagentActivity'; payload: SubagentActivityEvent; timestamp: number }
   | { type: 'Error'; payload: { code: string; message: string; stateType: AgentStateType; recoverable: boolean; recoveryAction?: 'retry' | 'reflect' | 'skip' | 'terminate' }; timestamp: number }
-  | { type: 'Completed'; payload: { finalOutput?: string; isComplete: boolean; interrupted: boolean; turnCount: number; messages?: Message[]; usage?: TokenUsage; verification?: VerificationSummary }; timestamp: number }
+  | { type: 'Completed'; payload: { finalOutput?: string; isComplete: boolean; interrupted: boolean; turnCount: number; messages?: Message[]; usage?: TokenUsage; /** 每发请求的原始 usage（按请求聚合，含 cache 命中），供逐步骤缓存归因。 */ requestUsages?: TokenUsage[]; verification?: VerificationSummary }; timestamp: number }
   | { type: 'Interrupted'; payload: { reason: string; /** 结构化中断码（'stream_timeout_first_token' / 'stream_timeout_midstream' / 'stream_timeout'（旧兜底）/ 'failure_policy_stop'…）：UI 分类的第一依据，prose 正则仅遗留回退 */ reasonCode?: string; lastState?: AgentStateType; completedSteps: string[]; messages?: Message[]; turnCount?: number }; timestamp: number };

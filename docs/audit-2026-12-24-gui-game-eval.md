@@ -257,3 +257,13 @@
   5. 反思/旁答调用 token 单独计入诊断统计，确认轻档适配器在各 provider 上确实生效；不支持的端点直接优先模板 lesson。
   6. 用原四轮游戏案例跑一次完整真机复测，确认重复验证守卫、自测失败提示、60K 压缩与思考收紧在长任务里的综合效果。
   7. 网关侧 cacheHit 0% 按用户决定不再处理。
+
+### 7.13 审计 backlog 1–5 落地（2026-12-26）
+
+- **验证脚本过大反馈（backlog 1）**：`writeFeedback.ts` 新增 `verificationScriptOversized` / `VERIFICATION_SCRIPT_LARGE_CHARS = 8000`：验证脚本 ≥8KB，或主产物（本次会话最大非验证脚本体量）≥6KB 且脚本 ≥4KB 且达主产物一半时，在工具结果里追加 `write` 域 `kind=verify-script` 事实；同路径只提示一次。词表与界面渲染同步到 `modelVoice.ts`、`modelNoteLabel.ts`、`i18n.ts`。
+- **写入截断预警（backlog 2）**：新增纯函数 `src/shared/writeTruncation.ts`，对 `.html/.htm`（未闭合文档/script/style）、`.json`（解析失败）、JS/TS 家族（括号/字符串/注释/模板未闭合、悬空运算符）做机械缺尾判定；未知扩展名不报。`writeFeedback` 接入 `write` 域 `kind=truncated`，同路径重复截断继续提示；append 不做判定。
+- **裁剪/摘要分层与可观测性（backlog 3）**：`ContextEngine` 既有 L1 本地确定性裁剪（工具结果 / 写入正文→占位符）先于 L2 摘要的阶梯保持不变；本批补齐观测面：`AgentLoopEngine` 在 `Completed` 回传每发请求聚合 usage（`requestUsages`，最多 200 发），`ContextCompactRetry` done 附压缩触发 `reason`；`ChatController` 将 `requests` 与 `compactionReasons` 落入 `turn_settled` / `turnTimings`，`sessionStats.compactionReasons` 随 `stats.json` 往返，用于校准 60K 冷水位与压缩震荡。
+- **思考预算分档（backlog 4）**：`reasoningNudge.ts` 首轮 THINK 保留 32K 规划上限，执行中后续步骤默认收紧到 14K（`PLANNING_REASONING_CAP_CHARS` / `EXECUTION_REASONING_CAP_CHARS`），验证守卫后的单轮 6K 收紧与 env `PURE_REASONING_CAP_CHARS` 覆盖优先级不变。
+- **反思/旁答独立记账与端点能力闸（backlog 5）**：`SessionStats` 新增 `auxCalls` / `auxUsage`（按 `reflect` / `sideAnswer` 分账，随 `stats.json` 往返）；`reflectTurn` 透出 `usage`，`HarnessConfig` / `CodingAgentConfig` 新增 `onAuxUsage`，GUI 反思与旁答分别落账。`providers.ts` 新增 `supportsLightAuxCall`：GLM 关思考/降档、可发 `reasoning_effort=low` 的模型族、官方 Claude 3.7/4 以及普通无暗推理模型放行；命中已知推理族却无可用旋钮的端点（如老 `deepseek-reasoner`、行设置 `off` 却仍会暗推理的模型）直接跳过反思 LLM 与旁答，走模板 lesson / 收尾统一作答。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、相关单测通过（`writeFeedback` / `writeTruncation` / `modelNoteVocabulary` / `modelNoteLabel` / `reasoningNudge` / `providers` / `Harness` / `LessonReflector` / `store` / `AgentLoopEngine` / `chat`）；本批未重建 app，未跑完整四轮游戏 GUI 复测。
+- **仍留待办**：完整四轮游戏真机复测（原 backlog 6）；网关侧 cacheHit 0% 按用户决定不再处理（原 backlog 7）。

@@ -9,6 +9,7 @@ import {
   REWRITE_MIN_CHARS,
   createWriteFeedbackWatch,
   writeVolumeChars,
+  verificationScriptOversized,
 } from '../writeFeedback';
 
 const big = (n: number) => 'x'.repeat(n);
@@ -137,6 +138,47 @@ describe('createWriteFeedbackWatch', () => {
     const watch = createWriteFeedbackWatch();
     const note = watch.note({ toolName: 'mcp__fs__write_file', args: { path: 'a.txt', content: big(8_000) }, success: true });
     expect(note).toContain('chars=8000');
+  });
+
+  it('验证脚本过大时给精简提示：绝对阈值 8KB 或逼近主产物体量', () => {
+    const watch = createWriteFeedbackWatch();
+    const bigVerify = watch.note(write('tests/verify.js', big(8_500)));
+    expect(bigVerify).toContain('kind=verify-script');
+    expect(bigVerify).toContain('chars=8500');
+    expect(bigVerify).toContain('keep-the-verification-script-minimal');
+    // 同一路径只提示一次
+    expect(watch.note(write('tests/verify.js', big(9_000)))).not.toContain('kind=verify-script');
+    // 逼近主产物：主产物 10KB，验证脚本 5KB 也提示
+    const watch2 = createWriteFeedbackWatch();
+    expect(watch2.note(write('src/game.js', big(10_000)))).toContain('kind=first');
+    const ratio = watch2.note(write('tests/check.js', big(5_000)));
+    expect(ratio).toContain('kind=verify-script');
+    // 小验证脚本（低于 4KB）即使相对占比高也不提示
+    const watch3 = createWriteFeedbackWatch();
+    watch3.note(write('src/game.js', big(9_000)));
+    expect(watch3.note(write('tests/check.js', big(2_000)))).not.toContain('kind=verify-script');
+    expect(verificationScriptOversized(8_000, 0)).toBe(true);
+    expect(verificationScriptOversized(5_000, 6_000)).toBe(true);
+    expect(verificationScriptOversized(2_999, 5_000)).toBe(false);
+  });
+
+  it('截断启发式：缺尾的 HTML/JSON/JS 写入给出 truncated 提示，完整内容不提示', () => {
+    const watch = createWriteFeedbackWatch();
+    const html = watch.note(write('index.html', '<!doctype html><html><body><div>half'));
+    expect(html).toContain('kind=truncated');
+    expect(html).toContain('signal=html-unclosed');
+    expect(html).toContain('append-the-missing-tail');
+    const json = watch.note(write('data.json', '{"a":1,"b":'));
+    expect(json).toContain('kind=truncated');
+    expect(json).toContain('signal=json-invalid');
+    const js = watch.note(write('src/app.js', 'function f() { return 1;'));
+    expect(js).toContain('signal=unbalanced-brackets');
+    // 完整内容不被误报
+    expect(watch.note(write('good.html', '<!doctype html><html><body>ok</body></html>'))).toBe('');
+    expect(watch.note(write('good.json', '{"a":1}'))).toBe('');
+    expect(watch.note(write('good.js', 'export const a = 1;'))).toBe('');
+    // append 分段可能是半截正文，不做截断判定
+    expect(watch.note(write('part.html', '<div', { append: true }))).toBe('');
   });
 
   it('不同路径各自给首次提示；reset 清空会话账', () => {

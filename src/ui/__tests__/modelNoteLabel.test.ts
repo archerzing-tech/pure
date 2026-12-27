@@ -37,6 +37,23 @@ describe('describeModelNote', () => {
     expect(describeModelNote(rewrite)).toContain('整篇重写');
   });
 
+  it('验证脚本过大与截断提示各有专属人话', () => {
+    const verify = buildModelNote('write', [
+      ['path', 'tests/verify.js'],
+      ['kb', '8.5KB'],
+      ['kind', 'verify-script'],
+    ]);
+    expect(describeModelNote(verify)).toContain('验证脚本偏大');
+    const truncated = buildModelNote('write', [
+      ['path', 'index.html'],
+      ['kb', '12KB'],
+      ['kind', 'truncated'],
+      ['signal', 'html-unclosed'],
+    ]);
+    expect(describeModelNote(truncated)).toContain('可能缺尾');
+    expect(describeModelNote(truncated)).toContain('html-unclosed');
+  });
+
   it('并行通知翻成「直写了几个文件、零委派」', () => {
     const note = buildModelNote('parallel', [['main_writes', '4'], ['main_bytes', '28KB']]);
     const text = describeModelNote(note);
