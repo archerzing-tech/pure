@@ -300,3 +300,18 @@
 - **压缩与效率**：`cache-cold` 目标水位驱动（§7.14）已在 4.14.5 四轮复测中体现（121 turns / 5 次压缩，`cache-cold` 单压缩掉到 ~40K，不再贴 60K 抖动）；`auxUsage` 与逐发 `requests` 落盘可见；网关 0% 缓存按用户决定不处理。
 - **`write_file` 缺尾与会话落盘滞后**：缺尾由 `writeTruncation` 写入结果预警 + Rust 写后磁盘字节校验双保险；`chat.ts` 终态落盘改为先等 `turn_messages` 事件写盘、再 `await persistSession` 写 `session.json`/`messages.jsonl`、最后追加 `turn_settled` 并 `setStreaming(false)`，确保 UI 释放“生成中”前磁盘已含最后几步与终态答复；事件 sink 仍保留 15s 单行看门狗。
 - **验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail，469 files）通过。
+
+### 7.16 4.14.5 最终构建四轮真机复测（2026-12-27）
+
+- **会话**：`session_1798344260347_2`，新开会话依次发送原四轮贪吃蛇需求（最终构建含 §7.15 收紧）。
+- **四轮数据**：
+
+| 轮次 | totalMs | 请求数 | prompt tokens | completion tokens | cacheHit | 压缩原因 |
+|---|---:|---:|---:|---:|---:|---|
+| 1 贪吃蛇 + 校验脚本 | 231,295 | 19 | 735,479 | 20,988 | 0 | 无 |
+| 2 UI/交互改造 | 319,668 | 29 | 1,433,215 | 21,828 | 0 | cache-cold ×3 |
+| 3 关卡系统（3 关） | 382,573 | 39 | 1,958,892 | 26,438 | 32,768 | cache-cold ×2 |
+| 4 文案中文化 | 209,423 | 37 | 1,920,817 | 6,287 | 0 | cache-cold ×1 |
+
+- **结果**：`totalTurns=131`、`compactions=6`（全部 cache-cold，目标水位 ~40K）、`auxCalls.reflect=3`、`auxUsage.reflect` prompt 7,570 / completion 6,144；`messages.jsonl` 298 条、`session.json`/`events.jsonl` 在回合结束后即时更新（不再停到下一轮），`messages.jsonl` 首条保留 system，第 3 轮正确实现 3 关。
+- **仍有观察**：验证脚本改动不重置守卫后，第 1/3/4 轮各出现 2 次拒绝（模型仍在改测试脚本后尝试重跑，被拒两次后由释放机制放行一次；实际 verify 真跑 4–5 次，非无限循环），第 3 轮最终发现并修复产品真回归（`POINTS_PER_FOOD` 被误删）。16K/8K 思考硬顶在第 1/3 轮开局触发 2 次截断提示；第 2 轮出现多次首字等待 >15s 的「还在等模型开口」提示，对应 WorkBuddy 网关/模型长推理与工具轮间隙，无请求失败或中断事件，回合正常完成。

@@ -12,7 +12,7 @@ v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起�
 
 验证守卫与反馈：成功写入后重置重复调用计数，改一次跑一次验证不再触发 `repeated_call`；只改验证脚本不重置重复验证计数也不清「已通过」结论，避免模型反复修自写测试 stub 再跑（拒绝文案说明测试脚本改动不改变产品行为）；验证脚本越线后每再涨 2KB 再提醒一次；`no_write` 提示改为「连续 N 个回合无成功写入」。非流式 `complete()` 回报 usage，反思/旁答辅助调用按 `auxUsage` 独立落账；思考硬顶收紧为首轮规划 16K / 执行 8K、软提醒 6K；终态落盘顺序改为 turn_messages → 会话快照 → turn_settled → 释放流式态，避免 UI 已完成而磁盘停更。
 
-验证：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail）通过；重建替换 `/Applications/pure.app` 后完成原四轮贪吃蛇真机复测（121 turns、5 次压缩、转录完整持久化），数据记录在审计文档 §7.14。
+验证：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail）通过；重建替换 `/Applications/pure.app` 后完成原四轮贪吃蛇真机复测（131 turns、6 次压缩、转录完整持久化，终态磁盘先于界面释放流式态落盘），数据记录在审计文档 §7.14–§7.16。
 
 ## v4.14.4
 
