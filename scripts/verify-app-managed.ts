@@ -24,8 +24,9 @@ function run(cmd: string, args: string[]): { status: number | null; stdout: stri
 }
 
 async function runAbsentPhase(root: string): Promise<void> {
-  const dllPath = join(root, 'Demo.dll');
-  const jarPath = join(root, 'App.jar');
+  const appDir = join(root, 'My App');
+  const dllPath = join(appDir, 'Demo.dll');
+  const jarPath = join(appDir, 'App.jar');
   const adapter = new NodeToolAdapter({ workspace: process.cwd() });
 
   const types = await runBinaryQueryTool({ target: dllPath, query: 'symbols' }, adapter, undefined);
@@ -44,8 +45,10 @@ async function runAbsentPhase(root: string): Promise<void> {
 }
 
 async function runShimPhase(root: string): Promise<void> {
-  const dllPath = join(root, 'Demo.dll');
-  const jarPath = join(root, 'App.jar');
+  const appDir = join(root, 'My App');
+  const dllPath = join(appDir, 'Demo.dll');
+  const jarPath = join(appDir, 'App.jar');
+  const exePath = join(appDir, 'Demo.exe');
   const adapter = new NodeToolAdapter({ workspace: process.cwd() });
 
   const types = await runBinaryQueryTool({ target: dllPath, query: 'symbols', filter: 'MainWindow' }, adapter, undefined);
@@ -76,8 +79,42 @@ async function runShimPhase(root: string): Promise<void> {
   const javaBadJson = JSON.parse(javaBad.output) as { available?: boolean; reason?: string };
   check(javaBad.ok && javaBadJson.available === false && /unsupported characters/.test(javaBadJson.reason ?? ''), 'unsafe Java selector is rejected before reaching jadx');
 
+  // 自编边界案例：路径含空格、泛型反引号、失败回退、AppMap slug 入口。
+  const generic = await runBinaryQueryTool({ target: dllPath, query: 'decompile', filter: 'Demo.Box`1' }, adapter, undefined);
+  const genericJson = JSON.parse(generic.output) as { available?: boolean; matches?: string[] };
+  check(generic.ok && genericJson.available === true && (genericJson.matches ?? []).some((l) => l.includes('class Box<T>')), 'generic type selector with backtick survives shell quoting');
+
+  const broken = await runBinaryQueryTool({ target: dllPath, query: 'decompile', filter: 'Broken.Type' }, adapter, undefined);
+  const brokenJson = JSON.parse(broken.output) as { available?: boolean; reason?: string };
+  check(broken.ok && brokenJson.available === false && /ilspycmd failed/.test(brokenJson.reason ?? ''), 'failed ilspycmd type lookup reports the failure honestly');
+
+  const emptyJava = await runBinaryQueryTool({ target: jarPath, query: 'decompile', filter: 'com.example.Empty' }, adapter, undefined);
+  const emptyJavaJson = JSON.parse(emptyJava.output) as { available?: boolean; reason?: string };
+  check(emptyJava.ok && emptyJavaJson.available === false && /jadx failed/.test(emptyJavaJson.reason ?? ''), 'jadx run with no output is reported as failed');
+
+  const innerJava = await runBinaryQueryTool({ target: jarPath, query: 'decompile', filter: 'com.example.MainActivity$Inner' }, adapter, undefined);
+  const innerJavaJson = JSON.parse(innerJava.output) as { available?: boolean; matches?: string[] };
+  check(innerJava.ok && innerJavaJson.available === true && (innerJavaJson.matches ?? []).some((l) => l.includes('MainActivity$Inner')), 'inner class selector with $ works');
+
+  const exeSymbols = await runBinaryQueryTool({ target: exePath, query: 'symbols', filter: 'MainWindow' }, adapter, undefined);
+  const exeSymbolsJson = JSON.parse(exeSymbols.output) as { available?: boolean; engine?: string; matches?: string[] };
+  check(exeSymbols.ok && exeSymbolsJson.available === true && exeSymbolsJson.engine === 'ilspycmd-list-types', 'symbols on .exe falls back to ilspycmd when nm yields no symbols');
+
+  const exeDecompile = await runBinaryQueryTool({ target: exePath, query: 'decompile', filter: 'sym.helper' }, adapter, undefined);
+  const exeDecompileJson = JSON.parse(exeDecompile.output) as { available?: boolean; engine?: string; tool?: string; matches?: string[] };
+  check(exeDecompile.ok && exeDecompileJson.available === true && exeDecompileJson.engine === 'pdc', 'failed ilspycmd on native .exe falls through to rizin');
+  check((exeDecompileJson.matches ?? []).some((l) => l.includes('int helper')), 'rizin fallback returns decompiled lines');
+
+  // AppMap slug 入口：manifest.identity.path 指向 .dll 时仍走托管路由。
+  const slugDir = join(root, 'home', '.pure', 'appmap', 'demo-slug');
+  mkdirSync(slugDir, { recursive: true });
+  writeFileSync(join(slugDir, 'manifest.json'), JSON.stringify({ identity: { path: dllPath } }), 'utf8');
+  const slugQuery = await runBinaryQueryTool({ target: 'demo-slug', query: 'decompile', filter: 'Demo.App.MainWindow' }, adapter, undefined);
+  const slugJson = JSON.parse(slugQuery.output) as { available?: boolean; engine?: string; app?: string };
+  check(slugQuery.ok && slugJson.available === true && slugJson.engine === 'ilspycmd' && slugJson.app === 'demo-slug', 'AppMap slug target resolves to the managed assembly');
+
   const fileRuns = run('find', [join(root, 'home', '.pure', 'appmap'), '-path', '*/probes/*.txt']);
-  check(fileRuns.stdout.split('\n').filter(Boolean).length >= 3, 'managed raw output is saved under AppMap probes/');
+  check(fileRuns.stdout.split('\n').filter(Boolean).length >= 6, 'managed raw output is saved under AppMap probes/');
 }
 
 const mode = process.argv[2];
@@ -109,8 +146,11 @@ if (isAbsent) {
     mkdirSync(home, { recursive: true });
     mkdirSync(binDir, { recursive: true });
     process.env.HOME = home;
-    writeFileSync(join(root, 'Demo.dll'), 'MZ fake managed assembly fixture\n', 'utf8');
-    writeFileSync(join(root, 'App.jar'), 'PK fake java archive fixture\n', 'utf8');
+    const appDir = join(root, 'My App');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, 'Demo.dll'), 'MZ fake managed assembly fixture\n', 'utf8');
+    writeFileSync(join(appDir, 'App.jar'), 'PK fake java archive fixture\n', 'utf8');
+    writeFileSync(join(appDir, 'Demo.exe'), 'MZ fake native PE fixture\n', 'utf8');
 
     const systemTools = [Bun.which('ilspycmd'), Bun.which('jadx')].filter(Boolean);
     if (systemTools.length === 0) {
@@ -129,7 +169,13 @@ if (isAbsent) {
     writeFileSync(fakeIlspy, [
       '#!/bin/sh',
       'if [ "$1" = "-l" ]; then echo "Demo.App.MainWindow"; echo "Demo.App.Helper"; exit 0; fi',
-      'if [ "$1" = "-t" ]; then echo "namespace Demo.App"; echo "public class ${2##*.}"; echo "}"; exit 0; fi',
+      'if [ "$1" = "-t" ]; then',
+      '  case "$2" in',
+      '    Broken.Type) echo "ERROR: type not found" >&2; exit 1 ;;',
+      '    Demo.Box*) echo "namespace Demo { public class Box<T> {}"; exit 0 ;;',
+      '    *) case "$3" in *.exe) echo "not a managed assembly" >&2; exit 1 ;; esac; echo "namespace Demo.App"; echo "public class ${2##*.}"; echo "}"; exit 0 ;;',
+      '  esac',
+      'fi',
       'echo "unexpected ilspycmd args: $*" >&2; exit 2',
     ].join('\n'), 'utf8');
     chmodSync(fakeIlspy, 0o755);
@@ -145,10 +191,28 @@ if (isAbsent) {
       '    *) shift ;;',
       '  esac',
       'done',
-      'if [ -n "$out" ]; then printf "package com.example;\\npublic class %s {\\n  public void run() {}\\n}\\n" "${sel##*.}" > "$out"; fi',
+      'if [ "$sel" != "com.example.Empty" ] && [ -n "$out" ]; then printf "package com.example;\\npublic class %s {\\n  public void run() {}\\n}\\n" "${sel##*.}" > "$out"; fi',
       'echo "INFO - jadx done"',
     ].join('\n'), 'utf8');
     chmodSync(fakeJadx, 0o755);
+
+    const fakeRizin = join(binDir, 'rizin');
+    writeFileSync(fakeRizin, [
+      '#!/bin/sh',
+      'cmd=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = "-c" ]; then cmd="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'case "$cmd" in',
+      '  *"afl"*) echo "0x1000 1 20 sym.helper" ;;',
+      '  *"pdc"*) echo "int helper(void) { return 1; }";;',
+      '  *"pdf"*) echo "push rbp" ;;',
+      '  *"axt"*) echo "sym.main 0x0 [CALL] call sym.helper" ;;',
+      '  *) echo "unexpected rizin cmd: $cmd" >&2; exit 2 ;;',
+      'esac',
+    ].join('\n'), 'utf8');
+    chmodSync(fakeRizin, 0o755);
 
     const shimRun = spawnSync(process.execPath, [process.argv[1] ?? 'scripts/verify-app-managed.ts', '--shim', root], {
       encoding: 'utf8',

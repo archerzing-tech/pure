@@ -1155,7 +1155,16 @@ async function runCappedLines(
   if (host.sh) {
     const quoted = argv.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
     // argv 由本模块构造（含用户 filter 但不入 shell 拼接），这里仍只做一次安全引用。
-    const r = await runSh(runtime, host, `${quoted} 2>&1 | head -n ${maxLines}`, [], timeoutMs, signal);
+    // 不能用 `cmd | head`：POSIX 管道的退出码是 head 的，外部工具失败会被
+    // 误判成成功（2026-12-27 自编 Broken.Type 案例踩到）。先落临时文件再截行，
+    // 保留命令本身的退出码。
+    const script = `tmp="$(mktemp "\${TMPDIR:-/tmp}/pure-cap.XXXXXX")" || exit 125
+${quoted} > "$tmp" 2>&1
+code=$?
+head -n ${maxLines} "$tmp"
+rm -f "$tmp"
+exit $code`;
+    const r = await runSh(runtime, host, script, [], timeoutMs, signal);
     return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
   }
   const r = await runCmd(runtime, argv, timeoutMs, signal);
@@ -1342,8 +1351,9 @@ export async function runBinaryQueryTool(
       const r = await runCappedLines(runtime, host, nmArgs, 20000, 12000, signal);
       const rawLines = r.stdout.split('\n').filter((l) => l.trim());
       await writeRaw('raw', r.stdout);
-      // .NET Framework 的 .exe 是托管程序集，nm 读不出符号时退回 ilspycmd 类型列表。
-      if (query === 'symbols' && /^\.exe$/i.test(exe.slice(exe.lastIndexOf('.'))) && rawLines.length === 0 && host.external.ilspycmd) {
+      // .NET Framework 的 .exe 是托管程序集，nm 读不出符号（非零退出或只有报错行）时
+      // 退回 ilspycmd 类型列表；只看空输出会把 nm 的报错当成符号。
+      if (query === 'symbols' && /^\.exe$/i.test(exe.slice(exe.lastIndexOf('.'))) && (r.exitCode !== 0 || rawLines.length === 0) && host.external.ilspycmd) {
         return runIlspyList(exe);
       }
       const { matches, matched } = summarizeLines(rawLines, filter, maxResults);
