@@ -1,6 +1,6 @@
 # 桌面应用智能：已编译应用的探索、理解与能力扩展设计（2026-12-27）
 
-> 状态：**P0–P3 核心已落地（2026-12-27，按 §八 建议默认开工：先 macOS、只读探索优先、外部工具不自动安装、AppMap 落 `~/.pure/appmap/`）；depth 查询新增 Ghidra headless 回退** | 设计锚：`19f6d68`
+> 状态：**P0–P3 核心已落地（2026-12-27，按 §八 建议默认开工：先 macOS、只读探索优先、外部工具不自动安装、AppMap 落 `~/.pure/appmap/`）；depth 查询新增 Ghidra headless 回退；.NET/Java 反编译新增 ilspycmd/jadx 只读适配** | 设计锚：`19f6d68`
 >
 > 目标场景：用户说「帮我在当前 xxx 应用的基础上增加一个 xxx 能力」，即使该应用是已编译的桌面二进制（`.app` / `.exe` / 安装目录 / 正在运行的进程），pure 也能先探索清楚它是什么、怎么工作、有哪些可扩展缝，再选择最小侵入的方式实现、验证并可回滚。
 >
@@ -141,7 +141,7 @@
 | 工具 | 输入 | 输出 | 风险/权限 | 阶段 |
 |---|---|---|---|---|
 | `app_probe` | 路径 / 进程名/PID / 可选 `refresh` | `manifest.json` 摘要 + `next_probes` + 落盘路径 | READ / low（只读本地文件与进程元数据） | P0 |
-| `binary_query` | 目标、查询类型（symbols/strings/imports/exports/xrefs/decompile/asar/plist/codesign）、过滤条件、范围/字节上限 | 命中摘要 + 原始输出文件路径 | READ / low；调用外部反编译工具需受控超时 | P0–P2 |
+| `binary_query` | 目标、查询类型（symbols/strings/imports/exports/functions/xrefs/decompile/asar/plist/codesign）、过滤条件、范围/字节上限 | 命中摘要 + 原始输出文件路径 | READ / low；调用外部反编译工具需受控超时 | P0–P3 |
 | `app_runtime_probe` | 目标/启动命令、观察时长、采集项（logs/files/ports/processes/config） | 运行时摘要 + 证据落盘；不自动改应用 | EXTERNAL / medium；启动前确认（可配置白名单） | P1 |
 | `desktop_ui_map` | 目标 PID/窗口/进程名、深度/最大节点 | 结构化 UI 树摘要（roles/titles/actions/bounds）、交互点线索 | READ / low；需系统辅助功能/屏幕录制权限状态提示 | P1 |
 | `app_verify` | AppMap/副本路径、原功能冒烟清单、新能力断言 | 通过/失败报告 + 证据；可自动回滚 | EXTERNAL / medium | P2 |
@@ -173,7 +173,7 @@
 | 反编译/函数图 | Ghidra `analyzeHeadless` / `GhidraMCP` | 原生二进制深度理解 | 已接入 `binary_query` 的 `functions`/`xrefs`/`decompile` 回退（rizin/radare2 缺席时走 `analyzeHeadless` + AppMap 内脚本）；MCP 按需 |
 | 轻量反汇编 | `rizin`/`radare2` | 符号/引用/反汇编/字符串快速查询 | 本地 CLI 适配 |
 | 动态 Hook/trace | `frida`/`frida-trace`/`lldb` | 定位运行时入口、验证扩展点 | 本地 CLI；注入动作确认 |
-| 托管运行时 | `ilspycmd`、`jadx`、`java`/`javap` | .NET/Java 反编译与补丁 | 本地 CLI 适配 |
+| 托管运行时 | `ilspycmd`、`jadx`、`java`/`javap` | .NET/Java 反编译与补丁 | 已接入 `binary_query`：`.dll`/`.exe` 的 `symbols`/`decompile` 走 `ilspycmd`（`-l cisde` / `-t <type>`），`.jar`/`.class`/`.apk`/`.dex` 的 `decompile` 走 `jadx --single-class`（源码落 `probes/`）；缺席时 `available:false` + 安装提示 |
 | 类型识别 | Detect-It-Easy / 内置启发式 | 先判形态/壳/编译器 | 内置基本 + 可选外部 |
 | UI 自动化 | `agent-desktop` 技能/CLI、macOS AX/UIA | UI map 与外部扩展 | 优先内置 `desktop_ui_map`；CLI 作兜底 |
 

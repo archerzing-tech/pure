@@ -80,6 +80,27 @@
 
 对 stripped 原生二进制：`symbols` 可能为空 → 用 `functions` 找地址 → 对关键调用 `xrefs` / `decompile` → 结合动态 trace（日志/UI/端口）定位扩展点；证据不足时不要提出 T2/T3 改动。
 
+### .NET / Java 只读反编译（`binary_query`，可选 ilspycmd / jadx）
+
+已安装 `ilspycmd` 时：
+
+```json
+{"target": "<app>/Foo.dll", "query": "symbols", "filter": "Main"}
+{"target": "<app>/Foo.dll", "query": "decompile", "filter": "Namespace.MainWindow"}
+```
+
+- `symbols` 在 `.dll` 上改用 `ilspycmd -l cisde` 列出托管类型（`.exe` 且 nm 读不出符号时同样退回）。
+- `decompile` 用 `ilspycmd -t <type> <assembly>` 只反编译一个类型（嵌套类型用 `+`，泛型用反引号）。
+
+已安装 `jadx` 时（`.jar` / `.class` / `.apk` / `.dex` / `.aar`）：
+
+```json
+{"target": "<app>/app.jar", "query": "decompile", "filter": "com.example.MainActivity"}
+```
+
+- `jadx --single-class <class>` 只反编译一个类，源码写到 `~/.pure/appmap/<slug>/probes/java-decompile-<hash>.java`，只回摘要与匹配行；大型归档不会被整包倾倒。
+- 工具缺席时返回 `available:false` 与安装提示（`dotnet tool install -g ilspycmd` / 安装 jadx），不失败整次探查；selector 拒绝空白与 shell 元字符。
+
 ### Frida 动态 trace 模板（T2，必须用户确认）
 
 仅在副本/外部包装器上使用；先说明签名失效与崩溃风险，并保留 `app_rollback` 路径。

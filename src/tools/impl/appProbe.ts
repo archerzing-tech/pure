@@ -395,6 +395,18 @@ function toRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+async function readTextFile(runtime: ToolRuntime, host: Host, path: string, signal?: AbortSignal): Promise<string> {
+  if (host.mode === 'windows' && host.powershell) {
+    const r = await runPowerShell(runtime, host, `if (Test-Path -LiteralPath $args[0]) { Get-Content -Raw -LiteralPath $args[0] }`, [path], 6000, signal);
+    return r.exitCode === 0 ? r.stdout : '';
+  }
+  if (host.sh) {
+    const r = await runSh(runtime, host, `cat "$1" 2>/dev/null`, [path], 6000, signal);
+    return r.exitCode === 0 ? r.stdout : '';
+  }
+  return '';
+}
+
 export async function readAppMapJson(runtime: ToolRuntime, host: Host, slug: string, file: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   let text = '';
   if (host.mode === 'windows' && host.powershell) {
@@ -602,12 +614,16 @@ function nextProbesFor(form: AppForm, hasAsar: boolean): string[] {
       ];
     case 'dotnet':
       return [
-        'binary_query query=imports / symbols 查看托管入口',
-        '在副本上用 ilspycmd（若已安装）查看程序集结构',
+        'binary_query query=symbols（已安装 ilspycmd 时列出托管类型）',
+        'binary_query query=decompile filter=<Namespace.Type>（已安装 ilspycmd 时反编译单个类型）',
         '检查插件目录与配置；评估 T0/T1',
       ];
     case 'java':
-      return ['binary_query query=imports', '检查 jar/配置目录与插件目录', '评估 T0 启动参数或外部自动化'];
+      return [
+        'binary_query query=imports / strings filter=<需求关键词>',
+        'binary_query query=decompile filter=<com.example.Class>（已安装 jadx 时反编译单个类）',
+        '检查 jar/配置目录与插件目录；评估 T0 启动参数或外部自动化',
+      ];
     case 'unknown':
       return ['binary_query query=imports', 'binary_query query=strings filter=<关键词>', '运行应用做动态/UI 观测（P1 工具）'];
     default:
@@ -963,6 +979,22 @@ export function isSafeRizinSelector(label: string): boolean {
   return label.length > 0 && label.length <= 128 && /^[A-Za-z0-9_.$@:+\-]+$/.test(label);
 }
 
+/** 托管程序集/ZIP 类归档的扩展名判断：只用来决定把 decompile/symbols 路由给
+ * ilspycmd/jadx 还是原生深度工具，不当作形态判定的证据。 */
+export function isManagedAssemblyPath(path: string): boolean {
+  return /\.(?:dll|exe)$/i.test(path);
+}
+
+export function isJavaArchivePath(path: string): boolean {
+  return /\.(?:jar|class|apk|dex|aar|xapk|apkm|apks)$/i.test(path);
+}
+
+/** 托管类型/Java 类选择器：允许命名空间点、嵌套类型 +、泛型反引号与数组 []。
+ * 参数经 argv 直传、不拼 shell，这里仍拒绝空白/控制字符/引号并限长。 */
+export function isSafeManagedSelector(label: string): boolean {
+  return label.length > 0 && label.length <= 200 && /^[A-Za-z0-9_.$@+\-`<>,\[\]]+$/.test(label);
+}
+
 // Ghidra headless 回退脚本（rizin/radare2 缺席时使用）。脚本只读当前程序，
 // 用 PURE_GHIDRA_BEGIN/END 标记把结果与 analyzeHeadless 的冗长日志分开；
 // 选择子先经 isSafeRizinSelector 校验，再作为脚本参数传入（不经 shell 拼接）。
@@ -1260,8 +1292,43 @@ export async function runBinaryQueryTool(
       });
     }
 
+    // 托管 .NET 类型列表：nm 对托管 DLL 无效，ilspycmd 已安装时改为 -l cisde；
+    // 未安装则诚实降级，不把 nm 的空输出当成「没有类型」。
+    const runIlspyList = async (targetAssembly: string): Promise<AppIntelOutcome> => {
+      const ilspy = host.external.ilspycmd;
+      if (!ilspy) {
+        return unavailable(query, targetAssembly, appSlugValue, 'ilspycmd is not installed (optional external tool, not auto-installed)', 'Install ILSpy CLI ("dotnet tool install -g ilspycmd") to list .NET types; meanwhile use imports/symbols/strings or read config/plugins.', artifactPaths);
+      }
+      const r = await runCappedLines(runtime, host, [ilspy, '-l', 'cisde', targetAssembly], 20000, 30000, signal);
+      const lines = [...new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean))];
+      await writeRaw('raw', r.stdout);
+      if (r.exitCode !== 0 || lines.length === 0) {
+        return unavailable(query, targetAssembly, appSlugValue, `ilspycmd failed: ${(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`).slice(0, 180)}`, 'Run "ilspycmd -l cisde <assembly>" manually; older ilspycmd builds may need "-l c" instead.', artifactPaths);
+      }
+      const { matches, matched } = summarizeLines(lines, filter, maxResults);
+      return wrap({
+        available: true,
+        tool: ilspy,
+        engine: 'ilspycmd-list-types',
+        targetAssembly,
+        summary: `${lines.length} managed types from ilspycmd${filter ? `; ${matched} matched "${filter}"` : ''}`,
+        matches,
+        totalLines: lines.length,
+        matched,
+        truncated: lines.length >= 20000 || matched > matches.length,
+        rawPath: artifactPaths[0],
+        confidence: 0.85,
+        evidence: [`${ilspy} -l cisde ${targetAssembly}`],
+        next: 'Pick a fully qualified type name (Namespace.Type; nested types use +) and call query=decompile filter=<type>.',
+      });
+    };
+
     if (query === 'symbols' || query === 'exports') {
+      if (query === 'symbols' && exe && /\.dll$/i.test(exe)) {
+        return runIlspyList(exe);
+      }
       if (!host.nm) {
+        if (query === 'symbols' && exe && host.external.ilspycmd) return runIlspyList(exe);
         return unavailable(query, resolved.appRoot, appSlugValue, 'nm is not available on this host', 'Install binutils (nm) or pass a binary to strings/imports instead.');
       }
       if (!exe) {
@@ -1275,6 +1342,10 @@ export async function runBinaryQueryTool(
       const r = await runCappedLines(runtime, host, nmArgs, 20000, 12000, signal);
       const rawLines = r.stdout.split('\n').filter((l) => l.trim());
       await writeRaw('raw', r.stdout);
+      // .NET Framework 的 .exe 是托管程序集，nm 读不出符号时退回 ilspycmd 类型列表。
+      if (query === 'symbols' && /^\.exe$/i.test(exe.slice(exe.lastIndexOf('.'))) && rawLines.length === 0 && host.external.ilspycmd) {
+        return runIlspyList(exe);
+      }
       const { matches, matched } = summarizeLines(rawLines, filter, maxResults);
       return wrap({
         available: true,
@@ -1393,6 +1464,91 @@ export async function runBinaryQueryTool(
       });
     }
 
+    // 托管 .NET / Java 反编译（P3 扩展）：ilspycmd 只反编译单个类型，jadx 用
+    // --single-class 只反编译单个类；避免整包反编译倾倒进上下文。与原生
+    // rizin/Ghidra 分开路由，因为 rizin 对 .NET/Java 字节码帮不上忙。
+    const selector = filter ?? '';
+    const decompileTarget = resolved.kind === 'file' ? targetPath : exe;
+    if (query === 'decompile' && decompileTarget && isManagedAssemblyPath(decompileTarget)) {
+      if (!selector) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'decompile requires filter=<fully qualified type name>', 'Use query=symbols to list managed types (ilspycmd -l cisde), then query=decompile filter=Namespace.Type.', artifactPaths);
+      }
+      if (!isSafeManagedSelector(selector)) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'decompile filter contains unsupported characters for a type name', 'Use a fully qualified type name: letters, digits, _ . $ @ + - ` < > , [ ] (max 200 chars).', artifactPaths);
+      }
+      const ilspy = host.external.ilspycmd;
+      if (ilspy) {
+        const r = await runCappedLines(runtime, host, [ilspy, '-t', selector, decompileTarget], 8000, 30000, signal);
+        const lines = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+        await writeRaw('raw', r.stdout);
+        if (r.exitCode === 0 && lines.length > 0) {
+          const { matches, matched } = summarizeLines(lines, undefined, maxResults);
+          return wrap({
+            available: true,
+            tool: ilspy,
+            engine: 'ilspycmd',
+            selector,
+            summary: `${lines.length} decompiled lines for ${selector} from ilspycmd`,
+            matches,
+            totalLines: lines.length,
+            matched,
+            truncated: matched > matches.length,
+            rawPath: artifactPaths[0],
+            confidence: 0.8,
+            evidence: [`${ilspy} -t ${selector} ${decompileTarget}`],
+            note: 'Decompiled C# is evidence, not a finished patch. Validate behavior on a working copy (app_copy + app_verify) before proposing any T2/T3 change.',
+          });
+        }
+        // .dll 只有托管这一条路；.exe 可能是原生 PE，失败后继续走原生深度工具（若已安装）。
+        if (/\.dll$/i.test(decompileTarget)) {
+          return unavailable(query, resolved.appRoot, appSlugValue, `ilspycmd failed for ${selector}: ${(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`).slice(0, 160)}`, 'Run query=symbols to list fully qualified type names, then pass filter=Namespace.Type (nested types use +).', artifactPaths);
+        }
+      } else if (/\.dll$/i.test(decompileTarget)) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'ilspycmd is not installed (optional external tool, not auto-installed)', 'Install ILSpy CLI ("dotnet tool install -g ilspycmd"), then re-run binary_query query=decompile filter=<Namespace.Type>. Meanwhile use imports/symbols/strings.', artifactPaths);
+      }
+    }
+
+    if (query === 'decompile' && decompileTarget && isJavaArchivePath(decompileTarget)) {
+      if (!selector) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'decompile requires filter=<fully qualified class name>', 'Pass the class name, e.g. com.example.MainActivity (inner classes use $).', artifactPaths);
+      }
+      if (!isSafeManagedSelector(selector)) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'decompile filter contains unsupported characters for a class name', 'Use a fully qualified class name: letters, digits, _ . $ @ + - ` < > , [ ] (max 200 chars).', artifactPaths);
+      }
+      const jadx = host.external.jadx;
+      if (!jadx) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'jadx is not installed (optional external tool, not auto-installed)', 'Install jadx (https://github.com/skylot/jadx) and re-run binary_query query=decompile filter=<com.example.Class>; alternative: javap -c -p on the jar/class.', artifactPaths);
+      }
+      const outPath = await writeAppMapFile(runtime, appSlugValue, `probes/java-decompile-${fnv1a(`${selector}:${decompileTarget}`)}.java`, '');
+      if (!outPath) {
+        return unavailable(query, resolved.appRoot, appSlugValue, 'could not allocate a probe output path under the AppMap', 'Check that ~/.pure/appmap is writable.', artifactPaths);
+      }
+      const r = await runCappedLines(runtime, host, [jadx, '--single-class', selector, '--single-class-output', outPath, decompileTarget], 4000, 60000, signal);
+      await writeRaw('raw', r.stdout);
+      const source = await readTextFile(runtime, host, outPath, signal);
+      const lines = source.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (r.exitCode !== 0 || lines.length === 0) {
+        return unavailable(query, resolved.appRoot, appSlugValue, `jadx failed for ${selector}: ${(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`).slice(0, 160)}`, 'Check the fully qualified class name (inner classes use $) and that the input is .jar/.class/.apk/.dex; jadx needs a Java runtime.', artifactPaths);
+      }
+      if (!artifactPaths.includes(outPath)) artifactPaths.push(outPath);
+      const { matches, matched } = summarizeLines(lines, undefined, maxResults);
+      return wrap({
+        available: true,
+        tool: jadx,
+        engine: 'jadx',
+        selector,
+        summary: `${lines.length} decompiled lines for ${selector} from jadx`,
+        matches,
+        totalLines: lines.length,
+        matched,
+        truncated: matched > matches.length,
+        rawPath: outPath,
+        confidence: 0.75,
+        evidence: [`${jadx} --single-class ${selector} ${decompileTarget}`],
+        note: 'Decompiled Java is evidence, not a finished patch. Validate behavior on a working copy (app_copy + app_verify) before proposing any T2/T3 change.',
+      });
+    }
+
     // 深度查询（P3）：functions / xrefs / decompile 优先走 rizin/radare2；
     // rizin/radare2 缺席但检测到 Ghidra headless 时回退到 analyzeHeadless；
     // 两者都缺席时诚实降级（available:false + 安装提示），不失败整次查询。
@@ -1411,7 +1567,6 @@ export async function runBinaryQueryTool(
     if (!exe) {
       return unavailable(query, resolved.appRoot, appSlugValue, 'no executable resolved for deep query', 'Pass the executable file or app bundle path directly.', artifactPaths);
     }
-    const selector = filter ?? '';
     if ((query === 'xrefs' || query === 'decompile') && (!selector || !isSafeRizinSelector(selector))) {
       return unavailable(
         query,

@@ -3,7 +3,7 @@
 // 真机探测（plutil/codesign/otool 等）由宿主命令完成；这里锁纯逻辑与失败路径。
 
 import { describe, expect, it } from 'bun:test';
-import { appSlug, classifyAppForm, extensionSeamsFor, isSafeRizinSelector, parseGhidraMarkedOutput, runAppProbeTool, runBinaryQueryTool } from '../appProbe';
+import { appSlug, classifyAppForm, extensionSeamsFor, isJavaArchivePath, isManagedAssemblyPath, isSafeManagedSelector, isSafeRizinSelector, parseGhidraMarkedOutput, runAppProbeTool, runBinaryQueryTool } from '../appProbe';
 import type { ToolRuntime } from '../../runtime';
 
 function fakeRuntime(): ToolRuntime {
@@ -106,6 +106,28 @@ describe('deep-query selector safety (P3)', () => {
     expect(isSafeRizinSelector('main; !rm -rf /')).toBe(false);
     expect(isSafeRizinSelector('main;q')).toBe(false);
     expect(isSafeRizinSelector('a'.repeat(129))).toBe(false);
+  });
+});
+
+describe('managed decompile target routing (P3 extension)', () => {
+  it('classifies .NET assemblies and Java archives by extension', () => {
+    expect(isManagedAssemblyPath('/tmp/App.dll')).toBe(true);
+    expect(isManagedAssemblyPath('/tmp/App.exe')).toBe(true);
+    expect(isManagedAssemblyPath('/tmp/App.dylib')).toBe(false);
+    expect(isJavaArchivePath('/tmp/app.jar')).toBe(true);
+    expect(isJavaArchivePath('/tmp/app.apk')).toBe(true);
+    expect(isJavaArchivePath('/tmp/libfoo.dylib')).toBe(false);
+  });
+
+  it('accepts namespace/nested/generic type selectors and rejects shell metacharacters', () => {
+    expect(isSafeManagedSelector('MyApp.MainWindow')).toBe(true);
+    expect(isSafeManagedSelector('MyApp.Outer+Inner')).toBe(true);
+    expect(isSafeManagedSelector('MyApp.Box`1')).toBe(true);
+    expect(isSafeManagedSelector('com.example.MainActivity$Inner')).toBe(true);
+    expect(isSafeManagedSelector('')).toBe(false);
+    expect(isSafeManagedSelector('MyApp.Main; rm -rf /')).toBe(false);
+    expect(isSafeManagedSelector("MyApp.'Main'")).toBe(false);
+    expect(isSafeManagedSelector('a'.repeat(201))).toBe(false);
   });
 });
 
