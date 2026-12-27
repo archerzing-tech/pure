@@ -29,10 +29,10 @@ describe('fix round status line', () => {
     expect(src).toContain('修复阶段：未完成（${fixToolTotal} 个工具调用');
   });
 });
-// 仓库骨架图接入（2026-11-21）：探索气泡必须只在真正附了图时出现，且摘要
-// 与展开正文来自同一份地图——两处各拼一半会让用户看到的和模型拿到的对不上。
-describe('repo map exploration bubble', () => {
-  it('只在动手回合采集，且气泡摘要来自同一份地图', () => {
+// 仓库骨架图接入（2026-11-21；2026-12-27 去掉探索气泡）：图只进 envFacts，
+// 动手回合不再往对话流里塞「已附仓库骨架图」卡片。
+describe('repo map injection', () => {
+  it('只在动手回合采集，且只注入提示词、不弹状态卡', () => {
     const src = readSource(new URL('../chat.ts', import.meta.url));
     const gate = src.indexOf('const handsOnTurn = !chatTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);');
     expect(gate).toBeGreaterThan(-1);
@@ -40,22 +40,11 @@ describe('repo map exploration bubble', () => {
     // 骨架图与验证入口共用这一道闸门、同一次并行采集：问答轮两者都不进提示词。
     expect(after).toContain('collectRepoMap(codingAgent.toolRegistry');
     expect(after).toContain('collectVerificationEntry(codingAgent.toolRegistry');
-    expect(after).toContain("if (repoMap) this.addStatusBubble(repoMapBubbleText(repoMap), false, false, 'info', repoMap);");
+    expect(after).not.toContain('addStatusBubble(');
+    expect(src).not.toContain('已附仓库骨架图');
     // 装配点拿到的必须还是这一份 repoMap（不要另采一份）；末位额外参数是
     // 只出现一次的跨回合披露（缓存窗口/失败现状，均读即清）。
     expect(src).toContain('takeBuildParallelNudge(), repoMap, verificationEntry, branchLedger, takeCacheWindowDisclosure(this.sessionId), takeFailureStatusFacts(this.sessionId))');
-  });
-
-  it('可展开状态行的正文写在 details 里，摘要仍按纯文本入账', () => {
-    const src = readSource(new URL('../chat.ts', import.meta.url));
-    const fn = src.indexOf('private addStatusBubble(');
-    const body = src.slice(fn, fn + 1600);
-    expect(body).toContain("details.className = 'status-details'");
-    expect(body).toContain('body.textContent = expandable');
-    // 账上只记 text：回放是摘要行，不是整张地图。
-    expect(body).toContain('text,');
-    const css = readSource(new URL('../styles.css', import.meta.url));
-    expect(css).toContain('.bubble.status .status-details-body');
   });
 });
 // Regression guard (2026-09-25 用户实测「hello 也报 Maximum call stack size

@@ -50,7 +50,6 @@ import {
 import { DEFAULT_AGENTS_MD } from '../shared/defaultAgentsMd';
 import { formatProjectConventionsBlock, stripUserTurnContext, wantsHandsOnWorkflow } from '../shared/promptLayers';
 import { renderBranchLedger } from '../shared/branchLedger';
-import { repoMapBubbleText } from '../shared/repoMap';
 import { collectRepoMap } from '../shared/repoMapSource';
 import { collectVerificationEntry } from '../shared/verificationEntrySource';
 import { groupAnchoredToTurn, lastUserTurnStart, normalizeTurnVariants, TURN_VARIANT_CAP, variantFingerprint, type TurnVariantGroup } from './turnVariants';
@@ -7705,10 +7704,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             collectVerificationEntry(codingAgent.toolRegistry, { signal: this.abortController?.signal }),
           ])
         : ['', ''];
-      // 探索气泡：让用户看见 agent 这一步拿到的骨架图是哪一张（并可以展开
-      // 核对）。只在真正附了图时出现——小仓库一次 list_files 就看完，没有图
-      // 可给，气泡也就不该凭空多一行。
-      if (repoMap) this.addStatusBubble(repoMapBubbleText(repoMap), false, false, 'info', repoMap);
+      // 骨架图只进 envFacts，不再画探索气泡（2026-12-27）：动手回合每轮都弹,
+      // 连缓存命中的图也重弹一张卡片，占对话流却不给用户新信息。
       // B3.1：分支事实账本随 envFacts 进模型上下文（有在飞支才非空）。
       const branchLedger = chatTurn ? '' : renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
       const assembly = chatTurn
@@ -10753,23 +10750,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     pending = false,
     isError = false,
     kind: 'success' | 'warn' | 'info' | undefined = undefined,
-    /** 折叠正文（如仓库骨架图）：摘要留在行上，展开才占地方。账上只记 text，
-     *  回放照旧是一行摘要——骨架图属于回合上下文，不是对话内容。 */
-    expandable?: string,
   ): HTMLElement {
     const { row, bubble } = buildStatusRow(text, { pending, error: isError, kind });
-    if (expandable) {
-      bubble.textContent = '';
-      const details = document.createElement('details');
-      details.className = 'status-details';
-      const summary = document.createElement('summary');
-      summary.textContent = text;
-      const body = document.createElement('pre');
-      body.className = 'status-details-body';
-      body.textContent = expandable;
-      details.append(summary, body);
-      bubble.appendChild(details);
-    }
     this.appendToTranscript(row);
     const record: StatusLineRecord = {
       afterIndex: this.anchorIndex(),

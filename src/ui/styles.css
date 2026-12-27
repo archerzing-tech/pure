@@ -2343,36 +2343,6 @@ body.window-maximized .win-resize-zone { display: none; }
   .bubble-row.status.status-row-fade-out { transition: none; }
 }
 
-/* 可展开的状态行（仓库骨架图）：摘要是引用气泡本身的那行字，关着的时候
-   与普通状态行等高；展开的正文按等宽字体截断显示，不把一屏高的地图直接
-   摊在对话里。 */
-.bubble.status .status-details summary {
-  cursor: pointer;
-  list-style: none;
-}
-
-.bubble.status .status-details summary::-webkit-details-marker { display: none; }
-
-.bubble.status .status-details summary::marker { content: ''; }
-
-.bubble.status .status-details summary::after {
-  content: '  ▾';
-  color: var(--text-tertiary, var(--text-secondary));
-}
-
-.bubble.status .status-details[open] summary::after { content: '  ▴'; }
-
-.bubble.status .status-details-body {
-  margin: var(--sp-8) 0 var(--sp-2);
-  max-height: 320px;
-  overflow: auto;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: var(--fs-11);
-  line-height: var(--lh-normal);
-  white-space: pre;
-  color: var(--text-secondary);
-}
-
 /* Highlighted tool name inside status bubbles (🔧 read_file: ✓) */
 .bubble.status .tool-name {
   color: var(--accent);
