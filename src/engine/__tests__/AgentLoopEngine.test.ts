@@ -3348,6 +3348,41 @@ describe('AgentLoopEngine', () => {
     expect(last.payload.result.reusedFrom).toBeUndefined();
   });
 
+  it('改写校验脚本后按脚本重置重复验证计数：修好 verify.mjs 的重跑不被误拒 (2026-12-27 retest)', async () => {
+    const engine = new AgentLoopEngine();
+    const base = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    // 验证命令按失败返回，避免「已通过复用」提前接管，只观察重复验证守卫。
+    const adapter: ToolAdapter = {
+      ...base,
+      execute: async (tc) => {
+        const r = await base.execute(tc);
+        return tc.function.name === 'execute_command'
+          ? { ...r, success: false, result: 'assertion failed', error: 'exit 1' }
+          : r;
+      },
+    };
+    const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+    const editVerify = JSON.stringify({ path: 'game/verify.mjs', content: 'v2' });
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        [{ toolName: 'write_file', toolArgs: editVerify }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-script-edit-resets-repeat', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+    expect(base.executions.filter((e) => e.startsWith('execute_command '))).toHaveLength(3);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(0);
+  });
+
   it('验证守卫拒绝后只收紧下一轮思考硬顶（6K），不跨回合、不跨 run (2026-12-25 retest)', async () => {
     const origCap = process.env.PURE_REASONING_CAP_CHARS;
     delete process.env.PURE_REASONING_CAP_CHARS;

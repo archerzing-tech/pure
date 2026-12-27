@@ -2419,8 +2419,10 @@ export class AgentLoopEngine {
         }
         // 重复验证守卫：真写入/编辑发生才作废旧计数（代码变了，下一次验是首次）；
         // 真执行过的验证命令计数加一（2026-12-25 复测：失败的重复跑同样计数——
-        // 旧口径只计成功，7 次失败重跑全漏网）。验证命令本身不改代码、只改校验
-        // 脚本也不算代码改动，都不作废计数。判定口径与拦截时一致（同一条签名）。
+        // 旧口径只计成功，7 次失败重跑全漏网）。验证命令本身不改代码，不作废计数；
+        // 但改写自建校验脚本会改验证逻辑，必须按脚本定向清计数，否则脚本刚修好
+        // 的重跑会被误拒（2026-12-27 复测：edit_file 修完 verify.mjs 后仍被
+        // 「without any code change」拦下两次）。判定口径与拦截时一致（同一条签名）。
         if (repeatVerify) {
           for (const tr of toolResults) {
             if (tr.engineRefusal || tr.synthetic) continue;
@@ -2445,6 +2447,7 @@ export class AgentLoopEngine {
               break;
             }
           }
+          if (scriptWrites.length > 0) repeatVerify.invalidateForScript(scriptWrites);
           for (const tr of toolResults) {
             if (tr.engineRefusal || tr.synthetic) continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);

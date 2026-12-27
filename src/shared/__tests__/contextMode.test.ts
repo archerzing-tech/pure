@@ -40,6 +40,9 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
       'https://example.com/docs 这个页面讲什么',
       '请看 src/ui/chat.ts 第 20 行',
       '这是一个很长很长的任务描述。'.repeat(30),
+      // 2026-12-27 四轮复测第 3 轮真机判例：工作会话里的 UI/关卡追加请求被误判轻聊。
+      '再加一个关卡系统：每吃 5 个食物升一关，共 3 关，每关配色不同且速度递增，界面上显示当前关卡。',
+      '界面配色再亮一点，按钮调大一些',
     ]) {
       expect(resolveContextMode({ userText: text }).mode).toBe('work');
     }

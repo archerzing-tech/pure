@@ -211,4 +211,18 @@ describe('getWriteFeedbackWatch 跨 run 共享账本（2026-11-26 文档修订�
     expect(w.note(write('docs/x.md', big(4_000)))).toBe(''); // 清场后是首次写入，4k < 6k 静默
     getWriteFeedbackWatch().reset();
   });
+
+  it('edit_file 把验证脚本改到越线也提示 verify-script（复测第 3 轮判例）', () => {
+    const watch = createWriteFeedbackWatch();
+    const bigVerify = 'x'.repeat(5_000);
+    watch.noteModel(write('game/verify.mjs', bigVerify));
+    // 多次 edit 增量把脚本推到 8KB 以上。
+    const grow = JSON.stringify({ path: 'game/verify.mjs', oldString: 'x', newString: 'x' + 'y'.repeat(3_200) });
+    const note = watch.noteModel({ toolName: 'edit_file', args: grow, success: true });
+    expect(note?.raw).toContain('kind=verify-script');
+    expect(note?.raw).toContain('keep-the-verification-script-minimal');
+    // 同路径只提示一次。
+    const again = watch.noteModel({ toolName: 'edit_file', args: grow, success: true });
+    expect(again).toBeNull();
+  });
 });

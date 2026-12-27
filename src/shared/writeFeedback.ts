@@ -141,12 +141,41 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
 
   const noteModel = (facts: WriteCallFacts): ModelNote | null => {
     if (!facts.success) return null;
-    if (baseName(facts.toolName) !== 'write_file') return null;
+    const tool = baseName(facts.toolName);
+    if (tool !== 'write_file' && tool !== 'edit_file') return null;
 
     const record = asRecord(facts.args);
     if (!record) return null;
     const path = typeof record.path === 'string' ? record.path : '';
     if (!path) return null;
+
+    // edit_file 也能把验证脚本越改越大（2026-12-27 复测第 3 轮判例：verify.mjs
+    // 从 6.9KB 经多次 edit 长到 8.9KB，只监听 write_file 时体量提示整轮缺席）。
+    // 没有精确字节数就用 oldString/newString 差值累计；脚本通常是本会话先
+    // write_file 建的，基线已在 seen 里。
+    if (tool === 'edit_file') {
+      if (!isVerificationScriptPath(path)) return null;
+      const oldText = typeof record.oldString === 'string' ? record.oldString : '';
+      const newText = typeof record.newString === 'string' ? record.newString : '';
+      const entry = seen.get(path) ?? { chars: 0, writes: 0 };
+      seen.set(path, entry);
+      entry.chars = Math.max(0, entry.chars + newText.length - oldText.length);
+      if (verificationScriptOversized(entry.chars, largestProductChars)) {
+        const key = `verify:${path}`;
+        if (!announced.has(key)) {
+          announced.add(key);
+          return buildModelNote('write', [
+            ...pathFields(path),
+            ['chars', String(entry.chars)],
+            ['kb', kb(entry.chars)],
+            ['kind', 'verify-script'],
+            ['next', 'keep-the-verification-script-minimal-to-the-behavior-under-test'],
+          ]);
+        }
+      }
+      return null;
+    }
+
     const content = typeof record.content === 'string' ? record.content : '';
     const isAppend = record.append === true;
 

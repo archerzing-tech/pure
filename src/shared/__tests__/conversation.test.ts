@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { collapseDuplicateAssistantReplies, mergeTranscriptWithTurn, relocatePreflightNarration } from '../conversation';
+import { collapseDuplicateAssistantReplies, joinTranscriptWithTurn, mergeTranscriptWithTurn, mergeTurnProgress, relocatePreflightNarration } from '../conversation';
 import type { Message } from '../types';
 
 describe('conversation history helpers', () => {
@@ -21,6 +21,74 @@ describe('conversation history helpers', () => {
       { role: 'user', content: '<task_context>\nplan\n</task_context>\n\nsecond' },
       { role: 'assistant', content: 'second answer' },
     ]);
+  });
+
+  it('turn progress survives mid-turn compaction that drops the current user prompt', () => {
+    const progress: Message[] = [
+      { role: 'user', content: '<task_context>ctx</task_context>\n\n改 UI' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', content: 'file body', toolCallId: 'c1', toolName: 'read_file' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c2', index: 0, function: { name: 'write_file', arguments: '{"path":"game/index.html"}' } }] },
+      { role: 'tool', content: 'wrote', toolCallId: 'c2', toolName: 'write_file' },
+    ];
+    // 压缩窗口保留了最近的写文件对，用户请求被压进摘要（锚点消失）。
+    const compacted: Message[] = [
+      { role: 'system', content: 'system' },
+      { role: 'system', content: 'Earlier conversation summary: 改 UI' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c2', index: 0, function: { name: 'write_file', arguments: '{"path":"game/index.html","content":"trimmed"}' } }] },
+      { role: 'tool', content: '[cleared]', toolCallId: 'c2', toolName: 'write_file' },
+      { role: 'assistant', content: '改好了' },
+    ];
+    const merged = mergeTurnProgress(progress, compacted, '改 UI');
+    expect(merged.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
+    expect(merged.at(-1)).toEqual({ role: 'assistant', content: '改好了' });
+    // 拼回既有转录：旧回合 + 完整本回合（预压缩的读文件步骤不丢）。
+    const transcript: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '第一轮' },
+      { role: 'assistant', content: '第一轮做完了' },
+    ];
+    const joined = joinTranscriptWithTurn(transcript, merged);
+    expect(joined.some(m => m.content === 'file body')).toBe(true);
+    expect(joined.at(-1)).toEqual({ role: 'assistant', content: '改好了' });
+  });
+
+  it('turn progress keeps pre-compaction steps when the prompt anchor survives', () => {
+    const progress: Message[] = [
+      { role: 'user', content: '<task_context>ctx</task_context>\n\n改 UI' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', content: 'file body', toolCallId: 'c1', toolName: 'read_file' },
+    ];
+    const compacted: Message[] = [
+      { role: 'system', content: 'system' },
+      { role: 'system', content: 'Earlier conversation summary: …' },
+      { role: 'user', content: '<task_context>ctx</task_context>\n\n改 UI' },
+      { role: 'assistant', content: '改好了' },
+    ];
+    const merged = mergeTurnProgress(progress, compacted, '改 UI');
+    expect(merged).toHaveLength(4);
+    expect(merged[2]?.content).toBe('file body');
+    expect(merged.at(-1)).toEqual({ role: 'assistant', content: '改好了' });
+  });
+
+  it('turn progress adopts the full uncompacted turn, including new steps', () => {
+    const progress: Message[] = [
+      { role: 'user', content: '改 UI' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', index: 0, function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', content: 'file body', toolCallId: 'c1', toolName: 'read_file' },
+    ];
+    const full: Message[] = [
+      { role: 'system', content: 'system' },
+      { role: 'user', content: '改 UI' },
+      ...progress.slice(1),
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c2', index: 0, function: { name: 'write_file', arguments: '{}' } }] },
+      { role: 'tool', content: '[cleared]', toolCallId: 'c2', toolName: 'write_file' },
+      { role: 'assistant', content: '改好了' },
+    ];
+    const merged = mergeTurnProgress(progress, full, '改 UI');
+    expect(merged).toHaveLength(6);
+    expect(merged.at(-2)?.toolCallId).toBe('c2');
+    expect(merged.at(-1)?.content).toBe('改好了');
   });
 
   it('does not guess a turn boundary when the new user text is absent', () => {

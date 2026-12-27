@@ -120,6 +120,23 @@ describe('验证命令识别与重复验证守卫', () => {
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
   });
 
+  it('改写校验脚本后按脚本作废重复计数：修好脚本的重跑不再被误拒', () => {
+    const guard = createRepeatVerificationGuard(() => false);
+    const raw = JSON.stringify({ command: 'node game/verify.mjs', workdir: '/ws' });
+    guard.observe('execute_command', raw);
+    guard.observe('execute_command', raw);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    guard.invalidateForScript(['/ws/game/verify.mjs']);
+    expect(guard.runCount('node game/verify.mjs')).toBe(0);
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
+    // 其它脚本的计数不受牵连。
+    const diag = JSON.stringify({ command: 'node game/diag.mjs', workdir: '/ws' });
+    guard.observe('execute_command', diag);
+    guard.observe('execute_command', diag);
+    guard.invalidateForScript(['/ws/game/verify.mjs']);
+    expect(guard.judge('execute_command', diag).refuse).toBe(true);
+  });
+
   it('不同命令各自计数；项目级验证命令（如 bun test）也受管', () => {
     const guard = createRepeatVerificationGuard((c) => c === 'bun test');
     const project = args('bun test');

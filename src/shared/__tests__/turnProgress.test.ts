@@ -30,6 +30,19 @@ describe('turnProgress 重复调用判据', () => {
     expect(other.observe('read_file', JSON.stringify({ path: 'c.ts' }), true, 1)).toBe('');
   });
 
+  it('成功写入后重置重复计数：改一次跑一次验证不算空转', () => {
+    const watch = createTurnProgressWatch();
+    const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+    // 第一轮修改 → 验证（1 次）
+    watch.observe('edit_file', JSON.stringify({ path: 'game/index.html' }), true, 1);
+    expect(watch.observe('execute_command', verify, true, 1)).toBe('');
+    // 第二轮再修改 → 验证（计数应重算，而不是累计到 2/3）
+    watch.observe('edit_file', JSON.stringify({ path: 'game/index.html' }), true, 2);
+    expect(watch.observe('execute_command', verify, true, 2)).toBe('');
+    watch.observe('edit_file', JSON.stringify({ path: 'game/index.html' }), true, 3);
+    expect(watch.observe('execute_command', verify, true, 3)).toBe('');
+  });
+
   it('失败的重复不算（那条路由 FailurePolicy 的阶梯管）', () => {
     const watch = createTurnProgressWatch();
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -59,7 +72,7 @@ describe('turnProgress 无写入判据', () => {
     }
     const note = watch.observe('read_file', JSON.stringify({ path: 'last.ts' }), true, TURN_NO_WRITE_THRESHOLD + 1);
     expect(note).toContain('signal="no_write"');
-    expect(note).toContain(`${TURN_NO_WRITE_THRESHOLD} rounds`);
+    expect(note).toContain(`${TURN_NO_WRITE_THRESHOLD} consecutive rounds`);
   });
 
   it('成功写入打断连续计数', () => {

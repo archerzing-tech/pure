@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'bun:test';
 import { ContextEngine, DEFAULT_IMAGE_TOKEN_ESTIMATE, collectModifiedFilePaths, collectTouchedFilePaths, buildRehydrationMessage, estimateImageTokens, estimateTokens, microcompactWriteBodies } from '../ContextEngine';
 import type { Message } from '../../shared/types';
-import { DEFAULT_CACHE_WINDOW_CONFIG, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
+import { DEFAULT_CACHE_WINDOW_CONFIG, planCompaction, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
 
 function makeMsgs(count: number, prefix = 'msg'): Message[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -879,6 +879,36 @@ describe('ContextEngine', () => {
     expect(result.evictedMessages).toBeGreaterThan(0);
     expect(result.estimatedTokens).toBeLessThanOrEqual(750);
     expect(engine.needsCompaction(result.messages)).toBe(false);
+  });
+
+  it('cache-cold schedule drives L1 all the way to target instead of hovering at the trigger', async () => {
+    const engine = new ContextEngine({
+      maxMessages: 1000,
+      maxTokens: 1000,
+      microcompaction: { minChars: 100 },
+    });
+    const msgs = Array.from({ length: 18 }, (_, i) => [
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: `cold${i}`, index: 0, function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool' as const, content: 'x'.repeat(275), toolCallId: `cold${i}`, toolName: 'read_file' },
+    ]).flat();
+    const cold = planCompaction(
+      {
+        samples: [{ at: 0, provider: 'p', model: 'm', promptTokens: 900, hitTokens: 0, missTokens: 900, cacheReported: true, prefixGen: 0 }],
+        prefixGen: 0,
+        warmStreak: 0,
+        sendsSinceCompaction: 0,
+        lastCompactionAt: null,
+      },
+      { estimatedTokens: 936, maxTokens: 100_000, toolTokens: 0 },
+      {},
+      { ...DEFAULT_CACHE_WINDOW_CONFIG, coldFloorTokens: 900 },
+    );
+    expect(cold.reason).toBe('cache-cold');
+
+    const result = await engine.compactBeforeSend(msgs, cold);
+    // 目标线 0.7×900≈630 以下（而非旧口径卡在触发线 900 上再逐轮反复压）。
+    expect(result.estimatedTokens).toBeLessThanOrEqual(cold.targetTokens);
+    expect(result.microcompactedToolResults + result.evictedMessages).toBeGreaterThan(0);
   });
 
   it('soft mode no-ops under the trigger line', async () => {

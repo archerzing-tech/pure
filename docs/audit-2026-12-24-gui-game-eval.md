@@ -267,3 +267,27 @@
 - **反思/旁答独立记账与端点能力闸（backlog 5）**：`SessionStats` 新增 `auxCalls` / `auxUsage`（按 `reflect` / `sideAnswer` 分账，随 `stats.json` 往返）；`reflectTurn` 透出 `usage`，`HarnessConfig` / `CodingAgentConfig` 新增 `onAuxUsage`，GUI 反思与旁答分别落账。`providers.ts` 新增 `supportsLightAuxCall`：GLM 关思考/降档、可发 `reasoning_effort=low` 的模型族、官方 Claude 3.7/4 以及普通无暗推理模型放行；命中已知推理族却无可用旋钮的端点（如老 `deepseek-reasoner`、行设置 `off` 却仍会暗推理的模型）直接跳过反思 LLM 与旁答，走模板 lesson / 收尾统一作答。
 - **验证**：`bun run typecheck`、`bun run lint:conventions`、相关单测通过（`writeFeedback` / `writeTruncation` / `modelNoteVocabulary` / `modelNoteLabel` / `reasoningNudge` / `providers` / `Harness` / `LessonReflector` / `store` / `AgentLoopEngine` / `chat`）；本批未重建 app，未跑完整四轮游戏 GUI 复测。
 - **仍留待办**：完整四轮游戏真机复测（原 backlog 6）；网关侧 cacheHit 0% 按用户决定不再处理（原 backlog 7）。
+
+### 7.14 四轮真机复测与复测中暴露问题的修复（2026-12-27，基于上节后重建的 4.14.4）
+
+- **复测方法**：重建并替换 `/Applications/pure.app` 后新开会话 `session_1798340808448_2`，依次发送原四轮贪吃蛇需求（第 2 轮 UI/交互改造、第 3 轮每 5 个食物升关共 3 关、第 4 轮英文界面文案中文化）。模型沿用 `WorkBuddy / hy4-flash-free`，网关侧 cacheHit 0% 按用户决定不处理。
+- **复测发现并修复的问题**：
+  1. **改校验脚本后重复验证守卫误拒**：`verificationHygiene.ts` 的 `RepeatVerificationGuard` 新增 `invalidateForScript(paths)`，`AgentLoopEngine.ts` 在本批成功校验脚本写入后按脚本定向清重复计数与拒绝计数；修好 `verify.mjs` 的重跑是首次，不再被「without any code change」拦下两次。
+  2. **压缩后整回合转录丢失**：`cache-cold`（60K 冷水位）在回合中把当前用户请求压进摘要后，`mergeTranscriptWithTurn` 找不到回合锚点原样返回旧转录，导致第二轮的读写/编辑与答复未进 `this.messages`、`messages.jsonl`/`session.json` 持久化只剩第一轮。`conversation.ts` 新增 `mergeTurnProgress` / `joinTranscriptWithTurn`，`chat.ts` 在检查点与完成/中断路径逐拍累计本回合进度，靠尾段重叠续写；同时保留模型窗口 system 前缀，避免首回合压缩后丢 system。真机验证第 2 轮 2 次 `cache-cold` 压缩后 `messages.jsonl` 完整保留第二轮全部消息。
+  3. **后续工作请求被误判轻聊**：第 3 轮「再加一个关卡系统…界面上显示当前关卡」不含旧词表词，被 `resolveContextMode` 判成 `light-chat`，模型回复「当前没有挂载文件/命令工具」、整轮没有工具可用。`contextMode.ts` 扩充口语化改动动词（再加/加上/调整/升级/美化/重做等）与界面/配色/关卡/按钮等对象词，并补回归用例。
+  4. **冷缓存压缩在阈值附近抖动**：第 3 轮（修复前）一回合触发 13 次 `cache-cold` 压缩、窗口长期贴着 60K；`ContextEngine.compactBeforeSend` 对 `cache-cold` 排期传 `targetDriven`，L1 直接清到目标水位（42K），必要时由 L2 驱逐/摘要补足，实测同轮压缩从 13 次降到 2 次，单次 prompt 从 ~59K 降到 ~40K。
+  5. **`turn_progress` 重复调用误报**：改完文件后再次跑同一验证命令是正常循环，但旧判据按回合累计成功次数，第 3 次触发 `repeated_call`。`turnProgress.ts` 在成功写入（write/edit）后清空 `callCounts`，并把 `no_write` 文案改为「连续 N 个回合无成功写入」。
+  6. **验证脚本体积反馈覆盖 `edit_file`**：第 3 轮 `verify.mjs` 从 6.9KB 经多次 `edit_file` 长到 8.9KB 时而旧实现只听 `write_file`。`writeFeedback.ts` 新增按 `oldString/newString` 差值累计脚本体量，越线后返回一次 `kind=verify-script`（真机第 3 轮 8142 chars 处触发，脚本最终 10.7KB）。
+  7. **辅助调用 usage 落账补齐**：`OpenAICompatibleAdapter.complete` 与 `RustLLMAdapter.complete` 回报 `normalizeTokenUsage`/合并流内 usage 帧；真机 `stats.json` 出现 `auxUsage.reflect`（4 轮累计 prompt 7,664 / completion 6,144 / cacheMiss 7,664），与 `auxCalls.reflect=3` 分账。
+- **四轮复测结果（最终构建）**：
+
+| 轮次 | 引擎 totalMs | 请求数 | prompt tokens | completion tokens | cacheHit | 压缩原因 | verify 运行 |
+|---|---:|---:|---:|---:|---:|---|---|
+| 1 贪吃蛇 + 校验脚本 | 139,591 | 12 | 397,814 | 18,512 | 0 | stale-write ×1 | 3 次（2 败 1 过），脚本 5.8KB |
+| 2 UI/交互改造 | 315,011 | 32 | 1,628,167 | 15,713 | 0 | cache-cold ×1 | 1 次通过（13/13） |
+| 3 关卡系统 | 402,210 | 54 | 2,923,015 | 15,499 | 32,768 | cache-cold ×2 | 7 次（6 败 1 过），16/16 |
+| 4 文案中文化 | 127,216 | 21 | 1,904,041 | 6,676 | 0 | hard-budget ×1 | 1 次通过（17/17） |
+
+- **汇总**：`totalTurns=121`、`compactions=5`（cache-cold 3 / hard-budget 1 / stale-write 1）、`auxCalls.reflect=3`；全四轮 `messages.jsonl` 连续完整（271 条）、首条保留 system；未再出现重复验证假拒、压缩后丢回合、后续任务被误判轻聊与重复调用误报。相对复测前旧构建（第 1 轮 213s/27 请求、第 2 轮 176s 且压缩后丢转录），新增的三处主要风险均已闭环。
+- **仍属模型行为而非客户端缺陷的观察**：第 3 轮模型把「共 3 关」实现成 5 关（`LEVELS` 5 项），第 4 轮中文化改用 DOM 像素字体栈而非画布点阵字库；模型在自写校验脚本的断言/stub 上仍会经历多次失败重跑（第 3 轮 6 次失败后才转绿），`verify-script` 提示是事实感知信号，最终缩简仍由模型决策。另第 2 轮模型曾调用 `ask_user` 选择改造方向，属工具正常能力。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail，469 files）通过；重建替换 `/Applications/pure.app` 后完成上述四轮真机复测。

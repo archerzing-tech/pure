@@ -157,7 +157,7 @@ import { copyTextToClipboard } from '../shared/clipboard';
 import { formatBytes } from '../shared/format';
 import { summarizeToolResult } from '../shared/toolDigest';
 import { showToast } from '../shared/toast';
-import { mergeTranscriptWithTurn } from '../shared/conversation';
+import { joinTranscriptWithTurn, mergeTranscriptWithTurn, mergeTurnProgress } from '../shared/conversation';
 import { CHAT_HISTORY_BUDGET_TOKENS, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
 import { t } from '../shared/i18n';
 import { effectiveProxyUrl } from '../shared/proxy';
@@ -5225,6 +5225,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
     let finalMessages: Message[] = [];
     let interruptedMessages: Message[] | undefined;
+    // 本回合累计消息（含压缩前后）：检查点逐拍对齐，完成/中断时用于补全被
+    // 压缩窗口丢掉的回合内容（2026-12-27 复测：cache-cold 压缩把用户请求
+    // 也压进摘要后，mergeTranscriptWithTurn 找不到锚点，整个第二回合从
+    // 持久化转录里消失）。
+    let turnProgressMessages: Message[] = [];
     // 终态事件处理器异常被吞掉后，循环正常退出却没有 Completed/Interrupted
     // 的落盘；只在回合真正结束后补一次快照，绝不中途改写 this.messages。
     let droppedTerminalEvent: string | null = null;
@@ -8367,6 +8372,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // mergeTranscriptWithTurn(.length) 两处炸出 unhandledrejection。
             const cpLast = Array.isArray(cpArr) ? cpArr[cpArr.length - 1] : undefined;
             if (cpLast) checkpointEstBytes += JSON.stringify(cpLast).length;
+            // 进度账每拍都更新（不随落盘节流跳过）：压缩后下一次落盘要靠它
+            // 补齐被压缩窗口丢掉的回合内容。
+            const cpMessages = Array.isArray(cpArr) ? cpArr : [];
+            turnProgressMessages = mergeTurnProgress(turnProgressMessages, cpMessages, userText);
             // P0-2（2026-11-13 性能审计）：闸门度量对象换成「上一份已落盘
             // 快照的真实字节 ∨ 回合内增量」——旧口径只看增量，11MB 会话每回合
             // 新消息小，永远错走 3s 快档全量重写。无记录（新会话）时回退增量
@@ -8375,7 +8384,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             if (checkpointNow - lastCheckpointPersistAt < checkpointGate) break;
             lastCheckpointPersistAt = checkpointNow;
             checkpointEstBytes = 0;
-            const checkpointMessages = mergeTranscriptWithTurn(this.messages, Array.isArray(event.payload.messages) ? event.payload.messages : [], userText);
+            const mergedCheckpoint = mergeTranscriptWithTurn(this.messages, cpMessages, userText);
+            const progressCheckpoint = turnProgressMessages.length > 0
+              ? joinTranscriptWithTurn(this.messages, turnProgressMessages, undefined, cpMessages)
+              : mergedCheckpoint;
+            const checkpointMessages = progressCheckpoint.length >= mergedCheckpoint.length
+              ? progressCheckpoint
+              : mergedCheckpoint;
             // P1-b：检查点不再只靠全量快照。按游标切出本回合新增的消息，同一
             // ts 写 turn_messages（模型上下文）与 transcript_delta（转录草稿）；
             // 快照仍是 fold，但强杀时日志已能独立恢复到最后一次检查点。
@@ -9170,8 +9185,21 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // HVC 复测存档 [system, 叙述, userTC, userTC] 的来源）。interrupted
             // 且 Interrupted 已 merge 过时这里必须跳过。
             if (completionMessages && !interruptedMessages) {
+              const narrationBeforeMerge = this.pendingPlanNarration;
               // 押账的规划叙述插在本回合用户消息后面（2026-09-27 时序修正）。
               finalMessages = mergeTranscriptWithTurn(this.messages, completionMessages, userText, this.takePendingPlanNarration());
+              // 压缩把本回合用户请求压进摘要时 mergeTranscriptWithTurn 找不到
+              // 锚点会原样返回旧转录；用本回合进度续写，避免整回合从历史里消失。
+              const completedProgress = mergeTurnProgress(turnProgressMessages, completionMessages, userText);
+              if (completedProgress.length > 0) {
+                const narration = narrationBeforeMerge
+                  ? { role: 'assistant' as const, content: narrationBeforeMerge }
+                  : undefined;
+                const progressTranscript = joinTranscriptWithTurn(this.messages, completedProgress, narration, completionMessages);
+                if (progressTranscript.length >= finalMessages.length) {
+                  finalMessages = progressTranscript;
+                }
+              }
               // 缺口②：同回合 settle 的支此刻才进账——收尾补剔（登记在取消那
               // 一刻，工具结果到回合收尾才 merge 进来）。引擎自己的消息表
               // （completionMessages）也一并剔，否则后台预压实以它作输入，会
@@ -9367,9 +9395,21 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // （compact 内 .filter 在后台炸 = unhandledrejection）。非数组
             // 视同无消息，中断回合不写坏形态进历史。
             if (Array.isArray(event.payload.messages)) {
+              const narrationBeforeInterrupt = this.pendingPlanNarration;
               // 押账的规划叙述插在本回合用户消息后面（2026-09-27 时序修正）：
               // 中断回合同样先请求后思考，别让思考在回放里跑到提问前面。
               interruptedMessages = mergeTranscriptWithTurn(this.messages, event.payload.messages, userText, this.takePendingPlanNarration());
+              // 压缩丢锚点时同样按本回合进度补全（Completed 路径同款）。
+              const interruptedProgress = mergeTurnProgress(turnProgressMessages, event.payload.messages, userText);
+              if (interruptedProgress.length > 0) {
+                const narration = narrationBeforeInterrupt
+                  ? { role: 'assistant' as const, content: narrationBeforeInterrupt }
+                  : undefined;
+                const progressTranscript = joinTranscriptWithTurn(this.messages, interruptedProgress, narration, event.payload.messages);
+                if (progressTranscript.length >= interruptedMessages.length) {
+                  interruptedMessages = progressTranscript;
+                }
+              }
               // Safeguard against a lost in-flight partial reply: the DOM's
               // accumulated text is the ground truth for what the user actually
               // SAW this turn. If the engine's final messages (which depends on

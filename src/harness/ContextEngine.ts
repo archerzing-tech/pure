@@ -116,6 +116,10 @@ export interface ContextCompactionOptions {
    *  until the window is already over budget, so the FIRST over-budget send
    *  blocks on the summarizer (up to 60s) mid-task. */
   soft?: { trigger: number; target: number };
+  /** 冷缓存绝对水位排期（cache-cold）：L1 直接清到 target 而不是只清到
+   *  trigger 线下一点。旧口径每次只清掉刚过线的一两个结果，下一步又越线，
+   *  2026-12-27 四轮复测第 3 轮一回合压了 13 次、窗口长期贴着 60K 抖动。 */
+  targetDriven?: boolean;
   /** 同一水位用绝对量（provider 单位）：排期器按硬线（max − hardMarginTokens）
    *  给出决定，执行器照用而不再折回比例。给了它就优先于 `soft`。 */
   softTokens?: { trigger: number; target: number };
@@ -853,6 +857,7 @@ export class ContextEngine {
     if (schedule && schedule.triggerTokens > 0 && schedule.targetTokens > 0) {
       return this.compact(messages, {
         softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens },
+        targetDriven: schedule.reason === 'cache-cold',
       });
     }
     return this.compact(messages, {
@@ -1112,8 +1117,11 @@ export class ContextEngine {
         : undefined);
     // Soft mode is pressure too: give L1 the first shot — if the cheap layer
     // alone sheds the window back under the trigger, no message is evicted.
-    const softPressure = softTriggerTokens !== undefined && configuredMax !== undefined &&
-      preTokens > softTriggerTokens;
+    const softTriggeredLine = options.targetDriven === true && softTargetTokens !== undefined
+      ? softTargetTokens
+      : softTriggerTokens;
+    const softPressure = softTriggeredLine !== undefined && configuredMax !== undefined &&
+      preTokens > softTriggeredLine;
     const overCountWindow = configuredMax === undefined && messages.filter(m => m.role !== 'system').length > this.config.maxMessages;
     const resultPressure = underPressure || overCountWindow || softPressure || options.aggressive === true
       || shrinkTarget !== undefined;
@@ -1134,11 +1142,13 @@ export class ContextEngine {
         ? undefined
         : options.aggressive
           ? Math.max(1, Math.floor(configuredMax * AGGRESSIVE_BUDGET_RATIO))
-          : softPressure && softTriggerTokens !== undefined
-            ? softTriggerTokens
-            : underPressure
-              ? configuredMax
-              : undefined);
+          : options.targetDriven === true && softTargetTokens !== undefined
+            ? softTargetTokens
+            : softPressure && softTriggerTokens !== undefined
+              ? softTriggerTokens
+              : underPressure
+                ? configuredMax
+                : undefined);
       // `l1Target` and the pressure figures are provider-token units (maxTokens),
       // while L1 substantiates its savings in our own estimate. Convert the
       // target back before subtracting, or a calibrated scale (>1) would ask L1
@@ -1188,8 +1198,8 @@ export class ContextEngine {
     const overTokenBudget = configuredMax !== undefined && currentTokens > configuredMax;
     // Post-L1 soft trigger: still above the trigger line even after the cheap
     // layer — now the eviction pass runs, bounded by the soft target.
-    const softTriggered = softTriggerTokens !== undefined && configuredMax !== undefined &&
-      currentTokens > softTriggerTokens;
+    const softTriggered = softTriggeredLine !== undefined && configuredMax !== undefined &&
+      currentTokens > softTriggeredLine;
     // Reactive mode aims BELOW the configured budget: the provider already
     // rejected one request our estimator believed fit, so landing at exactly
     // the limit would just overflow again. Soft mode targets its own lower

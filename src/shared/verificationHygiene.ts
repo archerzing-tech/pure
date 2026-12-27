@@ -897,6 +897,8 @@ export interface RepeatVerificationGuard {
   observe(toolName: string, rawArgs: string | undefined): void;
   /** 有真写入/编辑发生：代码变了，旧计数作废（下一次验证是「首次」）。 */
   invalidate(): void;
+  /** 校验脚本本体被改写：只作废引用该脚本的计数，让改脚本后的重跑是「首次」。 */
+  invalidateForScript(paths: readonly string[]): void;
   /** 本回合已经真执行过的验证命令次数（观测/测试用）。 */
   runCount(command: string): number;
 }
@@ -961,6 +963,18 @@ export function createRepeatVerificationGuard(
     invalidate() {
       runs.clear();
       refusals.clear();
+    },
+    invalidateForScript(paths) {
+      if (paths.length === 0) return;
+      const bases = paths.map((p) => p.trim().replace(/\\/g, '/').split('/').pop() ?? '').filter(Boolean);
+      if (bases.length === 0) return;
+      const hits = (text: string): boolean => bases.some((base) => text.includes(base));
+      for (const sig of [...runs.keys()]) {
+        if (hits(sig)) runs.delete(sig);
+      }
+      for (const key of [...refusals.keys()]) {
+        if (hits(key)) refusals.delete(key);
+      }
     },
     runCount(command) {
       const signatures = verificationInvocationSignatures(command, '', isProjectVerification);

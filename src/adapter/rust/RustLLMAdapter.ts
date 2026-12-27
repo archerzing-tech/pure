@@ -17,7 +17,7 @@ import type {
   TokenUsage,
   ToolDefinition,
 } from '../../shared/types';
-import { normalizeTokenUsage } from '../../shared/usage';
+import { mergeTokenUsage, normalizeTokenUsage } from '../../shared/usage';
 import { buildChatParams, stripAllThinking, stripHistoricalThinking } from '../openai/mapping';
 import { isTauriRuntime } from '../../shared/tauri';
 import { paramHealScope, planParamWithdrawal, recordParamWithdrawal, withdrawExtraBody } from '../../shared/paramRejectionHeal';
@@ -404,9 +404,13 @@ export class RustLLMAdapter implements LLMAdapter {
     let content = '';
     let toolCalls: ToolCall[] = [];
     let thinkingBlocks: AssistantThinkingBlock[] | undefined;
+    let usage: TokenUsage | undefined;
     for await (const chunk of this.stream(messages, tools, signal)) {
       if (chunk.type === 'content') {
         content += chunk.content;
+      } else if (chunk.type === 'usage') {
+        // 后台反思/旁答走 complete()：合并流里的 usage 帧再回报，不丢诊断账。
+        usage = mergeTokenUsage(usage, chunk.usage);
       } else if (chunk.type === 'done') {
         content = chunk.content;
         toolCalls = chunk.toolCalls;
@@ -417,6 +421,7 @@ export class RustLLMAdapter implements LLMAdapter {
       content,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       thinkingBlocks,
+      ...(usage ? { usage } : {}),
     };
   }
 }

@@ -97,9 +97,13 @@ export function createTurnProgressWatch(): TurnProgressWatch {
 
       const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
       // 写入成功就把连击清零：连击是「连续」没写入，不是「累计」没写入。
+      // 同时清掉重复调用计数：代码变了以后同一条命令/读取不再是「同样的结果」，
+      // 不能把「改一次跑一次验证」误报成重复空转（2026-12-27 复测第 2 轮判例：
+      // 两次改完各跑一次 verify 后第 3 次成功被 repeated_call 误提醒）。
       if (WRITE_TOOL.test(base)) {
         roundHadWrite = true;
         noWriteStreak = 0;
+        callCounts.clear();
       }
 
       if (!repeatAnnounced) {
@@ -129,6 +133,6 @@ You have now executed this exact call successfully ${count} times in this turn (
 
 function renderNoWriteNote(rounds: number): string {
   return `<turn_progress signal="no_write">
-${rounds} rounds have passed in this turn without writing a single file. Reading is how you find out what to change, not a substitute for changing it. If you already know the edit, make it now; if a specific fact is still missing, read only what answers that question and then act.
+${rounds} consecutive rounds have passed without a successful file write. Reading is how you find out what to change, not a substitute for changing it. If you already know the edit, make it now; if a specific fact is still missing, read only what answers that question and then act.
 </turn_progress>`;
 }

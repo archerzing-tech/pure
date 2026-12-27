@@ -181,7 +181,13 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
       }
     }
 
-    return { content, toolCalls: toolCalls.length > 0 ? toolCalls : undefined };
+    const usage = normalizeTokenUsage(response.usage);
+    return {
+      content,
+      toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      // 非流式同样回报 usage：后台反思/旁答走 complete()，不回报就无法单独记账。
+      ...(usage ? { usage } : {}),
+    };
   }
 
   private buildParams(

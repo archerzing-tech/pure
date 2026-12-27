@@ -67,7 +67,10 @@ describe('OpenAICompatibleAdapter param-rejection heal', () => {
                 yield { choices: [{}], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
               })();
             }
-            return { choices: [{ message: { content: 'ok', tool_calls: [] } }] };
+            return {
+              choices: [{ message: { content: 'ok', tool_calls: [] } }],
+              usage: { prompt_tokens: 120, completion_tokens: 34, prompt_cache_hit_tokens: 90, prompt_cache_miss_tokens: 30 },
+            };
           },
         },
       },
@@ -91,6 +94,8 @@ describe('OpenAICompatibleAdapter param-rejection heal', () => {
     const { adapter, calls } = adapterWithScript([{ ok: false }, { ok: true }]);
     const res = await adapter.complete(MSGS, TOOLS);
     expect(res.content).toBe('ok');
+    // complete() 也要回报 usage：反思/旁答的独立记账靠它。
+    expect(res.usage).toEqual({ promptTokens: 120, completionTokens: 34, cacheHitTokens: 90, cacheMissTokens: 30 });
     expect(calls.length).toBe(2);
     expect((calls[1] as Record<string, unknown>).reasoning_effort).toBeUndefined();
   });

@@ -332,9 +332,13 @@ describe('RustLLMAdapter', () => {
     expect(commands()).not.toContain('reset_llm_stream_clients');
   });
 
-  it('complete() accumulates the final response', async () => {
+  it('complete() accumulates the final response and usage frames', async () => {
     const { deps } = makeDeps({
-      deltas: [JSON.stringify({ type: 'delta', content: 'answer' })],
+      deltas: [
+        JSON.stringify({ type: 'delta', content: 'answer' }),
+        JSON.stringify({ type: 'usage', usage: { prompt_tokens: 100, completion_tokens: 20, prompt_cache_hit_tokens: 60 } }),
+        JSON.stringify({ type: 'usage', usage: { completion_tokens: 5 } }),
+      ],
       result: { text: 'answer', toolCalls: [{ id: 'c1', function: { name: 'write_file', arguments: '{}' } }] },
     });
     const adapter = new RustLLMAdapter(
@@ -344,6 +348,8 @@ describe('RustLLMAdapter', () => {
     const res = await adapter.complete(MSGS, []);
     expect(res.content).toBe('answer');
     expect(res.toolCalls).toHaveLength(1);
+    expect(res.usage).toMatchObject({ promptTokens: 100, cacheHitTokens: 60 });
+    expect((res.usage?.completionTokens ?? 0)).toBeGreaterThan(0);
   });
 
   it('aborting the stream fires cancel_chat_stream with the same request id', async () => {
