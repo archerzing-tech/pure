@@ -33,6 +33,7 @@
     "verify:channel-projection": "bun run scripts/verify-channel-projection.ts",
     "verify:delegation-accounting": "bun run scripts/verify-delegation-accounting.ts",
     "verify:app-extension": "bun run scripts/verify-app-extension.ts",
+    "verify:app-deep": "bun run scripts/verify-app-deep.ts",
     "eval:baseline": "bun run scripts/run-evals.ts",
     "eval:sanity": "bun run scripts/run-evals.ts --sanity",
     "eval:notes": "bun run scripts/run-evals.ts --notes",
