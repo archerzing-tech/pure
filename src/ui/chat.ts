@@ -134,7 +134,7 @@ import { OpenAICompatibleAdapter } from '../adapter/openai/OpenAICompatibleAdapt
 import { DeepSeekAnthropicAdapter } from '../adapter/deepseek/DeepSeekAnthropicAdapter';
 import { RustLLMAdapter } from '../adapter/rust/RustLLMAdapter';
 import { getApplicationTmpWorkspace, isTauriRuntime, loadTauriCore, tauriInvoke } from '../shared/tauri';
-import { capEventText, createSerializingSink, type SessionEventSink } from '../shared/sessionEventLog';
+import { capEventText, createSerializingSink, type SessionEvent as SessionLogEvent, type SessionEventSink } from '../shared/sessionEventLog';
 import { invoke } from '@tauri-apps/api/core';
 import { resourceDir, join, homeDir } from '@tauri-apps/api/path';
 import { renderMarkdown, scheduleStreamingRender, flushStreamingRender, cancelStreamingRender, scheduleBlockRender, flushBlockRender, cancelBlockRender, stripToolCallXml } from './markdownLoader';
@@ -3534,6 +3534,25 @@ export class ChatController {
    *  会话后不得写进别人的 stats；同会话被接替时 sessionId 未变，落定照记无害
    *  且必要。失败/中断路径仍走 finally 提交：那里的 scheduleDispatch 在提交
    *  之后，顺序天然安全。 */
+  /** 回合落定日志的待刷写件：turn_messages 在快照写入前落盘，turn_settled 在
+   *  终态快照落盘后再落盘（2026-12-27 复测：UI 已显示最终答复但 session.json /
+   *  messages.jsonl / events.jsonl 仍停在旧时刻，退出应用会丢尾段）。 */
+  private pendingTurnTranscriptFlush: Promise<void> | null = null;
+  private pendingTurnSettledEvent: { sessionId: string; event: SessionLogEvent } | null = null;
+
+  private async flushPendingTurnTranscript(): Promise<void> {
+    const pending = this.pendingTurnTranscriptFlush;
+    this.pendingTurnTranscriptFlush = null;
+    if (pending) await pending;
+  }
+
+  private async flushPendingTurnSettled(): Promise<void> {
+    const pending = this.pendingTurnSettledEvent;
+    this.pendingTurnSettledEvent = null;
+    if (!pending) return;
+    await getSessionEventSink(pending.sessionId).append(pending.event);
+  }
+
   private commitTurnSettled(turnStartMs: number, turnTiming: TurnTiming, logCursor: { count: number }): void {
     turnTiming.totalMs = Math.round(performance.now() - turnStartMs);
     const timings = this.sessionStats.turnTimings ?? (this.sessionStats.turnTimings = []);
@@ -3550,7 +3569,7 @@ export class ChatController {
       const transcriptEventTs = Date.now();
       logCursor.count = this.messages.length;
       this.logFoldedThrough = transcriptEventTs;
-      void getSessionEventSink(this.sessionId).append({
+      this.pendingTurnTranscriptFlush = getSessionEventSink(this.sessionId).append({
         ts: transcriptEventTs,
         kind: 'turn_messages',
         actor: 'gui',
@@ -3569,12 +3588,15 @@ export class ChatController {
     if (turnTiming.usage) settledPayload.usage = turnTiming.usage;
     if (turnTiming.requests?.length) settledPayload.requests = turnTiming.requests;
     if (turnTiming.compactionReasons) settledPayload.compactionReasons = turnTiming.compactionReasons;
-    void getSessionEventSink(this.sessionId).append({
-      ts: Date.now(),
-      kind: 'turn_settled',
-      actor: 'gui',
-      payload: settledPayload,
-    });
+    this.pendingTurnSettledEvent = {
+      sessionId: this.sessionId,
+      event: {
+        ts: Date.now(),
+        kind: 'turn_settled',
+        actor: 'gui',
+        payload: settledPayload,
+      },
+    };
   }
 
   /** Load stored messages into the agent's internal state so subsequent turns use history. */
@@ -9635,7 +9657,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           turnSettledCommitted = true;
           this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
         }
-        this.setStreaming(false);
+        // 先把 turn_messages 日志落盘，再写终态快照（含 foldedThrough），最后
+        // 才发 turn_settled 并释放流式态：界面显示「已完成」时磁盘已经齐全，
+        // 不再出现 UI 有尾段、session/messages/events 停更到下一轮才补写。
+        await this.flushPendingTurnTranscript();
         await this.persistSession(
           finalMessages,
           toolResults,
@@ -9651,6 +9676,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           userPathRepairs,
           deliveredThisTurn,
         );
+        await this.flushPendingTurnSettled();
+        this.setStreaming(false);
       }
     } catch (err: any) {
       if (assessmentFlow) {
@@ -9767,6 +9794,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 只补失败/中断路径——它们的 scheduleDispatch 在提交之后，顺序安全。
       if (!turnSettledCommitted && gen === this.generation) {
         this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
+      }
+      if (gen === this.generation) {
+        await this.flushPendingTurnTranscript();
+        await this.flushPendingTurnSettled();
       }
       if (liveToolOutputFrame !== undefined) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(liveToolOutputFrame);

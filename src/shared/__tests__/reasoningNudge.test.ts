@@ -36,15 +36,15 @@ describe('reasoningCapChars 硬顶', () => {
   const orig = process.env.PURE_REASONING_CAP_CHARS;
   afterEach(() => { if (orig === undefined) delete process.env.PURE_REASONING_CAP_CHARS; else process.env.PURE_REASONING_CAP_CHARS = orig; });
 
-  it('缺省首轮 32K，执行中后续轮收紧到 14K', () => {
+  it('缺省首轮 16K，执行中后续轮收紧到 8K', () => {
     delete process.env.PURE_REASONING_CAP_CHARS;
     const nudge = createReasoningNudgeTracker();
     nudge.beginRound();
     expect(nudge.capChars()).toBe(PLANNING_REASONING_CAP_CHARS);
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(16_000);
     nudge.beginRound();
     expect(nudge.capChars()).toBe(EXECUTION_REASONING_CAP_CHARS);
-    expect(nudge.capChars()).toBe(14_000);
+    expect(nudge.capChars()).toBe(8_000);
   });
 
   it('env 覆盖与关闸', () => {
@@ -60,28 +60,28 @@ describe('reasoningCapChars 硬顶', () => {
     process.env.PURE_REASONING_CAP_CHARS = 'abc';
     const nudge = createReasoningNudgeTracker();
     nudge.beginRound();
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(16_000);
     nudge.beginRound();
-    expect(nudge.capChars()).toBe(14_000);
+    expect(nudge.capChars()).toBe(8_000);
     process.env.PURE_REASONING_CAP_CHARS = '-5';
-    expect(nudge.capChars()).toBe(14_000);
+    expect(nudge.capChars()).toBe(8_000);
   });
 
   it('验证守卫拒绝后只收紧下一轮 6K，再下一轮恢复；env 显式覆盖仍优先', () => {
     delete process.env.PURE_REASONING_CAP_CHARS;
     const nudge = createReasoningNudgeTracker();
     nudge.beginRound();
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(16_000);
     nudge.tightenNextRound();
     // 同一轮内还没切轮：不立刻改当前轮的线。
-    expect(nudge.capChars()).toBe(32_000);
+    expect(nudge.capChars()).toBe(16_000);
     nudge.beginRound();
     expect(nudge.capChars()).toBe(6_000);
     process.env.PURE_REASONING_CAP_CHARS = '100';
     expect(nudge.capChars()).toBe(100);
     delete process.env.PURE_REASONING_CAP_CHARS;
     nudge.beginRound();
-    expect(nudge.capChars()).toBe(14_000);
+    expect(nudge.capChars()).toBe(8_000);
   });
 
   it('两个 tracker 的收紧状态互不影响（子代理不压主会话，反之亦然）', () => {
@@ -93,6 +93,6 @@ describe('reasoningCapChars 硬顶', () => {
     a.beginRound();
     b.beginRound();
     expect(a.capChars()).toBe(6_000);
-    expect(b.capChars()).toBe(14_000);
+    expect(b.capChars()).toBe(8_000);
   });
 });

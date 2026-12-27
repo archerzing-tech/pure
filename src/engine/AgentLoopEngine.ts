@@ -2417,12 +2417,11 @@ export class AgentLoopEngine {
             }
           }
         }
-        // 重复验证守卫：真写入/编辑发生才作废旧计数（代码变了，下一次验是首次）；
-        // 真执行过的验证命令计数加一（2026-12-25 复测：失败的重复跑同样计数——
-        // 旧口径只计成功，7 次失败重跑全漏网）。验证命令本身不改代码，不作废计数；
-        // 但改写自建校验脚本会改验证逻辑，必须按脚本定向清计数，否则脚本刚修好
-        // 的重跑会被误拒（2026-12-27 复测：edit_file 修完 verify.mjs 后仍被
-        // 「without any code change」拦下两次）。判定口径与拦截时一致（同一条签名）。
+        // 重复验证守卫：真写入/编辑发生才作废旧计数（产品代码变了，下一次验是首次）；
+        // 真执行过的验证命令计数加一（2026-12-25 复测：失败的重复跑同样计数）。
+        // 只改验证脚本不算产品代码改动，不清计数：反复修自写测试 stub 再跑是
+        // 过度验证的主要形态（2026-12-27 复测：同一 verify.mjs 改一次跑一次，
+        // 8 次里 7 次都在修测试自己）。判定口径与拦截时一致（同一条签名）。
         if (repeatVerify) {
           for (const tr of toolResults) {
             if (tr.engineRefusal || tr.synthetic) continue;
@@ -2447,7 +2446,6 @@ export class AgentLoopEngine {
               break;
             }
           }
-          if (scriptWrites.length > 0) repeatVerify.invalidateForScript(scriptWrites);
           for (const tr of toolResults) {
             if (tr.engineRefusal || tr.synthetic) continue;
             const call = toolCalls.find((c) => c.id === tr.toolCallId);
@@ -2464,6 +2462,8 @@ export class AgentLoopEngine {
             const name = call?.function.name ?? tr.toolName;
             const args = call?.function.arguments;
             if (name === 'write_file' || name === 'edit_file') {
+              // 只改校验脚本不改产品输入指纹：已通过结论继续有效，避免模型改完
+              // 测试脚本又重跑同一验证（「已通过复用」不再被脚本改动清掉）。
               if (!isVerificationScriptWrite(name, args)) verifyReuse.noteWrite(name, args);
               continue;
             }
@@ -2476,7 +2476,6 @@ export class AgentLoopEngine {
             }
             if (!isReadOnlyTool(name)) verifyReuse.invalidate();
           }
-          if (scriptWrites.length > 0) verifyReuse.invalidateForScript(scriptWrites);
         }
         for (const tr of toolResults) {
           const call = toolCalls.find((c) => c.id === tr.toolCallId);

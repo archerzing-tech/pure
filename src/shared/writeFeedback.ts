@@ -136,8 +136,25 @@ export function getWriteFeedbackWatch(): WriteFeedbackWatch {
 export function createWriteFeedbackWatch(): WriteFeedbackWatch {
   const seen = new Map<string, PathRecord>();
   const announced = new Set<string>();
+  // 验证脚本体量上次提示时的字符数：越线提示一次，之后每再涨 2KB 再提醒一次，
+  // 避免 12KB 的巨型测试脚本只在 8KB 时被说过一次就被忽略。
+  const verifyAnnouncedChars = new Map<string, number>();
   // 本次会话写过的最大主产物体量（不含验证脚本），用来判验证脚本是否逼近主产物。
   let largestProductChars = 0;
+
+  const verifyScriptNote = (path: string, chars: number): ModelNote | null => {
+    if (!verificationScriptOversized(chars, largestProductChars)) return null;
+    const last = verifyAnnouncedChars.get(path);
+    if (last !== undefined && chars < last + 2_000) return null;
+    verifyAnnouncedChars.set(path, chars);
+    return buildModelNote('write', [
+      ...pathFields(path),
+      ['chars', String(chars)],
+      ['kb', kb(chars)],
+      ['kind', 'verify-script'],
+      ['next', 'keep-the-verification-script-minimal-to-the-behavior-under-test'],
+    ]);
+  };
 
   const noteModel = (facts: WriteCallFacts): ModelNote | null => {
     if (!facts.success) return null;
@@ -160,20 +177,7 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
       const entry = seen.get(path) ?? { chars: 0, writes: 0 };
       seen.set(path, entry);
       entry.chars = Math.max(0, entry.chars + newText.length - oldText.length);
-      if (verificationScriptOversized(entry.chars, largestProductChars)) {
-        const key = `verify:${path}`;
-        if (!announced.has(key)) {
-          announced.add(key);
-          return buildModelNote('write', [
-            ...pathFields(path),
-            ['chars', String(entry.chars)],
-            ['kb', kb(entry.chars)],
-            ['kind', 'verify-script'],
-            ['next', 'keep-the-verification-script-minimal-to-the-behavior-under-test'],
-          ]);
-        }
-      }
-      return null;
+      return verifyScriptNote(path, entry.chars);
     }
 
     const content = typeof record.content === 'string' ? record.content : '';
@@ -212,18 +216,9 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
 
     // 验证脚本体积反馈（2026-12-26 backlog 1）：过大的验证脚本本身会变成第二份
     // 产品代码，且每轮重读；给体量事实，建议收敛到被测行为本身。
-    if (verifyScript && verificationScriptOversized(content.length, largestProductChars)) {
-      const key = `verify:${path}`;
-      if (!announced.has(key)) {
-        announced.add(key);
-        return buildModelNote('write', [
-          ...pathFields(path),
-          ['chars', String(content.length)],
-          ['kb', kb(content.length)],
-          ['kind', 'verify-script'],
-          ['next', 'keep-the-verification-script-minimal-to-the-behavior-under-test'],
-        ]);
-      }
+    if (verifyScript) {
+      const note = verifyScriptNote(path, content.length);
+      if (note) return note;
     }
 
     if (firstWrite) {
@@ -274,6 +269,7 @@ export function createWriteFeedbackWatch(): WriteFeedbackWatch {
     reset(): void {
       seen.clear();
       announced.clear();
+      verifyAnnouncedChars.clear();
       largestProductChars = 0;
     },
   };

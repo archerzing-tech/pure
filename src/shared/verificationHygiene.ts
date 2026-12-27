@@ -791,9 +791,6 @@ export interface VerificationReuseGuard {
   noteResult(toolName: string, rawArgs: string | undefined, passed: boolean): void;
   /** 其它可能改树的操作（shell 非验证命令/写类工具）：作废所有「已通过」结论。 */
   invalidate(): void;
-  /** 校验脚本被改写：只作废引用该脚本的「已通过」结论（脚本本体变了，旧结论
-   *  不再能证明当前脚本会通过），产品代码的输入指纹与其它命令结论照旧。 */
-  invalidateForScript(paths: readonly string[]): void;
   /** 某条验证命令是否记着「已通过」（测试/观测用）。 */
   hasPassed(command: string): boolean;
 }
@@ -871,16 +868,6 @@ export function createVerificationReuseGuard(
       writes.clear();
       refusals.clear();
     },
-    invalidateForScript(paths) {
-      if (paths.length === 0) return;
-      const bases = paths.map((p) => p.trim().replace(/\\/g, '/').split('/').pop() ?? '').filter(Boolean);
-      for (const command of [...passed.keys()]) {
-        if (bases.some((base) => command.includes(base))) {
-          passed.delete(command);
-          refusals.delete(command);
-        }
-      }
-    },
     hasPassed(command) {
       const invocations = verificationInvocationSignatures(command, '', () => false);
       const unique = [...new Set(invocations)];
@@ -897,8 +884,6 @@ export interface RepeatVerificationGuard {
   observe(toolName: string, rawArgs: string | undefined): void;
   /** 有真写入/编辑发生：代码变了，旧计数作废（下一次验证是「首次」）。 */
   invalidate(): void;
-  /** 校验脚本本体被改写：只作废引用该脚本的计数，让改脚本后的重跑是「首次」。 */
-  invalidateForScript(paths: readonly string[]): void;
   /** 本回合已经真执行过的验证命令次数（观测/测试用）。 */
   runCount(command: string): number;
 }
@@ -952,7 +937,7 @@ export function createRepeatVerificationGuard(
         : '';
       return {
         refuse: true,
-        message: `Refused: ${batchNote}\`${shown}\` already ran ${over.count} times this turn without any code change in between — it will not produce a different result. Run it once; if it already passes, stop and hand the work over with what you have.`,
+        message: `Refused: ${batchNote}\`${shown}\` already ran ${over.count} times this turn without any code change to product files in between (editing the verification script does not change product behavior) — it will not produce a different result. Run it once; if it already passes, stop and hand the work over with what you have; if the check itself is wrong, simplify or fix it in one pass instead of iterating on test output.`,
       };
     },
     observe(toolName, rawArgs) {
@@ -963,18 +948,6 @@ export function createRepeatVerificationGuard(
     invalidate() {
       runs.clear();
       refusals.clear();
-    },
-    invalidateForScript(paths) {
-      if (paths.length === 0) return;
-      const bases = paths.map((p) => p.trim().replace(/\\/g, '/').split('/').pop() ?? '').filter(Boolean);
-      if (bases.length === 0) return;
-      const hits = (text: string): boolean => bases.some((base) => text.includes(base));
-      for (const sig of [...runs.keys()]) {
-        if (hits(sig)) runs.delete(sig);
-      }
-      for (const key of [...refusals.keys()]) {
-        if (hits(key)) refusals.delete(key);
-      }
     },
     runCount(command) {
       const signatures = verificationInvocationSignatures(command, '', isProjectVerification);

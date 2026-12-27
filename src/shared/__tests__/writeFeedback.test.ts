@@ -221,8 +221,12 @@ describe('getWriteFeedbackWatch 跨 run 共享账本（2026-11-26 文档修订�
     const note = watch.noteModel({ toolName: 'edit_file', args: grow, success: true });
     expect(note?.raw).toContain('kind=verify-script');
     expect(note?.raw).toContain('keep-the-verification-script-minimal');
-    // 同路径只提示一次。
-    const again = watch.noteModel({ toolName: 'edit_file', args: grow, success: true });
-    expect(again).toBeNull();
+    // 小幅改动（未再涨 2KB）不重复刷屏。
+    const tiny = JSON.stringify({ path: 'game/verify.mjs', oldString: 'x', newString: 'xy' });
+    expect(watch.noteModel({ toolName: 'edit_file', args: tiny, success: true })).toBeNull();
+    // 继续膨胀到 +2KB 以上再提醒一次（12KB 巨型脚本不会被一次提示放过）。
+    const growMore = JSON.stringify({ path: 'game/verify.mjs', oldString: 'y', newString: 'y' + 'z'.repeat(2_100) });
+    const again = watch.noteModel({ toolName: 'edit_file', args: growMore, success: true });
+    expect(again?.raw).toContain('kind=verify-script');
   });
 });

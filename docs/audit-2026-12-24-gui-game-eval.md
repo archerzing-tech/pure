@@ -291,3 +291,12 @@
 - **汇总**：`totalTurns=121`、`compactions=5`（cache-cold 3 / hard-budget 1 / stale-write 1）、`auxCalls.reflect=3`；全四轮 `messages.jsonl` 连续完整（271 条）、首条保留 system；未再出现重复验证假拒、压缩后丢回合、后续任务被误判轻聊与重复调用误报。相对复测前旧构建（第 1 轮 213s/27 请求、第 2 轮 176s 且压缩后丢转录），新增的三处主要风险均已闭环。
 - **仍属模型行为而非客户端缺陷的观察**：第 3 轮模型把「共 3 关」实现成 5 关（`LEVELS` 5 项），第 4 轮中文化改用 DOM 像素字体栈而非画布点阵字库；模型在自写校验脚本的断言/stub 上仍会经历多次失败重跑（第 3 轮 6 次失败后才转绿），`verify-script` 提示是事实感知信号，最终缩简仍由模型决策。另第 2 轮模型曾调用 `ask_user` 选择改造方向，属工具正常能力。
 - **验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail，469 files）通过；重建替换 `/Applications/pure.app` 后完成上述四轮真机复测。
+
+### 7.15 对上一轮复测问题清单的逐项复核与加固（2026-12-27）
+
+- **重复验证/自写测试打转**：恢复并明确「只改验证脚本不算产品代码改动」口径——`AgentLoopEngine` 不再因 `verify.mjs` 改写清空重复验证计数或已通过结论；同一验证脚本改一次跑一次的循环仍计入同一条守卫账（拒绝文案明确指出改写验证脚本不改变产品行为，需改产品或在一次修正内收口测试）。`writeFeedback` 的 `verify-script` 提示改为越线后每再涨 2KB 复提醒（8KB/10KB/12KB），避免 12KB 级测试脚本只被提示一次。
+- **管道变体与退出码**：4.14.2 已落地的 `normalizeVerificationCommand`/`verificationInvocationSignatures` 将 `node verify.mjs 2>&1 | tail -40` 与直接运行折叠为同一签名；Unix `sh_with_pipefail` 与 Windows PowerShell 退出码包装已透传左侧失败码（回归用例在 `verificationHygiene.test.ts` 与 `lib.rs`）。
+- **过度思考**：`reasoningNudge.ts` 硬顶收紧为首轮规划 16K 字符、执行轮 8K 字符，软提醒阈值从 8K 降到 6K；验证守卫后单轮 6K 与 `PURE_REASONING_CAP_CHARS` 覆盖保留。
+- **压缩与效率**：`cache-cold` 目标水位驱动（§7.14）已在 4.14.5 四轮复测中体现（121 turns / 5 次压缩，`cache-cold` 单压缩掉到 ~40K，不再贴 60K 抖动）；`auxUsage` 与逐发 `requests` 落盘可见；网关 0% 缓存按用户决定不处理。
+- **`write_file` 缺尾与会话落盘滞后**：缺尾由 `writeTruncation` 写入结果预警 + Rust 写后磁盘字节校验双保险；`chat.ts` 终态落盘改为先等 `turn_messages` 事件写盘、再 `await persistSession` 写 `session.json`/`messages.jsonl`、最后追加 `turn_settled` 并 `setStreaming(false)`，确保 UI 释放“生成中”前磁盘已含最后几步与终态答复；事件 sink 仍保留 15s 单行看门狗。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6749 pass / 4 skip / 0 fail，469 files）通过。

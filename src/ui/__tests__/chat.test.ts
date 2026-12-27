@@ -1317,9 +1317,12 @@ describe('plan overview completion state', () => {
     // 中断路径的账并防双写。
     const success = src.indexOf('turnSettledCommitted = true;');
     expect(success).toBeGreaterThan(-1);
+    const persistIdx = src.indexOf('await this.persistSession(', success);
+    expect(persistIdx).toBeGreaterThan(success);
     const release = src.indexOf('this.setStreaming(false);', success);
-    expect(release).toBeGreaterThan(-1);
-    expect(release - success).toBeLessThan(600);
+    expect(release).toBeGreaterThan(persistIdx);
+    // 终态快照与落定事件都先落盘，再释放流式态（2026-12-27 复测：UI 已完成时磁盘必须已齐全）。
+    expect(src.slice(success, release)).toContain('await this.flushPendingTurnSettled();');
     const finallyGate = src.indexOf('if (!turnSettledCommitted && gen === this.generation) {');
     expect(finallyGate).toBeGreaterThan(-1);
     expect(src.slice(finallyGate, finallyGate + 200)).toContain('this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor)');

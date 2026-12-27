@@ -3272,7 +3272,7 @@ describe('AgentLoopEngine', () => {
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
   });
 
-  it('改校验脚本只作废引用该脚本的缓存与已通过结论，产品代码缓存保留 (2026-12-25 retest/audit)', async () => {
+  it('改校验脚本只作废引用该脚本的读缓存，不重置已通过结论与产品读缓存 (2026-12-27 audit)', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL, READ_FILE_TOOL]);
     const writeProduct = JSON.stringify({ path: 'game/index.html', content: 'A' });
@@ -3303,16 +3303,14 @@ describe('AgentLoopEngine', () => {
     const readVerifyRuns = ran.filter((e) => e.startsWith('read_file ') && e.includes('verify.mjs')).length;
     const readProductRuns = ran.filter((e) => e.startsWith('read_file ') && e.includes('index.html')).length;
     const verifyRuns = ran.filter((e) => e.startsWith('execute_command ')).length;
-    // 校验脚本改后重读重跑都真执行（不拿旧输出冒充新结果）；产品读缓存仍命中。
+    // 校验脚本改后重读真执行（不拿旧输出冒充新结果）；产品读缓存仍命中。
     expect(readVerifyRuns).toBe(2);
     expect(readProductRuns).toBe(1);
-    expect(verifyRuns).toBe(2);
-    // 没有把第二次验证变成「已通过复用」拒绝（脚本本体变了，旧结论不成立）。
+    // 只改校验脚本不算产品改动：已通过结论继续有效，第二次验证被复用守卫拦下。
+    expect(verifyRuns).toBe(1);
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
-    expect(refusals).toHaveLength(0);
-    const reused = events.filter((e) => e.type === 'ToolResult'
-      && (e.payload as { result?: { reusedFrom?: string } }).result?.reusedFrom);
-    expect(reused).toHaveLength(0);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
   });
 
   it('跨回合命令账本按被改写校验脚本定向作废，不因改 verify.mjs 复用旧输出', async () => {
@@ -3348,7 +3346,7 @@ describe('AgentLoopEngine', () => {
     expect(last.payload.result.reusedFrom).toBeUndefined();
   });
 
-  it('改写校验脚本后按脚本重置重复验证计数：修好 verify.mjs 的重跑不被误拒 (2026-12-27 retest)', async () => {
+  it('改写校验脚本不重置重复验证计数：连续改测试脚本重跑会被拦 (2026-12-27 retest)', async () => {
     const engine = new AgentLoopEngine();
     const base = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
     // 验证命令按失败返回，避免「已通过复用」提前接管，只观察重复验证守卫。
@@ -3378,9 +3376,11 @@ describe('AgentLoopEngine', () => {
       { sessionId: 's-script-edit-resets-repeat', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
       ctx,
     ));
-    expect(base.executions.filter((e) => e.startsWith('execute_command '))).toHaveLength(3);
+    // 前两次真跑失败，第三次即使重写了 verify.mjs 也被重复验证守卫拦下。
+    expect(base.executions.filter((e) => e.startsWith('execute_command '))).toHaveLength(2);
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
-    expect(refusals).toHaveLength(0);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('verification script');
   });
 
   it('验证守卫拒绝后只收紧下一轮思考硬顶（6K），不跨回合、不跨 run (2026-12-25 retest)', async () => {
