@@ -47,6 +47,7 @@ const codingContext: PromptAssemblyContext = {
 
 /** 实测（2026-12-10）单段 token 与上限；两个上下文的同名段取较大者。 */
 const FRAGMENT_BUDGETS: Record<string, number> = {
+  desktop_app_extension: 420,    // 实测 380（仅桌面应用扩展请求闸门命中时注入）
   workflow: 700,                 // 实测 645
   output_style: 700,             // 实测 643（无 workspace 时带完整输出纪律）
   system_core: 650,              // 实测 590

@@ -36,12 +36,14 @@ import {
   detectServingPreview,
   detectSimulationRequest,
   detectInvestigationTask,
+  detectDesktopAppExtensionTask,
   detectDocumentRevision,
   DOCUMENT_REVISION_PROMPT,
   detectVisualRequest,
   SERVING_PREVIEW_PROMPT,
   SIMULATED_DATA_PROMPT,
   INVESTIGATION_PROMPT,
+  DESKTOP_APP_EXTENSION_PROMPT,
   wantsCapabilityLadder,
   PARALLEL_SCOPE_NOTE,
   wantsHandsOnWorkflow,
@@ -405,6 +407,13 @@ function buildRequestDetailFragments(
     fragment(
       'investigation',
       detectInvestigationTask(text) ? INVESTIGATION_PROMPT : '',
+      56,
+    ),
+    // 桌面应用扩展判据（设计稿 §4.5）：给已编译/已安装应用加能力的请求先侦察再改，
+    // 闸门独立于 investigation——「加一个能力」不带分析/调研字样，否则漏判。
+    fragment(
+      'desktop_app_extension',
+      detectDesktopAppExtensionTask(text) ? DESKTOP_APP_EXTENSION_PROMPT : '',
       56,
     ),
     // 文档修订判据（2026-11-26 复测判例）：「简化设计文档」这类修订请求在

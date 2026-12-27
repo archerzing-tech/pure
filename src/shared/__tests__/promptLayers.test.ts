@@ -33,6 +33,8 @@ import {
   SIMULATED_DATA_PROMPT,
   detectInvestigationTask,
   INVESTIGATION_PROMPT,
+  detectDesktopAppExtensionTask,
+  DESKTOP_APP_EXTENSION_PROMPT,
   detectDocumentRevision,
   DOCUMENT_REVISION_PROMPT,
 } from '../promptLayers';
@@ -808,5 +810,31 @@ describe('detectInvestigationTask（2026-11-26 行为对拍落地刀）', () => 
     // 桌面应用智能 P0：调研提示词接入 app_probe / binary_query 引用。
     expect(INVESTIGATION_PROMPT).toContain('app_probe');
     expect(INVESTIGATION_PROMPT).toContain('binary_query');
+  });
+});
+
+describe('detectDesktopAppExtensionTask（设计稿 §4.5 请求闸门）', () => {
+  it('hits requests to understand or extend an installed/compiled app', () => {
+    expect(detectDesktopAppExtensionTask('帮我在当前 Demo.app 的基础上增加一个导出能力')).toBe(true);
+    expect(detectDesktopAppExtensionTask('给这个已安装的应用加一个导出按钮')).toBe(true);
+    expect(detectDesktopAppExtensionTask('帮我在当前这个应用的基础上增加一个能力')).toBe(true);
+    expect(detectDesktopAppExtensionTask('Extend the installed app with an export button')).toBe(true);
+    expect(detectDesktopAppExtensionTask('分析这个 stripped 二进制并给出补丁方案')).toBe(true);
+  });
+
+  it('does not fire on ordinary coding or config requests', () => {
+    expect(detectDesktopAppExtensionTask('修复登录页的表单校验')).toBe(false);
+    expect(detectDesktopAppExtensionTask('把 config.json 改成多环境')).toBe(false);
+    expect(detectDesktopAppExtensionTask('给 React Web 应用加一个登录页')).toBe(false);
+  });
+
+  it('DESKTOP_APP_EXTENSION_PROMPT carries the workflow and safety anchors', () => {
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('desktop-app-extension');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_probe');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('T0 external');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_copy');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_verify');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('Never modify the installed app');
+    expect(estimatePromptTokens(DESKTOP_APP_EXTENSION_PROMPT)).toBeLessThanOrEqual(420);
   });
 });

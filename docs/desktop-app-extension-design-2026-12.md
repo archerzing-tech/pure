@@ -187,6 +187,7 @@
   - 内容：七步流程、形态分流表、T0→T4 决策树、AppMap 模板、安全红线、验收清单。
   - 内置技能若保持 prompt-only，需要在技能文本里写清 `requirements` 的检查方式（现有 `skillFiles.ts` 只读 `name/description`，不校验依赖）；依赖发现由 `app_probe` 报告可用工具。
 - `INVESTIGATION_PROMPT` 保留调研用途并接入 `app_probe` 引用；避免把长技能全文常驻提醒词，采用 Progressive disclosure（索引行 + 需要时读技能）。
+- 请求闸门已接入 `PromptAssembler`：`detectDesktopAppExtensionTask` 命中「给已安装/已编译应用加能力」类请求时注入 `DESKTOP_APP_EXTENSION_PROMPT`（技能优先、无技能时也给出同序七步与安全红线）。
 
 ## 五、安全、权限、备份与回滚
 

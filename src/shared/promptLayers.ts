@@ -337,6 +337,31 @@ export const INVESTIGATION_PROMPT = `Investigation protocol for this request (an
 - Boundary: do NOT extract or repurpose internal credentials/tokens to bypass a vendor's terms; if the capability exists only behind the vendor's own auth, say so and point to the official path.
 - Deliver: the capability conclusion, evidence (exact files/commands that proved it), and a reproducible setup path for the consumer tool.`;
 
+// ── 桌面应用扩展判据（2026-12-27 设计稿 §4.5）──────────────────────────────
+// detectInvestigationTask 只覆盖「分析/调研/逆向」，接不住「给这个应用加一个能力」
+// 这类改造请求；而已编译应用无法像源码项目那样直接改，先侦察再选扩展缝才能避免
+// 乱改安装目录。召回优先：误判只多几百字符，漏判会让模型直接改原应用。
+/** 请求涉及理解/修改/增强已编译或已安装桌面应用——闸门。 */
+export function detectDesktopAppExtensionTask(prompt: string): boolean {
+  const text = prompt ?? '';
+  const desktopRef = /\.app\b|\.exe\b|\.msi\b|\.dmg\b|桌面(?:应用|软件|客户端|程序)|已安装(?:的)?(?:应用|软件|客户端|程序)?|已编译(?:的)?(?:应用|软件|客户端|程序)?|安装目录|安装包|本地应用|原生应用|desktop\s+(?:app|application)|installed\s+(?:app|application)|compiled\s+(?:app|binary)|native\s+(?:app|binary)/i.test(text);
+  const action = /(?:加|增加|添加|扩展|增强|改造|修改|定制|逆向|分析|理解|探索|探测|hook|注入|补丁|patch|extend|modify|analyze|inspect|reverse|add\b)/i.test(text);
+  const capability = /(?:能力|功能|按钮|菜单|快捷键|插件|特性|入口|扩展|feature|capability|button|menu|shortcut|plugin)/i.test(text);
+  if (desktopRef && (action || capability)) return true;
+  // 「在 xxx 应用的基础上加一个能力/功能」常见说法不带桌面字样也命中。
+  if (capability && /(?:在|给|对|为).{0,40}(?:应用|软件|客户端|程序|app).{0,15}(?:基础上|之上|上|里|中)?(?:增加|添加|扩展|增强|改造|加一?个|加装)/i.test(text)) return true;
+  // 二进制/反编译类请求也走同一协议。
+  if (/(?:二进制|反编译|反汇编|符号表|stripped|binary|decompil|disassembl)/i.test(text) && action) return true;
+  return false;
+}
+
+export const DESKTOP_APP_EXTENSION_PROMPT = `Desktop app extension protocol (understanding or changing an installed/compiled app):
+- If the \`desktop-app-extension\` skill is listed, read its SKILL.md first; otherwise follow the same order below.
+- Activate tools via \`discover_tools\` ("desktop app probe binary ui runtime copy verify"): start with \`app_probe\` (path or process) before full \`strings\`; it writes an AppMap under \`~/.pure/appmap/<slug>/\` with form evidence + confidence, resources, config/data dirs and next probes. When form is \`unknown\` or confidence is low, say evidence is insufficient instead of guessing.
+- Understand before changing: targeted \`binary_query\` (plist/codesign/symbols/imports/strings/asar/functions/xrefs/decompile), \`desktop_ui_map\` for UI entries, \`app_runtime_probe\` for processes/ports/config changes. Large output stays on disk; read only slices.
+- Pick the least invasive seam: T0 external (UI automation / URL scheme / config / CLI) → T1 resources on a copy → T2 runtime hook → T3 binary patch → T4 no feasible seam. T2/T3 need explicit user confirmation; stop on packer/DRM/auth protection and say so.
+- Never modify the installed app: \`app_copy\` into \`~/.pure/appmap/<slug>/work/\` (snapshot + rollback script), edit only \`copyPath\`, then \`app_verify\` (original-behavior smoke + new-capability assertions, auto-rollback on smoke failure) and \`app_rollback\` when cleaning up. Report what changed, verification results, unverified risks (signing/TCC/update) and rollback steps.`;
+
 /** SVG 输出规范 — identical in GUI and CLI (shared, not duplicated). The GUI
  * renders fenced ```svg blocks inline as the PICTURE (single images full
  * width, consecutive blocks as a side-by-side grid), so every image request

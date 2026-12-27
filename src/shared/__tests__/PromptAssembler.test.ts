@@ -1134,6 +1134,16 @@ describe('investigation fragment（2026-11-26 行为对拍落地刀）', () => {
   });
 });
 
+describe('desktop_app_extension fragment（设计稿 §4.5 请求闸门）', () => {
+  const ctx = () => ({ surface: 'gui' as const, capabilities: buildGuiCapabilities(true) });
+  it('rides on installed-app extension requests, absent on coding requests', () => {
+    const hit = assembler.buildSystemFragments(ctx(), '帮我在当前 Demo.app 的基础上增加一个导出能力');
+    expect(hit.some((f) => f.id === 'desktop_app_extension')).toBe(true);
+    const miss = assembler.buildSystemFragments(ctx(), '修复登录页的表单校验');
+    expect(miss.some((f) => f.id === 'desktop_app_extension')).toBe(false);
+  });
+});
+
 describe('simulated_data fragment（2026-11-24 对拍落地刀）', () => {
   const ctx = () => ({ surface: 'gui' as const, capabilities: buildGuiCapabilities(true) });
   it('rides only on dashboard/monitoring/mock-data requests', () => {
