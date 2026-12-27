@@ -101,6 +101,16 @@ const TOOL_TAGS: Record<BuiltinToolName, { tags: string[]; riskLevel?: 'low' | '
   // discover_tools 由注册表自持（索引+激活都在这里完成），永不下沉执行器；
   // 纯只读，无副作用。
   discover_tools: { tags: [Tags.SEARCH, Tags.READ], riskLevel: 'low' },
+  // 桌面应用智能 P0：只读探测本地应用与静态查询；不修改目标应用、不启动/注入。
+  app_probe: { tags: [Tags.FS, Tags.READ], riskLevel: 'low' },
+  binary_query: { tags: [Tags.FS, Tags.READ], riskLevel: 'low' },
+  // P1：UI 映射只读低风险；runtime probe 可启动/观察外部应用，medium 让权限层弹确认卡。
+  desktop_ui_map: { tags: [Tags.READ], riskLevel: 'low' },
+  app_runtime_probe: { tags: [Tags.EXTERNAL], riskLevel: 'medium' },
+  // P2：副本创建/回滚写 AppMap 工作区（medium 弹确认）；验证在副本上跑命令。
+  app_copy: { tags: [Tags.WRITE, Tags.EXTERNAL], riskLevel: 'medium' },
+  app_verify: { tags: [Tags.EXTERNAL], riskLevel: 'medium' },
+  app_rollback: { tags: [Tags.WRITE], riskLevel: 'medium' },
   // presentation_guide 同为注册表自持（卡片目录住在本仓库
   // shared/presentationLibrary.ts），永不下沉执行器；纯只读。
   presentation_guide: { tags: [Tags.READ], riskLevel: 'low' },

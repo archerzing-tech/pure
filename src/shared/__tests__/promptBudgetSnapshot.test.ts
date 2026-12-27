@@ -102,11 +102,15 @@ describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
     expectWithinBudgets(helloContext, 'hello', 5850, 2650);
   });
 
-  it('GUI workspace 编码回合：system ≤ 4800 tok，工具 schema ≤ 14400 tok', () => {
+  it('GUI workspace 编码回合：system ≤ 4800 tok，工具 schema ≤ 15800 tok', () => {
     // 实测 system=4369（17 段）；工具 schema 2026-12-22 分字符类重估后为 13389
     // （旧 /4 口径 11587 低估了 JSON 结构字符），上限按 +7.5% 余量定为 14400。
+    // 2026-12-27：桌面应用智能 P0–P2 新增 7 个长尾内置工具（app_probe / binary_query /
+    // desktop_ui_map / app_runtime_probe / app_copy / app_verify / app_rollback），
+    // 这份上下文按 BUILT_IN_TOOL_DEFS 全量估算，实测 14776；这些工具经 discover_tools
+    // 延迟激活、不占常驻清单，但仍计入目录体积，故按实测 +7% 余量重定上限 15800。
     // 工具 schema 是首轮真正的大头，所以它单独有上限。
-    expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 14400);
+    expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 15800);
   });
 
   it('技能索引段体积只随技能条数增长，不随正文长度增长（2026-12-10 hub 索引化）', () => {

@@ -805,5 +805,8 @@ describe('detectInvestigationTask（2026-11-26 行为对拍落地刀）', () => 
     expect(INVESTIGATION_PROMPT).toContain('app.asar');
     expect(INVESTIGATION_PROMPT).toContain('OFFICIAL channel');
     expect(INVESTIGATION_PROMPT).toContain('do NOT extract');
+    // 桌面应用智能 P0：调研提示词接入 app_probe / binary_query 引用。
+    expect(INVESTIGATION_PROMPT).toContain('app_probe');
+    expect(INVESTIGATION_PROMPT).toContain('binary_query');
   });
 });

@@ -18,8 +18,11 @@ import type { BranchRawRead } from '../../shared/branchOverlayPort';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA } from '../../shared/toolDefs';
 import { runGitTool, type GitToolName } from '../../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../../tools/impl/browser';
+import { runAppProbeTool, runBinaryQueryTool, type AppIntelOutcome } from '../../tools/impl/appProbe';
+import { runAppRuntimeProbeTool, runDesktopUiMapTool } from '../../tools/impl/appRuntime';
+import { runAppCopyTool, runAppRollbackTool, runAppVerifyTool } from '../../tools/impl/appExtend';
 import { readDevToolsPort } from '../../channels/rasterize/headlessChrome';
-import type { ArgvRunOptions, ArgvRunResult, ChromeLaunch } from '../../tools/runtime';
+import type { ArgvRunOptions, ArgvRunResult, ArtifactKind, ChromeLaunch } from '../../tools/runtime';
 import { readFileHeadFooter, readFileHeadSlice, readFileRangeFooter, readFileRangeSlice } from '../../shared/readFileHead';
 import { formatEditHunk, formatNumberedLines, lineRangeAt, stripLineNumberGutter } from '../../shared/lineGutter';
 import { POWERSHELL_ENCODING_LINES } from '../../shared/powershellEncoding';
@@ -151,6 +154,8 @@ function collectStreamText(stream: Readable | null): Promise<string> {
     stream.on('end', () => resolvePromise(decodeTextBytes(Buffer.concat(chunks))));
   });
 }
+
+type AppIntelToolName = 'app_probe' | 'binary_query' | 'desktop_ui_map' | 'app_runtime_probe' | 'app_copy' | 'app_verify' | 'app_rollback';
 
 const DEFAULT_MAX_LIST_RESULTS = 2000;
 const ABSOLUTE_MAX_LIST_RESULTS = 5000;
@@ -496,6 +501,13 @@ export class NodeToolAdapter implements ToolAdapter {
         case 'git_branch': return await this.handleGitTool(toolCall.function.name as GitToolName, args, signal, start);
         case 'browser':
         case 'screenshot': return await this.handleBrowserTool(toolCall.function.name as 'browser' | 'screenshot', args, toolCall.id, start);
+        case 'app_probe':
+        case 'binary_query':
+        case 'desktop_ui_map':
+        case 'app_runtime_probe':
+        case 'app_copy':
+        case 'app_verify':
+        case 'app_rollback': return await this.handleAppIntelTool(toolCall.function.name as AppIntelToolName, args, toolCall.id, signal, start);
         case 'sys_info': return await this.handleSysInfo(start);
         case 'diagnose_network': return await this.handleDiagnoseNetwork(args, start);
         case 'switch_package_source': return await this.handleSwitchPackageSource(args, start);
@@ -3321,7 +3333,20 @@ export class NodeToolAdapter implements ToolAdapter {
 
   /** ToolRuntime primitive: artifacts persist under ~/.pure/cache/<kind>/ on
    * both hosts (same tree the generated-image cache uses). */
-  async writeArtifact(kind: 'screenshot' | 'card', basename: string, bytes: Uint8Array): Promise<string> {
+  async writeArtifact(kind: ArtifactKind, basename: string, bytes: Uint8Array): Promise<string> {
+    if (kind === 'appmap') {
+      // AppMap 目录在 ~/.pure/appmap/ 下；basename 允许 `<slug>/manifest.json` 这类相对嵌套。
+      const root = join(homedir(), '.pure', 'appmap');
+      const segments = basename
+        .split(/[\\/]+/)
+        .map((seg) => seg.replace(/[^a-zA-Z0-9._-]+/g, '-'))
+        .filter(Boolean);
+      if (segments.length === 0) throw new Error('writeArtifact(appmap): basename must not be empty');
+      const path = join(root, ...segments);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+      return path;
+    }
     const dir = join(homedir(), '.pure', 'cache', kind === 'screenshot' ? 'screenshots' : kind);
     mkdirSync(dir, { recursive: true });
     const path = join(dir, basename.replace(/[^a-zA-Z0-9._-]+/g, '-'));
@@ -3345,6 +3370,31 @@ export class NodeToolAdapter implements ToolAdapter {
       return { id: toolCallId, toolName: name, result: outcome.output, success: outcome.ok, duration: Date.now() - start, images };
     } catch (err) {
       return this.fail(null, start, err instanceof Error ? err.message : 'browser tool failed', name);
+    }
+  }
+
+  /** 桌面应用智能工具（P0/P1）共用单源实现：appProbe.ts + appRuntime.ts。 */
+  private async handleAppIntelTool(
+    name: AppIntelToolName,
+    args: Record<string, unknown>,
+    toolCallId: string,
+    signal: AbortSignal | undefined,
+    start: number,
+  ): Promise<ToolResult> {
+    try {
+      let outcome: AppIntelOutcome;
+      switch (name) {
+        case 'app_probe': outcome = await runAppProbeTool(args, this, signal); break;
+        case 'binary_query': outcome = await runBinaryQueryTool(args, this, signal); break;
+        case 'desktop_ui_map': outcome = await runDesktopUiMapTool(args, this, signal); break;
+        case 'app_runtime_probe': outcome = await runAppRuntimeProbeTool(args, this, signal); break;
+        case 'app_copy': outcome = await runAppCopyTool(args, this, signal); break;
+        case 'app_verify': outcome = await runAppVerifyTool(args, this, signal); break;
+        default: outcome = await runAppRollbackTool(args, this, signal); break;
+      }
+      return { id: toolCallId, toolName: name, result: outcome.output, success: outcome.ok, duration: Date.now() - start };
+    } catch (err) {
+      return this.fail(null, start, err instanceof Error ? err.message : 'app intel tool failed', name);
     }
   }
 

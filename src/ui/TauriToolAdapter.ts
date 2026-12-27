@@ -10,11 +10,14 @@ import type { Channel } from '@tauri-apps/api/core';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA, isPublicToolName } from '../shared/toolDefs';
 import { runGitTool, type GitToolName } from '../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../tools/impl/browser';
+import { runAppProbeTool, runBinaryQueryTool, type AppIntelOutcome } from '../tools/impl/appProbe';
+import { runAppRuntimeProbeTool, runDesktopUiMapTool } from '../tools/impl/appRuntime';
+import { runAppCopyTool, runAppRollbackTool, runAppVerifyTool } from '../tools/impl/appExtend';
 import { cachedDirectPublicApi } from '../tools/impl/publicApi';
 import { classifyRewrite, rewriteRefusal } from '../shared/rewriteGate';
 import { runWebSearch } from '../tools/impl/webSearch';
 import type { PageFetchFn, PageFetchInit, PageFetchResult } from '../tools/impl/webSearch';
-import type { ArgvRunOptions, ArgvRunResult, ChromeLaunch } from '../tools/runtime';
+import type { ArgvRunOptions, ArgvRunResult, ArtifactKind, ChromeLaunch } from '../tools/runtime';
 import { READ_FILE_HEAD_LINES } from '../shared/readFileHead';
 import { readBranchFileInChunks, type BranchRawRead } from '../shared/branchOverlayPort';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, isDynamicCapabilityTool, type DynamicCapabilityHooks } from '../shared/dynamicCapabilityTools';
@@ -59,6 +62,8 @@ import type { WorkspaceRestoreResult, WorkspaceSnapshotBatch, WorkspaceSnapshotE
 import { BROWSER_UA } from '../shared/platformUa';
 
 // ── Tool definitions (single source of truth: shared/toolDefs.ts) ──
+
+type AppIntelToolName = 'app_probe' | 'binary_query' | 'desktop_ui_map' | 'app_runtime_probe' | 'app_copy' | 'app_verify' | 'app_rollback';
 
 const TOOL_DEFINITIONS: ToolDefinition[] = [...BUILT_IN_TOOL_DEFS, ...DYNAMIC_CAPABILITY_TOOL_DEFS];
 
@@ -601,10 +606,35 @@ export class TauriToolAdapter implements ToolAdapter {
   /** ToolRuntime primitive: screenshots persist via the Rust save_artifact
    * command (it computes ~/.pure/cache/<kind>/ itself, matching the CLI
    * side's writeArtifact). */
-  async writeArtifact(kind: 'screenshot' | 'card', basename: string, bytes: Uint8Array): Promise<string> {
+  async writeArtifact(kind: ArtifactKind, basename: string, bytes: Uint8Array): Promise<string> {
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
     return await this.call('save_artifact', { kind, basename, dataBase64: btoa(binary) }) as string;
+  }
+
+  /** 桌面应用智能工具（P0/P1）共用单源实现：appProbe.ts + appRuntime.ts。 */
+  private async handleAppIntelTool(
+    name: AppIntelToolName,
+    args: Record<string, unknown>,
+    toolCallId: string,
+    signal: AbortSignal | undefined,
+    start: number,
+  ): Promise<ToolResult> {
+    try {
+      let outcome: AppIntelOutcome;
+      switch (name) {
+        case 'app_probe': outcome = await runAppProbeTool(args, this, signal); break;
+        case 'binary_query': outcome = await runBinaryQueryTool(args, this, signal); break;
+        case 'desktop_ui_map': outcome = await runDesktopUiMapTool(args, this, signal); break;
+        case 'app_runtime_probe': outcome = await runAppRuntimeProbeTool(args, this, signal); break;
+        case 'app_copy': outcome = await runAppCopyTool(args, this, signal); break;
+        case 'app_verify': outcome = await runAppVerifyTool(args, this, signal); break;
+        default: outcome = await runAppRollbackTool(args, this, signal); break;
+      }
+      return { id: toolCallId, toolName: name, result: outcome.output, success: outcome.ok, duration: Date.now() - start };
+    } catch (err) {
+      return { id: toolCallId, toolName: name, error: err instanceof Error ? err.message : 'app intel tool failed', success: false, duration: Date.now() - start };
+    }
   }
 
   /** browser / screenshot share the single-source headless-Chrome
@@ -2388,6 +2418,13 @@ export class TauriToolAdapter implements ToolAdapter {
         case 'git_branch': return await this.handleGitTool(name as GitToolName, args, toolCall.id, start);
         case 'browser':
         case 'screenshot': return await this.handleBrowserTool(name as 'browser' | 'screenshot', args, toolCall.id, start);
+        case 'app_probe':
+        case 'binary_query':
+        case 'desktop_ui_map':
+        case 'app_runtime_probe':
+        case 'app_copy':
+        case 'app_verify':
+        case 'app_rollback': return await this.handleAppIntelTool(name as AppIntelToolName, args, toolCall.id, signal, start);
         case 'create_directory': {
           const path = String(args.path ?? '');
           const batch = await this.captureWriteBatch('create_directory', [path]);

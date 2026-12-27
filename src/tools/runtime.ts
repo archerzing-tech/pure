@@ -35,6 +35,10 @@ export interface ChromeLaunch {
   pid: number;
 }
 
+/** Tool artifact buckets. 'appmap' is the desktop-app-intelligence AppMap
+ * store (~/.pure/appmap/<slug>/...); the other two live under ~/.pure/cache/. */
+export type ArtifactKind = 'screenshot' | 'card' | 'appmap';
+
 /** Host primitives injected into tool implementations. Kept deliberately
  * small: grow it only when a tool genuinely cannot be expressed over what is
  * here (spawn, fs, fetch, tcp — in that order of demand). Everything here
@@ -58,8 +62,10 @@ export interface ToolRuntime {
    * one. Returns null when Chrome exits before reporting a port. */
   launchHeadlessChrome(chromePath: string, args: string[]): Promise<ChromeLaunch | null>;
   /** Persist tool-produced bytes under the host's artifact directory and
-   * return the absolute path written (~/.pure/cache/<kind>/ on both hosts).
-   * 'screenshot' = browser captures; 'card' = the ```html escape-hatch card
-   * payload (W4-3), loaded back via asset:// in an iframe. */
-  writeArtifact(kind: 'screenshot' | 'card', basename: string, bytes: Uint8Array): Promise<string>;
+   * return the absolute path written (~/.pure/cache/<kind>/ on both hosts;
+   * 'appmap' writes under ~/.pure/appmap/ and allows a nested relative
+   * basename like `<slug>/manifest.json`). 'screenshot' = browser captures;
+   * 'card' = the ```html escape-hatch card payload (W4-3), loaded back via
+   * asset:// in an iframe. */
+  writeArtifact(kind: ArtifactKind, basename: string, bytes: Uint8Array): Promise<string>;
 }

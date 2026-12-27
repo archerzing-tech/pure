@@ -331,6 +331,7 @@ export const DOCUMENT_REVISION_PROMPT = `Document revision protocol for this req
 
 export const INVESTIGATION_PROMPT = `Investigation protocol for this request (analyzing a third-party app/service):
 - Look at the object RUNNING first: if it is a launchable app, launch it and read its UI/menus — form and purpose are visible in seconds, while file-digging blind costs minutes.
+- For an installed desktop app (.app/.exe/install dir/process), call \`app_probe\` (discover_tools) first: it returns form evidence with confidence, resources, config/data dirs, and an AppMap path; use \`binary_query\` for targeted plist/codesign/symbols/imports/strings/asar queries instead of dumping raw tool output into the conversation.
 - Identify the stack before choosing tools: Electron → Resources/app.asar is unpackable (npx @electron/asar extract) and greppable; Tauri → front-end assets; native binary → strings + network capture. Match the data source to the stack: install dir AND the per-user data dir (e.g. ~/Library/Application Support/<app>).
 - For endpoint/credential targets: grep domains and auth headers in the unpacked source; then prefer the OFFICIAL channel — vendor's API-key page, open-source repo, official CLI — before anything else.
 - Boundary: do NOT extract or repurpose internal credentials/tokens to bypass a vendor's terms; if the capability exists only behind the vendor's own auth, say so and point to the official path.

@@ -5651,21 +5651,43 @@ async fn launch_chrome(chrome_path: String, args: Vec<String>) -> Result<Option<
 #[tauri::command]
 async fn save_artifact(kind: String, basename: String, data_base64: String) -> Result<String, String> {
     // 'card' = W4-3 呈现逃生舱的 ```html 卡落盘（asset:// iframe 加载的宿主）。
-    if kind != "screenshot" && kind != "card" {
+    // 'appmap' = 桌面应用探索产物（~/.pure/appmap/<slug>/...），basename 允许
+    // `<slug>/manifest.json` 这种相对嵌套，逐段净化后落盘；与 Node 侧
+    // writeArtifact 同规则。
+    if kind != "screenshot" && kind != "card" && kind != "appmap" {
         return Err(format!("save_artifact: unsupported kind {}", kind));
     }
-    let safe: String = basename
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
+    let sanitize_segment = |seg: &str| -> String {
+        seg.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
+            .collect()
+    };
+    let segments: Vec<String> = basename
+        .split(|c| c == '/' || c == '\\')
+        .filter(|s| !s.is_empty())
+        .map(sanitize_segment)
+        .filter(|s| !s.is_empty())
         .collect();
+    if segments.is_empty() {
+        return Err("save_artifact: basename must not be empty".into());
+    }
     run_blocking(move || {
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .unwrap_or_else(|_| ".".into());
-        let dir = PathBuf::from(home).join(".pure").join("cache").join(&kind);
-        fs::create_dir_all(&dir).map_err(|e| format!("save_artifact: mkdir: {}", e))?;
+        let base = if kind == "appmap" {
+            PathBuf::from(home).join(".pure").join("appmap")
+        } else {
+            PathBuf::from(home).join(".pure").join("cache").join(&kind)
+        };
+        let mut path = base;
+        for seg in &segments {
+            path.push(seg);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("save_artifact: mkdir: {}", e))?;
+        }
         let bytes = decode_paste_image(&data_base64)?;
-        let path = dir.join(safe);
         fs::write(&path, &bytes).map_err(|e| format!("save_artifact: {}", e))?;
         Ok(path.to_string_lossy().into_owned())
     })
