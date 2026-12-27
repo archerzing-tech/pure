@@ -15894,19 +15894,108 @@ select[data-app-select-native] {
 .llm-provider-id-wrap .llm-form-input {
   width: 100%;
 }
-/* 自定义供应商的额外请求体：多行 JSON 与错误/提示纵排，不让 40px 表单高度压扁编辑器。 */
+/* 自定义供应商的额外请求体：做成小型代码编辑器卡片（标题栏 + 等宽输入区），
+ * 与周围 40px 单行输入框拉开质感层级，同时保留顶部对齐的标签列。 */
+.llm-form-row-extra-body {
+  align-items: flex-start;
+  padding: var(--sp-12) 0;
+}
+.llm-form-row-extra-body .llm-form-label {
+  padding-top: var(--sp-10);
+}
 .llm-extra-body-wrap {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-6);
   flex: 1 1 auto;
   min-width: 0;
 }
-.llm-extra-body-wrap #cfg-extra-body {
-  height: auto;
-  min-height: 64px;
+.llm-extra-body-editor {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+}
+.llm-extra-body-editor:focus-within {
+  border-color: var(--accent);
+  background: var(--bg-card);
+  box-shadow: var(--focus-ring);
+}
+.llm-extra-body-editor.is-invalid {
+  border-color: var(--danger);
+}
+.llm-extra-body-editor.is-invalid:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.llm-extra-body-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-12);
+  border-bottom: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--bg-card) 78%, transparent);
+}
+.llm-extra-body-tag {
+  display: inline-flex;
+  align-items: center;
+  height: var(--sp-18);
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xxs);
+  font: 700 var(--fs-10-5) var(--font-mono);
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+  background: var(--bg);
+}
+.llm-extra-body-format {
+  height: var(--sp-24);
+  padding: 0 var(--sp-10);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 var(--fs-11) var(--font-sans);
+  cursor: pointer;
+  transition: color var(--transition), background var(--transition), border-color var(--transition);
+}
+@media (hover: hover) {
+  .llm-extra-body-format:hover {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+    background: var(--accent-soft);
+  }
+}
+.llm-extra-body-format:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.llm-extra-body-input {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  padding: var(--sp-10) var(--sp-12) var(--sp-12);
+  border: 0;
+  outline: none;
   resize: vertical;
+  background: transparent;
+  color: var(--text);
   font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  line-height: var(--lh-relaxed);
+  tab-size: 2;
+}
+.llm-extra-body-input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+.llm-extra-body-hint {
+  padding-left: var(--sp-2);
+  line-height: var(--lh-normal);
 }
 .llm-id-error {
   color: var(--danger);

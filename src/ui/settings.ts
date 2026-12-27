@@ -815,6 +815,10 @@ export class SettingsPanel {
         return;
       }
       // Expanded-panel actions.
+      if (target.closest('#cfg-extra-body-format')) {
+        this.formatExtraBodyDraft();
+        return;
+      }
       if (target.closest('#cfg-test-conn-btn')) {
         void this.testProviderConnection();
         return;
@@ -883,7 +887,12 @@ export class SettingsPanel {
         this.validateProviderIdInput(el);
         return;
       }
-      if (el.id === 'cfg-custom-name-edit' || el.id === 'cfg-baseurl' || el.id === 'cfg-imagegen-model' || el.id === 'cfg-extra-body') {
+      if (el.id === 'cfg-extra-body') {
+        this.clearExtraBodyError();
+        this.debouncedAutoSave();
+        return;
+      }
+      if (el.id === 'cfg-custom-name-edit' || el.id === 'cfg-baseurl' || el.id === 'cfg-imagegen-model') {
         this.debouncedAutoSave();
       }
       // Typing in a model row: debounce, then re-render UNLESS the caret is
@@ -1741,11 +1750,40 @@ export class SettingsPanel {
     return this.validateProviderExtraBodyDraft();
   }
 
+  private clearExtraBodyError(): void {
+    const errorEl = document.getElementById('cfg-extra-body-error');
+    const editor = document.getElementById('cfg-extra-body-editor');
+    editor?.classList.remove('is-invalid');
+    const field = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    field?.setAttribute('aria-invalid', 'false');
+    if (errorEl) errorEl.hidden = true;
+  }
+
   private showExtraBodyError(): void {
     const errorEl = document.getElementById('cfg-extra-body-error');
+    const editor = document.getElementById('cfg-extra-body-editor');
+    const field = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    editor?.classList.add('is-invalid');
+    field?.setAttribute('aria-invalid', 'true');
     if (!errorEl) return;
     errorEl.hidden = false;
     errorEl.textContent = t('llm.custom.extraBody.err');
+  }
+
+  /** 额外请求体面板的格式化按钮：合法 JSON 重排缩进，非法时原地报错不丢草稿。 */
+  private formatExtraBodyDraft(): void {
+    const field = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
+    if (!field) return;
+    const parsed = parseExtraBodyJson(field.value);
+    if (!parsed.ok) {
+      this.showExtraBodyError();
+      field.focus();
+      return;
+    }
+    field.value = parsed.value ? JSON.stringify(parsed.value, null, 2) : '';
+    this.clearExtraBodyError();
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.focus();
   }
 
   /** extraBody 草稿校验；字段不在（未展开面板）视为通过。 */
@@ -1998,13 +2036,19 @@ export class SettingsPanel {
             <label class="toggle"><input type="checkbox" id="cfg-imagegen" ${imageGen ? 'checked' : ''} /><span class="toggle-slider"></span></label>
           </div>
         </div>
-        <div class="llm-form-row">
+        <div class="llm-form-row llm-form-row-extra-body">
           <label class="llm-form-label" for="cfg-extra-body" data-i18n="llm.custom.extraBody" data-i18n-title="llm.custom.extraBody.hint" title="${t('llm.custom.extraBody.hint')}">额外请求体</label>
           <div class="llm-form-input-group">
             <div class="llm-extra-body-wrap">
-              <textarea id="cfg-extra-body" class="setting-input llm-form-input" rows="3" spellcheck="false" placeholder="${escapeHtml(t('llm.custom.extraBody.ph'))}" aria-label="${t('llm.custom.extraBody')}">${escapeHtml(extraBodyJson)}</textarea>
+              <div id="cfg-extra-body-editor" class="llm-extra-body-editor">
+                <div class="llm-extra-body-bar">
+                  <span class="llm-extra-body-tag">JSON</span>
+                  <button id="cfg-extra-body-format" class="llm-extra-body-format" type="button" data-i18n="llm.custom.extraBody.format" data-i18n-title="llm.custom.extraBody.formatHint" title="格式化 JSON">格式化</button>
+                </div>
+                <textarea id="cfg-extra-body" class="llm-extra-body-input" rows="4" spellcheck="false" placeholder="${escapeHtml(t('llm.custom.extraBody.ph'))}" aria-label="${t('llm.custom.extraBody')}" aria-describedby="cfg-extra-body-error cfg-extra-body-hint">${escapeHtml(extraBodyJson)}</textarea>
+              </div>
               <span id="cfg-extra-body-error" class="setting-hint llm-id-error" role="alert" hidden></span>
-              <span class="setting-hint" data-i18n="llm.custom.extraBody.hint">JSON 对象，字段原样合入请求体顶层；端点要求显式开启思考时可填 {"enable_thinking": true}。留空则不附带</span>
+              <span id="cfg-extra-body-hint" class="setting-hint llm-extra-body-hint" data-i18n="llm.custom.extraBody.hint">JSON 对象，字段原样合入请求体顶层；端点要求显式开启思考时可填 {"enable_thinking": true}。留空则不附带</span>
             </div>
           </div>
         </div>` : ''}
@@ -4579,12 +4623,11 @@ export class SettingsPanel {
     else delete entry.protocol;
     // 额外请求体：格式不合法时不改写已存值，也不让半截 JSON 落盘。
     const extraBodyField = document.getElementById('cfg-extra-body') as HTMLTextAreaElement | null;
-    const extraBodyError = document.getElementById('cfg-extra-body-error');
     const parsedExtra = extraBodyField ? parseExtraBodyJson(extraBodyField.value) : null;
     if (parsedExtra && !parsedExtra.ok) {
       this.showExtraBodyError();
     } else {
-      if (extraBodyError) extraBodyError.hidden = true;
+      this.clearExtraBodyError();
       if (parsedExtra?.ok) {
         if (parsedExtra.value) entry.extraBody = parsedExtra.value;
         else delete entry.extraBody;

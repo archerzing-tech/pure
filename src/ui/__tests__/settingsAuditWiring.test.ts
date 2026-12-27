@@ -22,6 +22,14 @@ describe('extraBody 设置面板草稿校验与保留（P2-6）', () => {
     expect(settings).toContain("errorEl.hidden = false;\n    errorEl.textContent = t('llm.custom.extraBody.err');");
   });
 
+  it('额外请求体编辑器有独立卡片/格式化动作，错误态与 aria 同步', () => {
+    expect(settings).toContain('id="cfg-extra-body-editor"');
+    expect(settings).toContain('id="cfg-extra-body-format"');
+    expect(settings).toContain('private formatExtraBodyDraft(): void');
+    expect(settings).toContain("editor?.classList.add('is-invalid')");
+    expect(settings).toContain("field?.setAttribute('aria-invalid', 'true')");
+  });
+
   it('收起/切页/关设置页都不会静默丢弃非法草稿', () => {
     expect(settings).toMatch(/if \(category !== 'llm' && this\.editingProvider\) \{[\s\S]{0,180}if \(!this\.collapseProviderPanel\(\)\) return;/);
     expect(settings).toMatch(/if \(this\.editingProvider && !this\.commitAndValidateProviderPanel\(\)\) return;/);
