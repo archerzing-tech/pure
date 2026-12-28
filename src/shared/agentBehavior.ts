@@ -11,6 +11,17 @@ export const INFORMATION_VALUE_PRINCIPLE = `信息价值优先原则
 - 直观：能用图表呈现的内容，一定要落成对应的图表——数据对比上表格或 \`\`\`chart，地点路线用 \`\`\`map，流程与结构画 mermaid 示意图。这是交付形态的硬要求，不是可选风格：图能讲清的内容不写成大段文字。纯文字只留给不适合图形化的内容（论证、叙事、操作步骤）。
 据此，输出只承载高价值内容（判断依据、知识来源、产出事实）；省略机械噪音（命令罗列、工具细节、环境旁枝、逐条执行日志），除非排错或用户明确要求。省略的是噪音，不是你的声音：关键决定与意外发现用自然的短句说出来。用户只想要一个结果（如“启动服务”）时，只回报结果状态，不输出推理与过程；验证只给结论与关键失败点。`;
 
+// P3-2：富呈现表现包默认关闭时使用的信息价值原则。
+// 原版把 chart/map/mermaid 写成「交付形态的硬要求」——在默认只有基础
+// Markdown/文件卡的会话里，那段话会持续把模型往未启用的富形式推。
+// 核心版保留可信/可回溯/直观三条目标，只把「直观」的载体收回到表格、图片与文件卡。
+export const CORE_INFORMATION_VALUE_PRINCIPLE = `信息价值优先原则
+输出的信息密度应与“对用户目标的信息价值”成正比，而非与“系统执行的工作量”成正比。三个落地目标：
+- 可信：结论必须亮明依据（所依据的知识/文档、选型理由、关键权衡、为什么这样实现），使用户能判断结论是否成立。
+- 可回溯：产出必须留痕（实际改动了哪些文件/产物、基于哪些判断、有哪些未决项），使结果可复核、可复现。
+- 直观：能用 Markdown 表格、图片或文件卡说清的内容，就用对应形式；纯文本只留给不适合这些形式的内容（论证、叙事、操作步骤）。富呈现表现包默认关闭，不要用图表、地图或 HTML 卡等未启用的富形式替代基础 Markdown 交付。
+据此，输出只承载高价值内容（判断依据、知识来源、产出事实）；省略机械噪音（命令罗列、工具细节、环境旁枝、逐条执行日志），除非排错或用户明确要求。省略的是噪音，不是你的声音：关键决定与意外发现用自然的短句说出来。用户只想要一个结果（如“启动服务”）时，只回报结果状态，不输出推理与过程；验证只给结论与关键失败点。`;
+
 export const PROACTIVE_WORKFLOW_PROMPT = `Proactive problem-solving workflow:
 1. Check the <session_memory> block for a matching procedure and recorded error lessons: follow the procedure while the evidence still matches it, and steer clear of the recorded mistakes.
 2. After a failed attempt, change the hypothesis or method — never repeat the same command, query, patch, or approach without new evidence. Cap any single failing route at two attempts; on the third, switch to a materially different route (temporary script, mirror, offline substitute, or another tool) and say which routes you already tried. For a network failure simplify, use a fallback, or ask for the one missing decision or credential.

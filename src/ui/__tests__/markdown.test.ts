@@ -300,20 +300,42 @@ describe('renderer.image (inline markdown images → double-clickable wrapper)',
     expect(html).toContain('src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="');
   });
 
-  it('maps .lot / .lottie markdown images to a Lottie host instead of <img>', () => {
-    for (const href of ['/tmp/anim.lot', 'https://example.com/a.LOTTIE?x=1']) {
-      const html = md.parse(`![anim](${href})`) as string;
-      expect(html).toContain('md-lottie-wrap');
-      expect(html).toContain('class="md-lottie"');
-      expect(html).toContain(`data-lottie-src="${href}"`);
-      expect(html).not.toContain('<img');
+  it('maps .lot / .lottie markdown images to a Lottie host with the rich pack; core falls back to a file link', () => {
+    const prev = process.env.PURE_RICH_PRESENTATION;
+    try {
+      delete process.env.PURE_RICH_PRESENTATION;
+      const core = md.parse('![anim](/tmp/anim.lot)') as string;
+      expect(core).toContain('md-file-link');
+      expect(core).not.toContain('md-lottie');
+      process.env.PURE_RICH_PRESENTATION = '1';
+      for (const href of ['/tmp/anim.lot', 'https://example.com/a.LOTTIE?x=1']) {
+        const html = md.parse(`![anim](${href})`) as string;
+        expect(html).toContain('md-lottie-wrap');
+        expect(html).toContain('class="md-lottie"');
+        expect(html).toContain(`data-lottie-src="${href}"`);
+        expect(html).not.toContain('<img');
+      }
+    } finally {
+      if (prev === undefined) delete process.env.PURE_RICH_PRESENTATION;
+      else process.env.PURE_RICH_PRESENTATION = prev;
     }
   });
 
-  it('keeps WebP images on the native <img> path', () => {
-    const html = md.parse('![pic](/tmp/pic.webp)') as string;
-    expect(html).toContain('<img class="md-img" src="/tmp/pic.webp"');
-    expect(html).not.toContain('md-lottie');
+  it('keeps WebP on the native <img> path only with the rich pack; core uses a file link', () => {
+    const prev = process.env.PURE_RICH_PRESENTATION;
+    try {
+      delete process.env.PURE_RICH_PRESENTATION;
+      const core = md.parse('![pic](/tmp/pic.webp)') as string;
+      expect(core).toContain('md-file-link');
+      expect(core).not.toContain('<img');
+      process.env.PURE_RICH_PRESENTATION = '1';
+      const html = md.parse('![pic](/tmp/pic.webp)') as string;
+      expect(html).toContain('<img class="md-img" src="/tmp/pic.webp"');
+      expect(html).not.toContain('md-lottie');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_RICH_PRESENTATION;
+      else process.env.PURE_RICH_PRESENTATION = prev;
+    }
   });
 
   it('keeps scheme-less relative / protocol-relative images (no regression)', () => {

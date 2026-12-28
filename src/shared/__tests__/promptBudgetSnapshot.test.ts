@@ -55,8 +55,9 @@ const FRAGMENT_BUDGETS: Record<string, number> = {
   human_tone: 500,               // 实测 479
   character_core: 490,           // 实测 460（人格内核红线，只防膨胀）
   completion: 430,               // 实测 402
-  information_value: 410,        // 实测 388
-  visual_pointer: 350,           // 实测 329
+  // P3-2 后默认核心版更短（visual_pointer 上限保留不抬高，锁“只降不升”）：
+  information_value: 410,        // 实测 388（富包开启）；核心版更低
+  visual_pointer: 350,           // 实测 329（富包开启）；核心版更低
   tool_calling: 300,             // 实测 279
   skills: 260,                   // 实测 240（三条索引行）
   work_invariant: 215,           // 实测 194

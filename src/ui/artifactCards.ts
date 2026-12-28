@@ -29,6 +29,7 @@ import { isTauriRuntime, tauriInvoke } from '../shared/tauri';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { showToast as toast } from '../shared/toast';
 import { t } from '../shared/i18n';
+import { richPresentationEnabled } from '../shared/presentationPack';
 
 export interface ArtifactItem {
   /** Generated file path as the tool received it. */
@@ -536,15 +537,18 @@ function splitNamePath(path: string): { name: string; rest: string } {
   return { name: trimmed.slice(idx + 1), rest: trimmed.slice(0, idx + 1) };
 }
 
-/** Raster formats the chat preview can show straight through an <img> — the
- *  WebView decodes WebP natively, so no conversion is needed. */
-const RASTER_PREVIEW_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico']);
+/** Raster formats the core artifact card can show straight through an <img>. */
+const RASTER_PREVIEW_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'avif', 'ico']);
 const LOTTIE_PREVIEW_EXTENSIONS = new Set(['lot', 'lottie']);
+/** P3-2：WebP 与 Lottie 属于富呈现表现包；包关闭时仍显示可点击文件卡，
+ *  但不挂内联富预览（核心保留基础图片/文件卡）。 */
+const RICH_PREVIEW_EXTENSIONS = new Set(['webp', 'lot', 'lottie']);
 
 /** True when a model-written file gets an inline thumbnail in its artifact card. */
 export function hasInlineArtifactPreview(path: string): boolean {
   const ext = artifactExtension(path);
-  return ext === 'svg' || RASTER_PREVIEW_EXTENSIONS.has(ext) || LOTTIE_PREVIEW_EXTENSIONS.has(ext);
+  if (ext === 'svg' || RASTER_PREVIEW_EXTENSIONS.has(ext)) return true;
+  return richPresentationEnabled() && RICH_PREVIEW_EXTENSIONS.has(ext);
 }
 
 /**

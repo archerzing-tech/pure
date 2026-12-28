@@ -244,14 +244,27 @@ describe('isCardFriendlyArtifact', () => {
 });
 
 describe('artifact media previews', () => {
-  it('previews Lottie and WebP deliverables inline', () => {
-    expect(hasInlineArtifactPreview('anim.lot')).toBe(true);
-    expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(true);
-    expect(hasInlineArtifactPreview('pic.webp')).toBe(true);
-    expect(hasInlineArtifactPreview('pic.svg')).toBe(true);
-    expect(hasInlineArtifactPreview('notes.txt')).toBe(false);
-    const items = [{ path: 'anim.lot' }];
-    expect(planArtifactDisplay(items)).toEqual({ mode: 'files', items });
+  it('previews Lottie and WebP deliverables inline only with the rich presentation pack', () => {
+    const prev = process.env.PURE_RICH_PRESENTATION;
+    try {
+      delete process.env.PURE_RICH_PRESENTATION;
+      // 核心默认：基础图片与 svg 仍有文件卡预览；Lottie/WebP 富预览归表现包。
+      expect(hasInlineArtifactPreview('anim.lot')).toBe(false);
+      expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(false);
+      expect(hasInlineArtifactPreview('pic.webp')).toBe(false);
+      expect(hasInlineArtifactPreview('pic.svg')).toBe(true);
+      expect(hasInlineArtifactPreview('pic.png')).toBe(true);
+      expect(hasInlineArtifactPreview('notes.txt')).toBe(false);
+      process.env.PURE_RICH_PRESENTATION = '1';
+      expect(hasInlineArtifactPreview('anim.lot')).toBe(true);
+      expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(true);
+      expect(hasInlineArtifactPreview('pic.webp')).toBe(true);
+      const items = [{ path: 'anim.lot' }];
+      expect(planArtifactDisplay(items)).toEqual({ mode: 'files', items });
+    } finally {
+      if (prev === undefined) delete process.env.PURE_RICH_PRESENTATION;
+      else process.env.PURE_RICH_PRESENTATION = prev;
+    }
   });
 });
 

@@ -26,6 +26,7 @@ import { injectPreviewAssetLoader } from '../shared/previewAssets';
 import { assetUrlFor } from './assetUrl';
 import { isLottieSource, mountLottieNodes } from './lottiePlayer';
 import { issuePreviewCardToken } from './previewAssetBridge';
+import { richPresentationEnabled } from '../shared/presentationPack';
 export { assetUrlFor };
 export { stripToolCallXml } from './markdownCore';
 
@@ -613,9 +614,21 @@ renderer.image = (token: { href: string; title?: string | null; text: string }):
     return alt;
   }
   const title = token.title ? ` title="${attr(token.title)}"` : '';
-  if (isLottieSource(src)) return lottieImageHtml(src, alt);
+  if (richPresentationEnabled() && isLottieSource(src)) return lottieImageHtml(src, alt);
+  if (!richPresentationEnabled() && isRichMediaImageSource(src)) return fileLinkImageHtml(src, alt, title);
   return `<span class="md-img-wrap" data-viewer="img"><img class="md-img" src="${attr(assetUrlFor(src))}" alt="${alt}"${title} loading="lazy" decoding="async" /></span>`;
 };
+
+// P3-2：Lottie 动画与 WebP 内联预览属于富呈现表现包；未开启时按基础文件
+// 链接交付（仍可点击打开），不把未启用的 JS 播放器或富预览塞进默认核心。
+function isRichMediaImageSource(src: string): boolean {
+  return isLottieSource(src) || /\.webp(?:[?#].*)?$/i.test(src) || /^data:image\/webp[;,]/i.test(src);
+}
+
+function fileLinkImageHtml(src: string, alt: string, title = ''): string {
+  const href = attr(assetUrlFor(src));
+  return `<a class="md-file-link" href="${href}"${title} target="_blank" rel="noopener noreferrer">${alt || esc(src)}</a>`;
+}
 
 // Lottie 动画（.lot / .lottie）不进 <img>（浏览器不会播），落一个占位节点，
 // 由 lottiePlayer 在 DOM 入树后按需拉取并挂播放器。src 保持原样（本机绝对
@@ -4053,7 +4066,8 @@ streamRenderer.image = (token: { href: string; title?: string | null; text: stri
   const alt = esc(token.text ?? '');
   if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^(https?:|data:|blob:)/i.test(src)) return alt;
   const title = token.title ? ` title="${attr(token.title)}"` : '';
-  if (isLottieSource(src)) return lottieImageHtml(src, alt);
+  if (richPresentationEnabled() && isLottieSource(src)) return lottieImageHtml(src, alt);
+  if (!richPresentationEnabled() && isRichMediaImageSource(src)) return fileLinkImageHtml(src, alt, title);
   return `<span class="md-img-wrap" data-viewer="img"><img class="md-img" src="${attr(assetUrlFor(src))}" alt="${alt}"${title} loading="lazy" decoding="async" /></span>`;
 };
 const mdStream = new Marked({ gfm: true, breaks: true, renderer: streamRenderer });

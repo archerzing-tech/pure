@@ -4,7 +4,7 @@
 // 清单，经 discover_tools 搜索当场激活；执行面不受可见性影响；设置闸对被藏
 // 工具同样生效；子代理工具永不入搜索结果。
 
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { ToolRegistry, Tags } from '../ToolRegistry';
 import { CodingAgent } from '../CodingAgent';
 import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES } from '../../shared/toolDefs';
@@ -16,6 +16,18 @@ const noopExecutor = {
   getMetadata: () => ({}),
   execute: async (): Promise<import('../../shared/types').ToolResult> => ({ id: 'x', toolName: 'x', success: true, duration: 0 }),
 };
+
+// P3-2：presentation_guide 的富卡片契约在表现包开启时验证；默认核心目录见
+// shared/__tests__/presentationPack.test.ts。
+let savedRichFlag: string | undefined;
+beforeEach(() => {
+  savedRichFlag = process.env.PURE_RICH_PRESENTATION;
+  process.env.PURE_RICH_PRESENTATION = '1';
+});
+afterEach(() => {
+  if (savedRichFlag === undefined) delete process.env.PURE_RICH_PRESENTATION;
+  else process.env.PURE_RICH_PRESENTATION = savedRichFlag;
+});
 
 function call(name: string, args: Record<string, unknown>) {
   return { id: `call_${name}`, index: 0, toolName: name, function: { name, arguments: JSON.stringify(args) } };

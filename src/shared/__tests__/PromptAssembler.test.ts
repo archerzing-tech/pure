@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
   PromptAssembler,
   activePermissionLine,
@@ -15,6 +15,18 @@ function estimateLength(systemPrompt: string, userPrompt?: string): number {
 }
 
 const assembler = new PromptAssembler();
+
+// P3-2：本文件锁的是富呈现表现包开启时的完整提示词契约；默认核心态由
+// presentationPack.test.ts 覆盖。每个用例单独开关，避免跨文件污染。
+let savedRichFlag: string | undefined;
+beforeEach(() => {
+  savedRichFlag = process.env.PURE_RICH_PRESENTATION;
+  process.env.PURE_RICH_PRESENTATION = '1';
+});
+afterEach(() => {
+  if (savedRichFlag === undefined) delete process.env.PURE_RICH_PRESENTATION;
+  else process.env.PURE_RICH_PRESENTATION = savedRichFlag;
+});
 
 describe('composeUserTurn · 剧本事实素材', () => {
   it('有账时把事实素材带进 user turn（素材进提示词，不是对话流）', () => {

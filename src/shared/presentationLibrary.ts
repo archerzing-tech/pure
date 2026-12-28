@@ -21,6 +21,7 @@ import {
   PAINT_DSL_PROMPT,
   SVG_OUTPUT_PROMPT,
 } from './promptLayers';
+import { enableHint, isRichPresentationCard, richPresentationEnabled } from './presentationPack';
 
 /** 一张表现形式卡：模型可见的完整契约（判据 + 语法 + 失败行为）。 */
 export interface PresentationCard {
@@ -330,9 +331,15 @@ export interface CustomCardRejection {
 /** 运行时自定义卡（注册顺序即目录序，排在内置卡之后）。 */
 let customCards: PresentationCard[] = [];
 
-/** 内置 + 自定义的合并视图（自定义在后）。全库检索/目录/匹配都走这里。 */
+/** 内置 + 自定义的合并视图（自定义在后）。全库检索/目录/匹配都走这里。
+ *  P3-2：默认只暴露核心基础形式；富呈现卡仅在表现包开启时进入视图。
+ *  自定义卡是用户显式写进配置的，始终保留（不随开关消失）。 */
 export function allPresentationCards(): PresentationCard[] {
-  return [...PRESENTATION_CARDS, ...customCards];
+  const rich = richPresentationEnabled();
+  return [
+    ...PRESENTATION_CARDS.filter((card) => rich || !isRichPresentationCard(card.id)),
+    ...customCards,
+  ];
 }
 
 /** 注册自定义卡（幂等：同 id 重复注册 = 更新）。返回被拒清单及原因——
@@ -445,6 +452,9 @@ export function renderPresentationCatalog(): string {
   return [
     'Presentation forms you can deliver INSIDE the reply (id - family - trigger):',
     ...lines,
+    ...(richPresentationEnabled()
+      ? []
+      : [`Rich presentation pack is OFF - rich forms (diagrams, charts, maps, HTML cards, LaTeX) stay hidden. Opt in with ${enableHint()}.`]),
     'Call again with form:"<id>" (or a family name) for the full card: when to use it, when NOT to, failure behavior, and the exact DSL rules.',
     'Custom forms live in ~/.pure/config.json under "presentationCards" ({ id, base, ...fields you want to override }) - register one by writing that key: desktop sessions hot-reload it every turn (the NEXT message can already pull it and use its fence), fresh CLI sessions pick it up on start.',
   ].join('\n');

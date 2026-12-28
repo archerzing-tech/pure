@@ -27,7 +27,7 @@
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
-| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
+| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1、P3-2 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
 ## 三、分阶段施工单
@@ -104,7 +104,11 @@
   - 默认提示词收紧：`INVESTIGATION_PROMPT` / `DESKTOP_APP_EXTENSION_PROMPT` 不再直接教模型调用 `app_probe` / `binary_query` / `app_copy` 等默认目录外工具，改为指向 `desktop-app-extension` 技能与显式开关；技能文本同步注明工具包 opt-in 与无工具时的普通文件/命令检查回退。
   - 适配器/设置清单（Node、Tauri、toolInventory）同样只在开关开启时包含这套工具 schema。
   - 验收：单测覆盖默认目录不含、公开集/权限表保留、开启后只经 discover 激活且常驻前缀不变（`desktopAppToolkit.test.ts`）；提示词契约与预算测试同步。
-- **P3-2 富呈现能力**：Lottie/WebP/图表 DSL/地图/PlantUML/HTML 卡等改为可安装表现包或技能，核心保留基础 Markdown/文件卡。
+- **P3-2 富呈现能力（已落，2026-12-28）**：
+  - 新增 `src/shared/presentationPack.ts`：`RICH_PRESENTATION_SWITCH=PURE_RICH_PRESENTATION` 显式开关与 `richPresentationEnabled()`；默认核心只开放基础卡片（table / image / fold / image_gen / ascii），富呈现卡片（routing / mermaid / puml / chart / map / html / svg / paint / math）仅在开关为 `1` 时进入目录与匹配。
+  - 模型可见面收紧：默认提示词改用 `CORE_VISUAL_POINTER` 与 `CORE_INFORMATION_VALUE_PRINCIPLE`，不再常驻 Mermaid/PlantUML 标签枚举、chart/map/paint 交付硬要求；`ROUTING_ESSENTIALS`、chart/map/paint DSL、SVG 细则、CLI 线框说明、渠道 mermaid/puml 说明均只在表现包开启时注入。`presentation_guide` 工具说明同步收短并注明开关。
+  - Lottie/WebP 富预览归表现包：默认 artifact 卡不挂 Lottie/WebP 内联预览，Markdown 的 `.lot/.lottie` 与 `.webp` 图片降级为可点击文件链接；`PURE_RICH_PRESENTATION=1` 恢复原渲染与内联预览。重渲染实现、自定义表现卡（用户显式配置）与旧会话回放保留，避免破坏转录。
+  - 验收：新增 `presentationPack.test.ts` 覆盖默认核心目录/提示词/DSL 不泄漏、开关恢复完整卡片与提示词、自定义卡保留、工具目录常驻与能力清单；既有富呈现测试在开关开启态回归，默认预算快照上限未抬高（同一 GUI hello 上下文估算默认 4506 token / 开启富包 4680 token，工具 schema 10429 token）。
 - **P3-3 自进化/睡眠反思**：默认常驻反思降为 opt-in；保留记忆健康分与归因/回滚，默认路径先保证可审计技能沉淀。
 - **P3-4 环境适配层**：WorkBuddy 桥/GitHub 加速/网络路由按环境开关打包，不侵入核心运行时主路径。
 - **P3-5 工具入口合并**：按 P0-3 数据合并搜索/网络/文件发现类重叠入口；长尾工具延迟加载。
@@ -133,6 +137,7 @@
 - 2026-12-28：P2-5 落地（W-1 记忆复注收紧：`memoryReinjection.ts` 纯函数识别压缩历史并把 `<session_memory>` 复注压成 ≤1500 字符精简摘要，保留关键条目与 `<adaptive_context>`；Harness continueTurn/run 恢复路径不再整块 7K 重注，已有记忆块时不重复注入）。验证：`bun run typecheck`、`memoryReinjection.test.ts`、`Harness.test.ts`。
 - P2 阶段完成；进入 P3（P3-1 先行）。
 - 2026-12-28：P3-1 落地（桌面逆向/扩展工具链外置为可选工具包：7 个 schema 迁至 `desktopAppToolkit.ts`，默认工具目录不注册不发现，`PURE_DESKTOP_APP_TOOLKIT=1` 开启后经 discover 激活；默认提示词与技能文本改为指向显式技能/开关）。验证：`bun run typecheck`、`desktopAppToolkit.test.ts`、`toolDefs.test.ts`、`deferredTools.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`toolInventory.test.ts`。
+- 2026-12-28：P3-2 落地（富呈现能力外置为显式表现包：默认核心仅保留 table/image/fold/image_gen/ascii 与基础 Markdown/文件卡；`PURE_RICH_PRESENTATION=1` 恢复 Mermaid/PlantUML/chart/map/html/svg/paint/math 卡片、富视觉指针、按请求 DSL 与 CLI 线框说明；Lottie/WebP 默认降级为文件链接/无内联富预览，开启后恢复）。验证：`bun run typecheck`、`presentationPack.test.ts`、`presentationLibrary.test.ts`、`PromptAssembler.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`deferredTools.test.ts`、`markdown.test.ts`、`artifactCards.test.ts`。
 
 ## 五、回退与风险
 

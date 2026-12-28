@@ -5,7 +5,7 @@
 // 单源判例同款）、匹配路由、目录/全文渲染、全 ASCII（sidecar 特征串锚
 // 三形态全灭判例——卡片会被打进 sidecar，锚必须可 grep）。
 
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
   FENCE_IDS,
   PRESENTATION_CARDS,
@@ -27,6 +27,18 @@ import {
   ROUTING_ESSENTIALS,
   SVG_OUTPUT_PROMPT,
 } from '../promptLayers';
+
+// P3-2：本文件覆盖富呈现表现包开启时的完整卡片库；默认核心目录由
+// presentationPack.test.ts 覆盖。
+let savedRichFlag: string | undefined;
+beforeEach(() => {
+  savedRichFlag = process.env.PURE_RICH_PRESENTATION;
+  process.env.PURE_RICH_PRESENTATION = '1';
+});
+afterEach(() => {
+  if (savedRichFlag === undefined) delete process.env.PURE_RICH_PRESENTATION;
+  else process.env.PURE_RICH_PRESENTATION = savedRichFlag;
+});
 
 describe('presentation library cards', () => {
   it('every card carries both sides of the judgment and a delivery contract', () => {

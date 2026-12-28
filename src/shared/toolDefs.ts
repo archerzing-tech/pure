@@ -269,11 +269,11 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'presentation_guide',
-    description: 'Pull the per-form guide for a presentation form deliverable in the reply (mermaid/puml diagrams, chart data visuals, map, svg & paint illustrations, generate_image & image, math, table, fold, and routing). Each card holds the full contract: when the form fits or does not (including mutual exclusions like map-is-never-SVG), exact input syntax, and render-failure behavior. Call with no form for the catalog index, or a form id / family name for the card(s) — start with routing when the visual location (docs/slides/README) or form is unclear, pull a specific card before emitting chart/map/paint blocks whose syntax is not in context, or when a previous block failed to render.',
+    description: 'Pull the per-form guide for a presentation form deliverable in the reply. Core cards: table, image, fold, image_gen, ascii. Rich forms (mermaid/puml diagrams, chart, map, svg/paint, html, math, routing) appear only when the rich presentation pack is enabled with PURE_RICH_PRESENTATION=1. Each card gives when the form fits or not, exact syntax, and failure behavior. Call with no form for the catalog, or a form id / alias / family name.',
     input_schema: {
       type: 'object',
       properties: {
-        form: { type: 'string', description: 'A form id (e.g. "mermaid", "chart", "map", "paint", "math", "table"), an alias (e.g. "plantuml", "latex"), or a family name (diagram / data-viz / geo / illustration / media / formula / document). Omit for the catalog index.' },
+        form: { type: 'string', description: 'A form id (e.g. "table", "image", "ascii", "chart"), an alias (e.g. "plantuml"), or a family name. Omit for the catalog index.' },
       },
     },
   },

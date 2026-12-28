@@ -22,6 +22,7 @@ import {
   HUMAN_TONE_PROMPT,
   IMAGE_GEN_OUTPUT_PROMPT,
   INFORMATION_VALUE_PRINCIPLE,
+  CORE_INFORMATION_VALUE_PRINCIPLE,
   INSERTION_PROTOCOL_PROMPT,
   LEDGER_PROTOCOL_PROMPT,
   MULTI_AGENT_MECHANICS_PROMPT,
@@ -30,6 +31,7 @@ import {
   CODING_TONE_PROMPT,
   SYSTEM_CORE_PROMPT,
   VISUAL_BLOCK_POINTER,
+  CORE_VISUAL_POINTER,
   WORKFLOW_PROMPT,
   wantsCodingTurn,
   composeUserTurn,
@@ -49,6 +51,7 @@ import {
   wantsHandsOnWorkflow,
   type UserTurnContext,
 } from './promptLayers';
+import { richPresentationEnabled } from './presentationPack';
 
 export type PromptSurface = 'gui' | 'cli' | 'channel';
 export type PromptTaskMode = 'yolo' | 'plan' | 'build';
@@ -259,7 +262,9 @@ export function buildGuiCapabilities(hasWorkspace: boolean, temporaryWorkspace =
 }
 
 export function buildCliCapabilities(): string {
-  return CLI_CAPABILITIES_PROMPT;
+  // P3-2：CLI 的 mermaid/puml 线框渲染说明属于富呈现；默认核心不注入这段
+  // 客户端能力说明，表现包开启时原样恢复。
+  return richPresentationEnabled() ? CLI_CAPABILITIES_PROMPT : '';
 }
 
 /**
@@ -285,7 +290,7 @@ function buildOutputStyle(surface: PromptSurface, imageGeneration = false, codin
   // 定位由常驻 VISUAL_BLOCK_POINTER（tag 枚举+禁令+发现指针）/ CLI capabilities
   // 的 Diagram rendering 兜底（2026-10-27 瘦身：本段曾与两者逐句重复）；
   // 渠道侧的降级行为别处没有，保留。
-  const visualOutput = surface === 'channel'
+  const visualOutput = surface === 'channel' && richPresentationEnabled()
     ? '- For diagrams (processes, flows, architecture, sequences), emit a fenced code block tagged mermaid (graph/flowchart: A --> B) or puml/plantuml (activity: :step; --> / sequence: Alice -> Bob: message) — the channel host rasterizes or degrades them per the platform\'s capabilities. Keep the response readable as a chat message, not as a terminal dump.'
     : '';
   return `Output style:
@@ -320,6 +325,7 @@ function buildVisualFragments(
   codingTurn = false,
 ): PromptFragment[] {
   const wants = detectVisualRequest(userText ?? '');
+  const rich = richPresentationEnabled();
   // 编码回合不测图表意图时连指针也不带（2026-11-17）：一段 1.3k 字符的块标签/
   // 禁令常驻在每次改代码的回合里，是纯展示面预算。请求自己提到图/图表/地图/
   // 归宿时照旧带——那些回合里它才是指针。
@@ -327,12 +333,12 @@ function buildVisualFragments(
   // 常驻指针不分面：块标签与「不写文件 / 不用脚本画」在 CLI / 渠道同样成立
   // （以前 svg_output 是对所有面注入的，只有细则才是 GUI 专属）。
   const parts: Array<[string, string | undefined, number]> = [
-    ['visual_pointer', codingTurn && !visualNeeded ? undefined : VISUAL_BLOCK_POINTER, 64],
+    ['visual_pointer', codingTurn && !visualNeeded ? undefined : (rich ? VISUAL_BLOCK_POINTER : CORE_VISUAL_POINTER), 64],
     // 归宿词命中（图要进 docs/README/repo、随代码演进）：routing 精要机械
     // 注入。判据必须在场，不赌模型拉卡——两轮真机判例证明自信模型不拉
     // presentation_guide，改卡是空转。同样不分面：CLI/渠道的形式竞争与
-    // GUI 同构（2026-11-02 第三刀）。
-    ['routing_essentials', wants.destination ? ROUTING_ESSENTIALS : undefined, 63],
+    // GUI 同构（2026-11-02 第三刀）。P3-2 起仅在富呈现表现包开启时注入。
+    ['routing_essentials', rich && wants.destination ? ROUTING_ESSENTIALS : undefined, 63],
   ];
   // 刀 5（2026-11-03）：chart/map/paint 的 DSL 随附不分面——常驻指针瘦身
   // （五段最小语法斩掉）后，这三段私有 DSL 是闸门命中时的语法兜底，CLI/
@@ -340,14 +346,14 @@ function buildVisualFragments(
   // 形式竞争不分面，routing_essentials 同判例。image 契约保持 GUI 闸：
   // generate_image 是 imageGenEnabled 条件注册工具，CLI/渠道面未装配该信号。
   parts.push(
-    ['paint_dsl', wants.paint ? PAINT_DSL_PROMPT : undefined, 63],
-    ['chart_dsl', wants.chart ? CHART_DSL_PROMPT : undefined, 63],
-    ['map_dsl', wants.map ? MAP_DSL_PROMPT : undefined, 62],
+    ['paint_dsl', rich && wants.paint ? PAINT_DSL_PROMPT : undefined, 63],
+    ['chart_dsl', rich && wants.chart ? CHART_DSL_PROMPT : undefined, 63],
+    ['map_dsl', rich && wants.map ? MAP_DSL_PROMPT : undefined, 62],
   );
   if (surface === 'gui') {
     parts.push(
       ['image_gen', imageGeneration && wants.picture ? IMAGE_GEN_OUTPUT_PROMPT : undefined, 61],
-      ['svg_output', !imageGeneration && wants.picture ? SVG_OUTPUT_PROMPT : undefined, 60],
+      ['svg_output', rich && !imageGeneration && wants.picture ? SVG_OUTPUT_PROMPT : undefined, 60],
     );
   }
   return parts
@@ -888,7 +894,7 @@ export class PromptAssembler {
       // 动手/可视回合 = 问答序列 + 尾块，公共前缀才不被打破（2026-10-27）。
       // 信息价值原则是**展示**纪律（图表硬要求、长材料折叠）：编码回合没有
       // 可图表化的交付物，它在场只会把回答往「展示工作量」拽。非编码回合照旧。
-      fragment('information_value', codingTurn ? '' : INFORMATION_VALUE_PRINCIPLE, 57),
+      fragment('information_value', codingTurn ? '' : (richPresentationEnabled() ? INFORMATION_VALUE_PRINCIPLE : CORE_INFORMATION_VALUE_PRINCIPLE), 57),
       // ── 按请求装配的可视化细则（尾区，随回合变化）──
       ...buildVisualFragments(context.surface, context.imageGeneration === true, userText, codingTurn),
       // ── 按请求装配的「大头」细则（尾区）：安装路径梯 + 委派机制段 ──
