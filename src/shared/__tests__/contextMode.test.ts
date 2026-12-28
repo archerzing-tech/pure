@@ -24,6 +24,8 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
       '什么是闭包',
       '帮我翻译一下这句话',
       '帮我写一首诗',
+      // 英文实时词加词边界：know 里的 now 不能把普通闲聊误升成任务档。
+      'do you know?',
     ]) {
       expect(resolveContextMode({ userText: text }).mode).toBe('chat');
     }

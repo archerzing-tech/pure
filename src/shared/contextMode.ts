@@ -85,7 +85,7 @@ const CONTINUATION_RE = /^(?:继续|接着|往下|然后呢|下一步|continue|g
  * 只会照着「没有工具」直接拒答。实时/当天类指代词 + 疑问句式时宁可多付一次
  * 任务档成本（注释开头的不对称原则），也不把实时问题交给无工具的轻聊档。
  */
-const LIVE_DEICTIC_RE = /(?:今天|今日|明天|后天|昨天|今晚|现在|目前|当前|此刻|最新|最近|实时|本周|这周|下周|今年|today|tonight|tomorrow|yesterday|now|current|currently|latest|recent)/i;
+const LIVE_DEICTIC_RE = /(?:今天|今日|明天|后天|昨天|今晚|现在|目前|当前|此刻|最新|最近|实时|本周|这周|下周|今年|\b(?:today|tonight|tomorrow|yesterday|now|current|currently|latest|recent|recently)\b)/i;
 const QUESTION_FORM_RE = /(?:[?？]|吗|呢|如何|怎么样|怎样|什么|多少|几度|几点|哪[里儿个]|谁|什么时候|是否|有没有|是不是|\b(?:what|how|when|where|which|is|are|will|does|do)\b)/i;
 
 /** 代码块 / URL / 路径形态：短句也能装下真工作。 */
