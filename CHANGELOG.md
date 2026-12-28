@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.2
+
+**验证守卫、思考控制与上下文效率四项返工，并补齐近期边界修复**
+
+- **写入预算前移**：移除执行前的 `write_file` 体积拒绝闸，改为生成前按本轮 `outputReserveTokens` 动态改写 `write_file` 描述的字符上限（区分英文/代码与中文换算），不再等生成中途截断后才补救；截断预警与 salvage 保留。
+- **验证守卫收口**：已通过的验证命令首次命中直接回放缓存输出，之后再坚持重跑则连续拒绝，达上限由引擎发 handover 并以 `verification_guard_stop` 收尾；验证脚本改写单独限额 3 次，只改测试脚本仍不重置产品指纹与重复计数。
+- **模型侧思考控制**：适配器新增按轮只降不升的 reasoning ceiling，优先用 `reasoning_effort` / Anthropic thinking budget 控制思考（未命中名单模型也会尝试发送，端点拒收自动撤参）；不可用时才回落到 10K/6K/4K 字符兜底，生效时只留 32K 极端失控线。
+- **请求构成观测与裁剪**：每发请求新增 system / 工具 schema / 历史 / 工具结果 / reasoning 分账（落 `agent_run` 与 `turnTimings.requestCompositions`）；据此压缩机器级教训常驻注入（240 字符摘要、去重、上限 4 条）、多组核心与动态工具描述，并把旧工具输出裁剪水位 60K→40K token、最小体量 4000→3000 字符。
+- **同期边界修复**：`web_fetch` 内容协商与直连抓取、Unix `sh` 管道退出码透传、系统上下文判定与 PowerShell/路径边界、WorkBuddy 桥接多模型别名、实时疑问词边界修复。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（修正描述锚后定向复跑通过）与 `bun run build` 通过。
+
 ## v4.15.1
 
 **修复实时查询被误判轻聊档导致模型声称没有联网能力**
