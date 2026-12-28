@@ -228,6 +228,61 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   return { mode: 'chat', reason: 'light-chat' };
 }
 
+// ── P1-4 轻聊档中间态出口 ───────────────────────────────────────────────
+// 轻聊档故意保持零工具 schema（hello 固定成本 ≈288 provider token）；模型的
+// 「这轮其实要动手」信号只能走文本标记，由宿主识别后把同一句话自动以任务档
+// 重跑，避免让用户重发。标记只在 chat 档装配，工作档不受影响。
+export const CHAT_TASK_ESCALATION_MARKER = '<switch_to_task/>';
+const CHAT_TASK_ESCALATION_RE = /<switch_to_task\s*\/?>/i;
+
+export function detectChatTaskEscalation(text: string): boolean {
+  return CHAT_TASK_ESCALATION_RE.test(text);
+}
+
+function isChatEscalationPrefix(text: string): boolean {
+  const trimmed = text.trimStart().toLowerCase();
+  if (!trimmed) return true;
+  if (CHAT_TASK_ESCALATION_MARKER.startsWith(trimmed)) return true;
+  // 允许 <switch_to_task /> 这种带空白、尚未闭合的中间态。
+  return /^<switch_to_task\s*\/?$/.test(trimmed);
+}
+
+/**
+ * 流式过滤器：扣住可能是升级标记的前缀，确认不是标记后再原样放行；一旦
+ * 命中标记就置 escalated 并吞掉本轮文本（宿主随后用任务档重跑同一回合）。
+ * 纯状态机，GUI 与 CLI 共用，保证两端对标记的识别逐字节一致。
+ */
+export class ChatTaskEscalationFilter {
+  private buffer = '';
+  private escalated = false;
+
+  feed(chunk: string): { visible: string; escalated: boolean } {
+    if (this.escalated) return { visible: '', escalated: true };
+    if (!chunk) return { visible: '', escalated: false };
+    this.buffer += chunk;
+    if (CHAT_TASK_ESCALATION_RE.test(this.buffer)) {
+      this.escalated = true;
+      this.buffer = '';
+      return { visible: '', escalated: true };
+    }
+    if (isChatEscalationPrefix(this.buffer)) return { visible: '', escalated: false };
+    const visible = this.buffer;
+    this.buffer = '';
+    return { visible, escalated: false };
+  }
+
+  isEscalated(): boolean {
+    return this.escalated;
+  }
+
+  /** 流结束时放行被扣住的普通文本（非标记时）。 */
+  flush(): string {
+    const rest = this.escalated ? '' : this.buffer;
+    this.buffer = '';
+    return rest;
+  }
+}
+
 /** 把 provider 可用输入预算夹到当前档位的有效上限（小窗口保持原值）。 */
 export function contextBudgetForMode(mode: ContextMode, availableInputTokens: number): number {
   const cap = mode === 'chat' ? CHAT_CONTEXT_BUDGET_TOKENS : WORK_CONTEXT_BUDGET_TOKENS;

@@ -33,6 +33,8 @@ describe('PromptAssembler — contextMode=chat 轻聊档', () => {
 
     expect(chat.systemPrompt).toContain('<model_identity>');
     expect(chat.systemPrompt).toContain('<chat_mode>');
+    expect(chat.systemPrompt).toContain('<switch_to_task/>');
+    expect(chat.systemPrompt).not.toContain('say so briefly and ask the user to resend');
     // 人格核心可以动：轻聊档省掉完整人格投影（≈920 token），由极简短人格说明兜底。
     expect(chat.systemPrompt).not.toContain('<character_core>');
     expect(chat.systemPrompt).not.toContain('<character_expression>');

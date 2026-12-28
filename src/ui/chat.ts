@@ -157,7 +157,7 @@ import { formatBytes } from '../shared/format';
 import { summarizeToolResult } from '../shared/toolDigest';
 import { showToast } from '../shared/toast';
 import { joinTranscriptWithTurn, mergeTranscriptWithTurn, mergeTurnProgress } from '../shared/conversation';
-import { CHAT_HISTORY_BUDGET_TOKENS, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
+import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, detectChatTaskEscalation, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
 import { t } from '../shared/i18n';
 import { effectiveProxyUrl } from '../shared/proxy';
 import { buildShellContext } from '../shared/shellEnv';
@@ -4917,7 +4917,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     }
   }
 
-  async send(userText: string, userImages: MessageImage[] = [], displayUserText = userText, isAuto = false, userAttachments: import('../shared/types').MessageAttachment[] = [], attachmentViewer?: (attachment: import('../shared/types').MessageAttachment) => void, userPathRepairs: PathRepair[] = [], opts: { skipUserPersist?: boolean; skipUserBubble?: boolean } = {}) {
+  async send(userText: string, userImages: MessageImage[] = [], displayUserText = userText, isAuto = false, userAttachments: import('../shared/types').MessageAttachment[] = [], attachmentViewer?: (attachment: import('../shared/types').MessageAttachment) => void, userPathRepairs: PathRepair[] = [], opts: { skipUserPersist?: boolean; skipUserBubble?: boolean; forceWork?: boolean } = {}) {
     // 磁盘统计先于本回合任何落账：会话刚从历史唤起时 statsReady 还在读昨天的
     // stats.json，抢跑会把累计轮次按空档写回去。
     await this.statsReady;
@@ -5315,6 +5315,18 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
     type AssistantSegment = { el: HTMLDivElement; text: string; mayContainToolCallXml: boolean; toolCallXmlTail: string; startsAfterToolRow: boolean };
     const assistantSegments: AssistantSegment[] = [];
     let currentSegment: AssistantSegment | null = null;
+    // P1-4：chat 档流式过滤升级标记；命中后本轮不落盘/不显示，改用任务档
+    // 把同一句用户请求自动重跑一次（保留用户气泡，不要求重发）。
+    let chatEscalationFilter: ChatTaskEscalationFilter | undefined;
+    let chatEscalationRequest: null | {
+      userText: string;
+      userImages: MessageImage[];
+      displayUserText: string;
+      isAuto: boolean;
+      userAttachments: import('../shared/types').MessageAttachment[];
+      attachmentViewer?: (attachment: import('../shared/types').MessageAttachment) => void;
+      userPathRepairs: PathRepair[];
+    } = null;
     // Files the agent actually wrote this turn (deduped). Folders created for
     // project scaffolding never become result cards. Collected from SUCCESSFUL
     // write/edit/replace tool results only. `op` records HOW the file came to
@@ -5910,16 +5922,21 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 轻聊回合只带人物核心 + 最近对话，不挂工具/技能/工作区上下文；同一会话
       // 里下一句要做事时自动切回任务档。任务档有效窗口封顶（不随 1M 窗口全量
       // 重发），由 ContextEngine 的摘要 + 滑动窗口在有界预算里滚动。
-      const contextDecision = resolveContextMode({
-        userText,
-        hasImages: userImages.length > 0,
-        hasAttachments: (userMessageAttachments?.length ?? 0) > 0,
-        forcedMode,
-        activePlan: !activePlanFinished && this.activeComplexPlan !== null,
-        continuing: confirmationReplyExpected,
-        hasHistory: this.hasHistory || this.messages.length > 0,
-      });
+      // P1-4：chat 档模型判定「这轮其实需要任务档」后，宿主用 forceWork 把
+      // 同一句请求重跑一次；这是唯一允许绕过机械判据的入口，记独立 reason。
+      const contextDecision = opts.forceWork
+        ? { mode: 'work' as const, reason: 'chat-escalation' }
+        : resolveContextMode({
+            userText,
+            hasImages: userImages.length > 0,
+            hasAttachments: (userMessageAttachments?.length ?? 0) > 0,
+            forcedMode,
+            activePlan: !activePlanFinished && this.activeComplexPlan !== null,
+            continuing: confirmationReplyExpected,
+            hasHistory: this.hasHistory || this.messages.length > 0,
+          });
       const chatTurn = contextDecision.mode === 'chat';
+      chatEscalationFilter = chatTurn && !opts.forceWork ? new ChatTaskEscalationFilter() : undefined;
       this.activeContextMode = contextDecision.mode;
       const availableInputTokens = resolvePromptBudget(
         promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
@@ -8105,7 +8122,23 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
 
           case 'TokenDelta': {
             if (!event.payload.isToolCall) {
-              const delta = event.payload.content;
+              let delta = event.payload.content;
+              // P1-4：chat 档先扣住可能是升级标记的前缀；命中标记时整轮文本
+              // 都不展示，等 Completed 后在收尾处用任务档重跑。
+              if (chatEscalationFilter && delta) {
+                const step = chatEscalationFilter.feed(delta);
+                if (step.escalated) {
+                  markFirstToken();
+                  cancelPreflightCard();
+                  endThinking('answer');
+                  break;
+                }
+                if (!step.visible) {
+                  markFirstToken();
+                  break;
+                }
+                delta = step.visible;
+              }
               if (delta) {
                 markFirstToken();
                 cancelPreflightCard();
@@ -8902,6 +8935,42 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             break;
 
           case 'Completed': {
+            // P1-4：chat 档的升级标记无论经流式 TokenDelta 还是只从终态
+            // finalOutput/messages 到达，都在这里拦下；本轮标记回复不显示、
+            // 不并入转录，收尾后用任务档重跑同一句请求。
+            const messagesList = Array.isArray(event.payload.messages) ? event.payload.messages : [];
+            const lastAssistantContent = [...messagesList].reverse()
+              .find((m) => m.role === 'assistant')?.content ?? '';
+            const completedEscalation = !!chatEscalationFilter && (
+              chatEscalationFilter.isEscalated()
+              || detectChatTaskEscalation(event.payload.finalOutput ?? '')
+              || detectChatTaskEscalation(typeof lastAssistantContent === 'string' ? lastAssistantContent : '')
+              || assistantSegments.some((seg) => detectChatTaskEscalation(seg.text))
+            );
+            if (completedEscalation) {
+              endThinking('answer');
+              this.settleInterjectEchoPending();
+              chatEscalationRequest = {
+                userText,
+                userImages,
+                displayUserText,
+                isAuto,
+                userAttachments,
+                attachmentViewer,
+                userPathRepairs,
+              };
+              for (const seg of assistantSegments) seg.el.remove();
+              assistantSegments.length = 0;
+              currentSegment = null;
+              break;
+            }
+            if (chatEscalationFilter) {
+              const tail = chatEscalationFilter.flush();
+              if (tail) {
+                const seg = ensureSegment();
+                seg.text += tail;
+              }
+            }
             // 每次 run 收口把它的内部轮数并进跨会话累计；峰值口径留给 turns。
             this.recordEngineRun(event.payload.turnCount);
             this.settleInterjectEchoPending(); // U3：回合终态兜底摘点
@@ -9837,6 +9906,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         showToast(t('chat.error', 'Error: {msg}').replace('{msg}', visibleError), 8000);
       }
     } finally {
+      // P1-4：chat 档升级标记轮不记落定账，收尾后用任务档自动重跑同一句；
+      // 先抓住请求再清空，下面各收尾分支据此让路。
+      const chatEscalation = chatEscalationRequest;
+      chatEscalationRequest = null;
       // Commit the turn's timing record (completed, failed, or aborted — all
       // three carry attribution). Superseded turns are dropped: their session
       // id now points at the session the user switched TO, and writing there
@@ -9845,7 +9918,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 队列 reenter 接替后这里的世代守卫会误杀同会话落定，防双写即可。这里
       // 只补失败/中断路径——它们的 scheduleDispatch 在提交之后，顺序安全。
       if (!turnSettledCommitted && gen === this.generation) {
-        this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
+        if (!chatEscalation) this.commitTurnSettled(turnStartMs, turnTiming, turnLogCursor);
       }
       if (gen === this.generation) {
         await this.flushPendingTurnTranscript();
@@ -9901,9 +9974,27 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // chain) and the round recorded eligible signals. Streaming is already
         // released here and the session persisted, so the fire-time checks are
         // race-free; the scheduler's token guards against any late cancel().
-        const pendingAuto = this.pendingAutoContinue;
+        const pendingAuto = chatEscalation ? null : this.pendingAutoContinue;
         this.pendingAutoContinue = null;
-        if (ownsTurn && pendingAuto !== null && gen === this.generation) {
+        if (ownsTurn && chatEscalation && gen === this.generation) {
+          this.autoContinue.cancel();
+          this.activePlanCardHandle?.clearAutoContinue();
+          // 延后一拍，等本回合 finally 与 doSend 的收尾栈完全退栈后再重入；
+          // 世代守卫防用户在重跑前切会话/发新消息。
+          setTimeout(() => {
+            if (gen !== this.generation) return;
+            void this.send(
+              chatEscalation.userText,
+              chatEscalation.userImages,
+              chatEscalation.displayUserText,
+              chatEscalation.isAuto,
+              chatEscalation.userAttachments,
+              chatEscalation.attachmentViewer,
+              chatEscalation.userPathRepairs,
+              { skipUserPersist: true, skipUserBubble: true, forceWork: true },
+            );
+          }, 0);
+        } else if (ownsTurn && pendingAuto !== null && gen === this.generation) {
           const cfgNow = loadConfig();
           if (cfgNow?.autoContinue === true) {
             const max = cfgNow.autoContinueMaxRounds ?? DEFAULT_AUTO_CONTINUE_MAX_ROUNDS;
@@ -9954,25 +10045,29 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 押账插话时，链条就是该取消的——重入本身在 roundClose.dispatch
         // 里也会再取消一次，这里提前取消只是让「继续」条不闪现。
         if (ownsTurn) {
-          if (pausedThisTurn && this.roundClose.hasHeldInsert()) this.autoContinue.cancel();
-          if (this.roundClose.isUserStopArmed()) {
-            // 用户显式停止：插话掐流重入也让路（send('继续') 会无视停止把
-            // 回合拉起来）。残留账由这拍收尾派发清（拦截态：只清不复活）。
-            this.roundClose.scheduleDispatch();
-          } else if (interjectReenter && this.steerBus.entries().some((e) => !!e.displayText.trim())) {
-            // 掐流重入（2026-10-28 嘴/手分开）：并线插话的 abortReenter 掐断
-            // 思考流，原话已在 steerBus——立即带队列重开思考，不经收尾派发
-            // （那条路是慢路：先收尾再残留重入）。'继续' 是 isAuto→internal
-            // 的载体词（skipUserBubble 不画气泡、skipUserPersist 不入账），
-            // 插话原话在新回合第一个 THINK 边界经 takeSteerMessages 带框架
-            // 注入。不变量：消息史保留（上方 merge/persist 已落）、系统段逐字
-            // 不动（缓存全命中）、插话必达下一轮。扑空竞态（abort 时流已自然
-            // 收完、没 yield Interrupted）不进这支，落回 scheduleDispatch 的
-            // 残留重入路径，话同样不丢。
-            this.autoContinue.cancel();
-            void this.send('继续', [], '继续', true, [], undefined, [], { skipUserPersist: true, skipUserBubble: true });
+          if (chatEscalation) {
+            // 已排程任务档重跑，本次收尾不再派发排队/残留插话，避免双重入。
           } else {
-            this.roundClose.scheduleDispatch();
+            if (pausedThisTurn && this.roundClose.hasHeldInsert()) this.autoContinue.cancel();
+            if (this.roundClose.isUserStopArmed()) {
+              // 用户显式停止：插话掐流重入也让路（send('继续') 会无视停止把
+              // 回合拉起来）。残留账由这拍收尾派发清（拦截态：只清不复活）。
+              this.roundClose.scheduleDispatch();
+            } else if (interjectReenter && this.steerBus.entries().some((e) => !!e.displayText.trim())) {
+              // 掐流重入（2026-10-28 嘴/手分开）：并线插话的 abortReenter 掐断
+              // 思考流，原话已在 steerBus——立即带队列重开思考，不经收尾派发
+              // （那条路是慢路：先收尾再残留重入）。'继续' 是 isAuto→internal
+              // 的载体词（skipUserBubble 不画气泡、skipUserPersist 不入账），
+              // 插话原话在新回合第一个 THINK 边界经 takeSteerMessages 带框架
+              // 注入。不变量：消息史保留（上方 merge/persist 已落）、系统段逐字
+              // 不动（缓存全命中）、插话必达下一轮。扑空竞态（abort 时流已自然
+              // 收完、没 yield Interrupted）不进这支，落回 scheduleDispatch 的
+              // 残留重入路径，话同样不丢。
+              this.autoContinue.cancel();
+              void this.send('继续', [], '继续', true, [], undefined, [], { skipUserPersist: true, skipUserBubble: true });
+            } else {
+              this.roundClose.scheduleDispatch();
+            }
           }
         }
       }

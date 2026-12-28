@@ -5,8 +5,11 @@ import { describe, expect, it } from 'bun:test';
 import {
   CHAT_CONTEXT_BUDGET_TOKENS,
   CHAT_HISTORY_BUDGET_TOKENS,
+  CHAT_TASK_ESCALATION_MARKER,
+  ChatTaskEscalationFilter,
   WORK_CONTEXT_BUDGET_TOKENS,
   contextBudgetForMode,
+  detectChatTaskEscalation,
   projectHistoryForChat,
   resolveContextMode,
 } from '../contextMode';
@@ -97,6 +100,42 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
     expect(resolveContextMode({ userText: '帮我做一个记账应用', hasHistory: true }).mode).toBe('work');
     // 项目做完后回到寒暄不因历史用过工具就强制背全量编码上下文。
     expect(resolveContextMode({ userText: '谢谢', hasHistory: true }).mode).toBe('chat');
+  });
+});
+
+describe('chat 档中间态出口标记（P1-4）', () => {
+  it('识别升级标记并容忍空白/大小写变体', () => {
+    expect(detectChatTaskEscalation(CHAT_TASK_ESCALATION_MARKER)).toBe(true);
+    expect(detectChatTaskEscalation('  <switch_to_task />  ')).toBe(true);
+    expect(detectChatTaskEscalation('<SWITCH_TO_TASK/>')).toBe(true);
+    expect(detectChatTaskEscalation('普通回答里提到 switch_to_task 但没有标记')).toBe(false);
+  });
+
+  it('流式过滤器扣住可能是标记的前缀，分片到达也能识别且不吐标记文本', () => {
+    const filter = new ChatTaskEscalationFilter();
+    expect(filter.feed('<swit')).toEqual({ visible: '', escalated: false });
+    expect(filter.feed('ch_to_task')).toEqual({ visible: '', escalated: false });
+    expect(filter.feed('/>')).toEqual({ visible: '', escalated: true });
+    expect(filter.isEscalated()).toBe(true);
+    expect(filter.flush()).toBe('');
+  });
+
+  it('普通文本即使以 < 开头也会在确定不是标记后原样放行', () => {
+    const filter = new ChatTaskEscalationFilter();
+    expect(filter.feed('<')).toEqual({ visible: '', escalated: false });
+    expect(filter.feed('div>你好')).toEqual({ visible: '<div>你好', escalated: false });
+    expect(filter.flush()).toBe('');
+    const plain = new ChatTaskEscalationFilter();
+    expect(plain.feed('hello')).toEqual({ visible: 'hello', escalated: false });
+    expect(plain.isEscalated()).toBe(false);
+    expect(plain.flush()).toBe('');
+  });
+
+  it('流结束时残留的普通前缀可经 flush 放行，不会被误吞', () => {
+    const filter = new ChatTaskEscalationFilter();
+    expect(filter.feed('<sw')).toEqual({ visible: '', escalated: false });
+    expect(filter.flush()).toBe('<sw');
+    expect(filter.isEscalated()).toBe(false);
   });
 });
 

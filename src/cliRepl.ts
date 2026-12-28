@@ -58,7 +58,7 @@ import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } fr
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
 import { formatProjectConventionsBlock, wantsHandsOnWorkflow } from './shared/promptLayers';
-import { CHAT_HISTORY_BUDGET_TOKENS, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from './shared/contextMode';
+import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from './shared/contextMode';
 import { renderBranchLedger, type BranchLedgerEntry } from './shared/branchLedger';
 import { collectRepoMap } from './shared/repoMapSource';
 import { collectVerificationEntry } from './shared/verificationEntrySource';
@@ -604,7 +604,8 @@ async function consumeTurn(
   events: AsyncGenerator<EngineEvent, void, void>,
   streamMgr: StreamManager,
   heal?: { provider: string; model: string; models: string[] },
-): Promise<{ output: string; messages: Message[]; turnCount: number; ok: boolean; usage?: TokenUsage; ttftMs: number | null }> {
+  detectChatEscalation = false,
+): Promise<{ output: string; messages: Message[]; turnCount: number; ok: boolean; usage?: TokenUsage; ttftMs: number | null; escalated: boolean }> {
   // 首字时间与 GUI 同一触发（chat.ts 的 markFirstToken）：TokenDelta 或
   // ReasoningDelta 的第一次出现。两侧都是「发出去 → 第一个流字节」，差在
   // 起点：GUI 从 send() 入口起（含探针/装配），CLI 从这个消费者起（已装配完）。
@@ -618,6 +619,9 @@ async function consumeTurn(
   let turnCount = 1;
   let ok = true;
   let usage: TokenUsage | undefined;
+  // P1-4：chat 档流式过滤升级标记；一旦命中就吞掉本轮文本，交宿主用任务档重跑。
+  const escalationFilter = detectChatEscalation ? new ChatTaskEscalationFilter() : undefined;
+  let escalated = false;
 
   // Diagram wireframe conversion: mermaid/puml fenced blocks from the model
   // stream as raw source; the converter holds open diagram fences until they
@@ -682,6 +686,21 @@ async function consumeTurn(
       switch (event.type) {
         case 'TokenDelta':
           markFirstToken();
+          // P1-4：chat 档先过滤升级标记；命中时一个字符都不吐给终端，宿主
+          // 随后用任务档重跑同一句话。
+          if (escalationFilter && !event.payload.isToolCall && event.payload.content) {
+            const step = escalationFilter.feed(event.payload.content);
+            if (step.escalated) {
+              escalated = true;
+              endThinking();
+              break;
+            }
+            if (!step.visible) break;
+            endThinking();
+            answered = true;
+            wireframe.feed(step.visible);
+            break;
+          }
           // First visible answer token (or a tool call) marks the end of the
           // thinking phase — commit the indicator line, then stream normally.
           // Only a real content token (not a tool call) counts as "the answer
@@ -744,6 +763,10 @@ async function consumeTurn(
         }
         case 'Completed':
           endThinking();
+          if (escalationFilter && !escalated) {
+            const tail = escalationFilter.flush();
+            if (tail) wireframe.feed(tail);
+          }
           streamMgr.stop();
           finalOutput = event.payload.finalOutput ?? '';
           messages = event.payload.messages ?? [];
@@ -804,6 +827,10 @@ async function consumeTurn(
     // Also flush the wireframe converter so a trailing open diagram fence
     // degrades to its raw source instead of being dropped.
     endThinking();
+    if (escalationFilter && !escalated) {
+      const tail = escalationFilter.flush();
+      if (tail) wireframe.feed(tail);
+    }
     wireframe.flush();
     streamMgr.stop();
   }
@@ -817,6 +844,7 @@ async function consumeTurn(
     ok,
     usage,
     ttftMs: firstTokenAt === undefined ? null : firstTokenAt - turnStartedAt,
+    escalated,
   };
 }
 
@@ -980,43 +1008,65 @@ async function runOneShot(args: CliArgs) {
     forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
     hasHistory: false,
   });
-  const contextMode = contextDecision.mode;
+  // P1-4：chat 档若模型返回升级标记，同一句请求自动以任务档重跑一次，不要求
+  // 用户重发。重跑只发生在宿主侧，原始请求/历史不重复打印、不重复入账。
+  let contextMode = contextDecision.mode;
+  let contextModeReason = contextDecision.reason;
   const availableInputTokens = resolvePromptBudget(
     promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
   ).availableInputTokens;
-  harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
-  harness.setContextModeReason(contextDecision.reason);
-  const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
-  const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
-  const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
-  let workspaceProfile: WorkspaceProfile | undefined;
-  let taskContract: TaskContract | undefined;
-  if ((needsDeliveryGate || needsIntentProbe) && tools) {
-    workspaceProfile = probeProfile ?? await discoverWorkspace(tools);
-    taskContract = buildTaskContract(args.prompt, workspaceProfile);
-    process.stdout.write(`  ${dim('🔎 Explore:')} ${dim(workspaceProfileSummary(workspaceProfile))}\\n`);
-    if (needsDeliveryGate) process.stdout.write(`  ${dim('📋 Contract:')} ${dim(`${taskContract.acceptanceCriteria.length} 项验收标准，验证证据将决定是否交付`)}\\n`);
-  }
-  // Assemble system + user context together so tool schemas, priorities, and
-  // the final budget report are computed against the same provider window.
-  const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, args.prompt, {
-    ...workflow.userContext,
-    contract: taskContract ? formatTaskContract(taskContract) : undefined,
-  }, mcpClient, undefined, needsDeliveryGate, tools, {
-    live: subagentOrchestrator?.branchView() ?? [],
-    hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-  }, sessionId, contextMode);
-  const systemPrompt = assembly.systemPrompt;
-  const userTurn = assembly.userPrompt ?? args.prompt;
-  const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
-  if (budgetDiagnostic) process.stderr.write(`  ${yellow('⚠')} ${dim(budgetDiagnostic)}\\n`);
-  printToolCorrectionHints();
-
   const streamMgr = new StreamManager(chunk => process.stdout.write(chunk), { flushIntervalMs: 16 });
-  streamMgr.start();
-
   const startTime = Date.now();
-  const result = await consumeTurn(harness.run(systemPrompt, userTurn), streamMgr, cliProviderHealContext(args));
+  printToolCorrectionHints();
+  let systemPrompt = '';
+  let needsDeliveryGate = false;
+  let workspaceProfile: WorkspaceProfile | undefined;
+  let result: Awaited<ReturnType<typeof consumeTurn>> = {
+    output: '', messages: [], turnCount: 0, ok: false, ttftMs: null, escalated: false,
+  };
+  let escalationRetried = false;
+  for (;;) {
+    harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+    harness.setContextModeReason(contextModeReason);
+    const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
+    needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
+    const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
+    workspaceProfile = undefined;
+    let taskContract: TaskContract | undefined;
+    if ((needsDeliveryGate || needsIntentProbe) && tools) {
+      workspaceProfile = probeProfile ?? await discoverWorkspace(tools);
+      taskContract = buildTaskContract(args.prompt, workspaceProfile);
+      process.stdout.write(`  ${dim('🔎 Explore:')} ${dim(workspaceProfileSummary(workspaceProfile))}\\n`);
+      if (needsDeliveryGate) process.stdout.write(`  ${dim('📋 Contract:')} ${dim(`${taskContract.acceptanceCriteria.length} 项验收标准，验证证据将决定是否交付`)}\\n`);
+    }
+    // Assemble system + user context together so tool schemas, priorities, and
+    // the final budget report are computed against the same provider window.
+    const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, args.prompt, {
+      ...workflow.userContext,
+      contract: taskContract ? formatTaskContract(taskContract) : undefined,
+    }, mcpClient, undefined, needsDeliveryGate, tools, {
+      live: subagentOrchestrator?.branchView() ?? [],
+      hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
+    }, sessionId, contextMode);
+    systemPrompt = assembly.systemPrompt;
+    const userTurn = assembly.userPrompt ?? args.prompt;
+    const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
+    if (budgetDiagnostic) process.stderr.write(`  ${yellow('⚠')} ${dim(budgetDiagnostic)}\\n`);
+    streamMgr.start();
+    result = await consumeTurn(
+      harness.run(systemPrompt, userTurn),
+      streamMgr,
+      cliProviderHealContext(args),
+      contextMode === 'chat',
+    );
+    if (contextMode === 'chat' && result.escalated && !escalationRetried) {
+      escalationRetried = true;
+      contextMode = 'work';
+      contextModeReason = 'chat-escalation';
+      continue;
+    }
+    break;
+  }
   let ok = result.ok;
   if (needsDeliveryGate && tools) {
     const profile = workspaceProfile ?? await discoverWorkspace(tools);
@@ -1316,43 +1366,63 @@ async function runRepl(args: CliArgs) {
       forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
       hasHistory: messages.length > 0,
     });
-    const contextMode = contextDecision.mode;
+    // P1-4：chat 档模型返回升级标记时，用任务档把同一句请求自动重跑一次，
+    // 不把标记轮的消息并入历史，也不要求用户重发。
+    let contextMode = contextDecision.mode;
+    let contextModeReason = contextDecision.reason;
     const availableInputTokens = resolvePromptBudget(
       promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
     ).availableInputTokens;
-    harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
-    harness.setContextModeReason(contextDecision.reason);
-    const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
-    const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
+    let systemPrompt = '';
+    let needsDeliveryGate = false;
     let workspaceProfile: WorkspaceProfile | undefined;
-    const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
-    let taskContract: TaskContract | undefined;
-    if ((needsDeliveryGate || needsIntentProbe) && tools) {
-      workspaceProfile = await discoverWorkspace(tools);
-      taskContract = buildTaskContract(turnInput, workspaceProfile);
-      process.stdout.write(`  ${dim('🔎 Explore:')} ${dim(workspaceProfileSummary(workspaceProfile))}\\n`);
-      if (needsDeliveryGate) process.stdout.write(`  ${dim('📋 Contract:')} ${dim(`${taskContract.acceptanceCriteria.length} 项验收标准，验证证据将决定是否交付`)}\\n`);
+    let result: Awaited<ReturnType<typeof consumeTurn>> = {
+      output: '', messages: [], turnCount: 0, ok: false, ttftMs: null, escalated: false,
+    };
+    let escalationRetried = false;
+    for (;;) {
+      harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+      harness.setContextModeReason(contextModeReason);
+      const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
+      needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
+      workspaceProfile = undefined;
+      const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
+      let taskContract: TaskContract | undefined;
+      if ((needsDeliveryGate || needsIntentProbe) && tools) {
+        workspaceProfile = await discoverWorkspace(tools);
+        taskContract = buildTaskContract(turnInput, workspaceProfile);
+        process.stdout.write(`  ${dim('🔎 Explore:')} ${dim(workspaceProfileSummary(workspaceProfile))}\\n`);
+        if (needsDeliveryGate) process.stdout.write(`  ${dim('📋 Contract:')} ${dim(`${taskContract.acceptanceCriteria.length} 项验收标准，验证证据将决定是否交付`)}\\n`);
+      }
+      const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, turnInput, {
+        ...workflow.userContext,
+        contract: taskContract ? formatTaskContract(taskContract) : undefined,
+      }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
+        live: subagentOrchestrator?.branchView() ?? [],
+        hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
+      }, sessionId, contextMode);
+      systemPrompt = assembly.systemPrompt;
+      const userTurn = assembly.userPrompt ?? input;
+
+      const historyMessages = contextMode === 'chat'
+        ? projectHistoryForChat(messages, CHAT_HISTORY_BUDGET_TOKENS)
+        : compactedHistory && compactedTranscriptLength === messages.length
+          ? compactedHistory
+          : messages;
+      const events = firstTurn
+        ? harness.run(systemPrompt, userTurn, currentAbort.signal)
+        : harness.continueTurn(systemPrompt, historyMessages, userTurn, currentAbort.signal);
+
+      streamMgr.start();
+      result = await consumeTurn(events, streamMgr, cliProviderHealContext(args), contextMode === 'chat');
+      if (contextMode === 'chat' && result.escalated && !escalationRetried) {
+        escalationRetried = true;
+        contextMode = 'work';
+        contextModeReason = 'chat-escalation';
+        continue;
+      }
+      break;
     }
-    const assembly = await assembleCliPrompt(analysis.mode, args, turnToolsDefs, turnInput, {
-      ...workflow.userContext,
-      contract: taskContract ? formatTaskContract(taskContract) : undefined,
-    }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
-      live: subagentOrchestrator?.branchView() ?? [],
-      hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-    }, sessionId, contextMode);
-    const systemPrompt = assembly.systemPrompt;
-    const userTurn = assembly.userPrompt ?? input;
-
-    const historyMessages = contextMode === 'chat'
-      ? projectHistoryForChat(messages, CHAT_HISTORY_BUDGET_TOKENS)
-      : compactedHistory && compactedTranscriptLength === messages.length
-        ? compactedHistory
-        : messages;
-    const events = firstTurn
-      ? harness.run(systemPrompt, userTurn, currentAbort.signal)
-      : harness.continueTurn(systemPrompt, historyMessages, userTurn, currentAbort.signal);
-
-    const result = await consumeTurn(events, streamMgr, cliProviderHealContext(args));
     let turnOk = result.ok;
     let turnMessages = result.messages;
     if (needsDeliveryGate && tools && !currentAbort.signal.aborted) {

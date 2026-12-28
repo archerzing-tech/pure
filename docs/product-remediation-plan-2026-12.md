@@ -25,7 +25,7 @@
 | 阶段 | 主题 | 状态 | 验收锚 |
 |---|---|---|---|
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
-| P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 进行中（P1-1/P1-2/P1-3 已落） | hello 固定成本不回升 + 误判样本可回放 |
+| P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 未开始 | 压缩轮耗时与 token 可解释；反复压缩有停点 |
 | P3 | 功能面收敛：重资产外置、工具入口合并 | 未开始 | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
@@ -63,7 +63,12 @@
   - 词表拆分并显式标注按误判成本分层：`action`（显式动作/产物创建/英文工作动词）→ `domain`（工程/界面/产品/图表对象及英文对象词）→ `live-domain`（天气/航班/行情等实时领域词）；`matchWorkCueRule` 取首个命中，实际判定行为与拆分前保持一致。
   - 防扩词契约：每条规则携带 `replay` 回放样本 id；回放测试校验每条规则至少绑定一条真实命中且判 work 的样本、id 存在、无全局正则标志，且所有 `work-cue` 样本至少命中一条规则。新增词/分支必须同时绑定回放样本，否则测试失败。
   - 新增两条兜底样本：`WORK_topic_page`（产品对象线索无显式动词）、`WORK_diagram_svg`（图表形态线索）。
-- **P1-4 中间态出口**：chat 档提供只读/轻量工具或一步「切到任务档」，避免用户重发。
+- **P1-4 中间态出口（已落，2026-12-28）**
+  - 轻聊档维持零工具 schema（hello 固定成本不回升），`CHAT_MODE_PROMPT` 改为：确需读写文件/跑命令/工具能力时，只回复升级标记 `<switch_to_task/>`，由宿主自动把同一句请求切到任务档重跑，不再让用户重发。
+  - `contextMode.ts` 新增纯函数/状态机 `detectChatTaskEscalation` / `ChatTaskEscalationFilter`：流式扣住可能是标记的前缀，确认不是后原样放行；命中标记后吞掉本轮标记文本，GUI 与 CLI 共用同一套识别。
+  - GUI：`send()` 的 chat 档流式与终态（含非流式 `finalOutput/messages`）都检测标记；命中时移除标记段、不把标记轮并入 `this.messages`/不落盘，收尾通过 `opts.forceWork` 延后一拍自动重跑原请求（保留用户气泡、`skipUserPersist/skipUserBubble` 不重复入账），观测 reason 记 `chat-escalation`。
+  - CLI：`consumeTurn` chat 档过滤标记并返回 `escalated`；one-shot 与 REPL 在命中后用任务档重跑同一回合（REPL 不把标记轮消息并入历史），`setContextModeReason('chat-escalation')`，只保留最终任务档答复与状态行。
+  - 回退面：标记识别只影响 chat 档；工作档不受影响；若模型不按约定输出标记，行为退回原本的轻聊直接答复，不会产生副作用。
 - 验收：hello 固定成本不高于现状；回放集误判率下降；chat↔work 连续切换时前缀缓存断裂次数可观测。
 
 ### P2 压缩升级
@@ -98,7 +103,8 @@
 - 2026-12-28：P1-1 初版落地（结构化误判回放集 58 条样本 + 英文个人寒暄误判修复）。验证：`bun run typecheck`、`bun run lint:conventions`、`contextModeReplay.test.ts` / `contextMode.test.ts` / `toolUsage.test.ts`。
 - 2026-12-28：P1-2 落地（动态能力工具延迟化 + 工具清单尾部追加稳定排序 + `agent_run.prefix` 前缀指纹 + `bun run report:prefix`）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、定向测试（deferredTools / cliCapabilityTools / prefixStability / promptObservability / HarnessContextMode / promptLayers / PromptAssembler / promptBudgetSnapshot / contextMode* / toolInventory）及全量 `bun test`（6880 pass / 3 skip / 1 fail：`NodeToolAdapter.test.ts` 的 Windows `execute_command` 超时部分输出用例为既有环境失败，与本次改动无关）。`report:prefix` 对现有旧观测输出「486 条缺前缀指纹，按无数据处理」。
 - 2026-12-28：P1-3 落地（`contextMode.ts` 四层判据 + `WORK_CUE_RULES` 按误判成本分层 + 规则绑定回放样本契约；新增 `WORK_topic_page` / `WORK_diagram_svg` 样本）。验证：`bun run typecheck`、`bun test src/shared/__tests__/contextMode.test.ts src/shared/__tests__/contextModeReplay.test.ts`、contextModePrompt/contextModeWiring/HarnessContextMode 定向测试。
-- 下一步：P1-4 中间态出口（chat 档提供只读/轻量工具或一步切任务档，避免用户重发）。
+- 2026-12-28：P1-4 落地（chat 档 `<switch_to_task/>` 升级标记 + 流式过滤器 + GUI/CLI 任务档自动重跑，观测 reason `chat-escalation`；chat 档仍零工具）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、contextMode / contextModePrompt / contextModeWiring / HarnessContextMode / promptLayers 定向测试。
+- P1 阶段完成；下一步进入 P2（P2-1 结构化任务状态优先：确定性维护改动文件/验证证据/未决问题，单独预算，不依赖 LLM 概括）。
 
 ## 五、回退与风险
 

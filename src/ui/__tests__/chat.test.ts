@@ -2431,7 +2431,7 @@ describe('superseded-turn finally teardown', () => {
     // the finally also carries the turn-timing commit (first-token
     // observability) ahead of the teardown calls asserted below, and the
     // auto-continue block + drain-sweep finally after them.
-    const finallyBlock = src.slice(finallyIdx, teardownAnchor + 4200);
+    const finallyBlock = src.slice(finallyIdx, teardownAnchor + 6500);
     // Same teardown set the Interrupted branch runs, inside the finally:
     expect(finallyBlock).toContain('endThinking();');
     expect(finallyBlock).toContain('resolvePendingToolRows(toolCallRefresh, pendingRows, pendingByName);');

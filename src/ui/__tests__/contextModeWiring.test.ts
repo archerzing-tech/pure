@@ -15,6 +15,10 @@ describe('智能上下文切换接线', () => {
   it('GUI chat.ts：按档位切工具/prompt/历史/窗口，轻聊跳过重活与后台压缩', () => {
     expect(chat).toContain('resolveContextMode({');
     expect(chat).toContain('const chatTurn = contextDecision.mode === \'chat\';');
+    // P1-4 中间态出口：chat 档标记升级后用任务档重跑同一句，宿主不要求重发。
+    expect(chat).toContain('new ChatTaskEscalationFilter()');
+    expect(chat).toContain("mode: 'work' as const, reason: 'chat-escalation'");
+    expect(chat).toContain('forceWork: true');
     expect(chat).toContain('const contextBudgetCapTokens = contextBudgetForMode(contextDecision.mode, availableInputTokens);');
     expect(chat).toContain('toolsDefs: chatTurn ? [] : effectiveWorkspace ? undefined : [');
     expect(chat).toContain('contextMode: contextDecision.mode,');
@@ -29,11 +33,14 @@ describe('智能上下文切换接线', () => {
 
   it('CLI cliRepl.ts：每回合 setContextMode，chat 早退不读惯例/不起探针，历史投影', () => {
     expect(cliRepl).toContain('harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));');
-    expect(cliRepl).toContain('harness.setContextModeReason(contextDecision.reason);');
+    expect(cliRepl).toContain('harness.setContextModeReason(contextModeReason);');
+    expect(cliRepl).toContain("contextModeReason = 'chat-escalation';");
+    expect(cliRepl).toContain('ChatTaskEscalationFilter');
+    expect(cliRepl).toContain("if (contextMode === 'chat' && result.escalated && !escalationRetried)");
     expect(cliRepl).toContain("if (contextMode === 'chat') {");
     expect(cliRepl).toContain("contextMode: 'chat',");
     expect(cliRepl).toContain('projectHistoryForChat(messages, CHAT_HISTORY_BUDGET_TOKENS)');
-    expect(cliRepl).toContain('const needsDeliveryGate = contextMode !== \'chat\' && !!tools && workflow.needsDeliveryGate;');
+    expect(cliRepl).toContain('needsDeliveryGate = contextMode !== \'chat\' && !!tools && workflow.needsDeliveryGate;');
     expect(cliRepl).toContain("if (contextMode !== 'chat') {");
   });
 

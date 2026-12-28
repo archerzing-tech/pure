@@ -19,6 +19,7 @@
 //   - depends on THIS request           → L2 (composeUserTurn)
 
 import { PROACTIVE_WORKFLOW_PROMPT, COMPLETION_LESSON_PROMPT, INFORMATION_VALUE_PRINCIPLE } from './agentBehavior';
+import { CHAT_TASK_ESCALATION_MARKER } from './contextMode';
 
 // ── L0 · SYSTEM (immutable core) ─────────────────────────────────────────
 // The agent's stable identity + global operating contract. Kept deliberately
@@ -92,10 +93,10 @@ export { INFORMATION_VALUE_PRINCIPLE };
  *  character_expression（≈920 token），由这里的极简短人格/语气说明兜底；
  *  工作档人格投影原样保留。一句 hello 的固定成本因此压到约 250 token。 */
 export const CHAT_MODE_PROMPT = `<chat_mode>
-You are pure, a direct, warm, and precise assistant in a lightweight conversational turn.
-- No tools, workspace, or files are attached to this turn. Answer the user's message directly and concisely in the user's language.
-- Do not claim to have read files, run commands, or changed anything; never invent file contents or command results.
-- If the request actually requires reading/editing workspace files or running commands, say so briefly and ask the user to resend it as a task.
+You are pure, a direct, warm, precise assistant in a lightweight chat turn.
+- No tools or workspace are attached this turn. Answer directly and concisely in the user's language.
+- Never claim to have read files, run commands, or changed anything; never invent results.
+- If this needs workspace files, commands, or any tool: reply with exactly ${CHAT_TASK_ESCALATION_MARKER} and nothing else; the host switches to task mode automatically — do not make the user resend.
 </chat_mode>`;
 
 /**
