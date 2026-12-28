@@ -1,5 +1,5 @@
 // scripts/workbuddy-hy4-bridge.mjs
-// 把本机 WorkBuddy 自带的 hy4flash-free 免费模型暴露成 OpenAI 兼容端点，
+// 把本机 WorkBuddy 自带的 hy4flash-free / hy4.1-flash 免费模型暴露成 OpenAI 兼容端点，
 // 让 Pure 以普通自定义 provider 的方式直接接线使用。
 //
 // 为什么直连上游而不是走 WBIPC 的 wb.request/http.fetch：
@@ -30,16 +30,17 @@ const HOME = os.homedir();
 const ELECTRON = process.env.WORKBUDDY_ELECTRON
   || '/Applications/WorkBuddy.app/Contents/MacOS/Electron';
 const AUTH_FILE = path.join(HOME, '.workbuddy', 'auth', 'workbuddy-desktop.info');
-const UPSTREAM_MODEL = 'hy4flash-free';
-const PUBLIC_MODEL = 'hy4-flash-free';
-const ALIASES = new Set([
-  PUBLIC_MODEL,
-  UPSTREAM_MODEL,
-  'hy4-flash',
-  'hy4flash',
-  'hy4free',
-  'hy4-flash-free-trial',
+const ALIASES = new Map([
+  ['hy4-flash-free', 'hy4flash-free'],
+  ['hy4.1-flash-free', 'hy4.1-flash'],
+  ['hy4flash-free', 'hy4flash-free'],
+  ['hy4.1-flash', 'hy4.1-flash'],
+  ['hy4-flash', 'hy4flash-free'],
+  ['hy4flash', 'hy4flash-free'],
+  ['hy4free', 'hy4flash-free'],
+  ['hy4-flash-free-trial', 'hy4flash-free'],
 ]);
+const PUBLIC_MODELS = ['hy4-flash-free', 'hy4.1-flash-free'];
 const MAX_BODY_BYTES = 24 * 1024 * 1024;
 
 function log(...args) {
@@ -280,7 +281,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
     try {
       const s = readSession();
-      sendJson(res, 200, { ok: true, provider: 'workbuddy', model: PUBLIC_MODEL, uid: s.uid, origin: s.origin });
+      sendJson(res, 200, { ok: true, provider: 'workbuddy', models: PUBLIC_MODELS, uid: s.uid, origin: s.origin });
     } catch (err) {
       sendJson(res, 503, { ok: false, error: err.message });
     }
@@ -289,7 +290,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
     sendJson(res, 200, {
       object: 'list',
-      data: [{ id: PUBLIC_MODEL, object: 'model', created: 0, owned_by: 'workbuddy' }],
+      data: PUBLIC_MODELS.map((id) => ({ id, object: 'model', created: 0, owned_by: 'workbuddy' })),
     });
     return;
   }
@@ -305,16 +306,17 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 400, { error: { message: err.message, type: 'invalid_request_error' } });
     return;
   }
-  const requestedModel = typeof requested.model === 'string' ? requested.model.trim() : PUBLIC_MODEL;
-  if (!ALIASES.has(requestedModel)) {
+  const requestedModel = typeof requested.model === 'string' ? requested.model.trim() : PUBLIC_MODELS[0];
+  const upstreamModel = ALIASES.get(requestedModel);
+  if (!upstreamModel) {
     sendJson(res, 400, {
-      error: { message: `unsupported model: ${requestedModel} (only ${PUBLIC_MODEL})`, type: 'invalid_request_error' },
+      error: { message: `unsupported model: ${requestedModel} (available: ${PUBLIC_MODELS.join(', ')})`, type: 'invalid_request_error' },
     });
     return;
   }
 
   // 上游只支持流式；非流式请求在桥内聚合 SSE 后一次性返回。
-  const upstreamBody = { ...requested, model: UPSTREAM_MODEL, stream: true };
+  const upstreamBody = { ...requested, model: upstreamModel, stream: true };
   if (upstreamBody.stream_options === undefined) {
     upstreamBody.stream_options = { include_usage: true };
   }
@@ -398,5 +400,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log(`listening on http://${HOST}:${PORT}/v1 (model ${PUBLIC_MODEL} -> WorkBuddy ${UPSTREAM_MODEL}, direct HTTPS)`);
+  log(`listening on http://${HOST}:${PORT}/v1 (models ${PUBLIC_MODELS.join(', ')} -> WorkBuddy, direct HTTPS)`);
 });
