@@ -807,9 +807,11 @@ describe('detectInvestigationTask（2026-11-26 行为对拍落地刀）', () => 
     expect(INVESTIGATION_PROMPT).toContain('app.asar');
     expect(INVESTIGATION_PROMPT).toContain('OFFICIAL channel');
     expect(INVESTIGATION_PROMPT).toContain('do NOT extract');
-    // 桌面应用智能 P0：调研提示词接入 app_probe / binary_query 引用。
-    expect(INVESTIGATION_PROMPT).toContain('app_probe');
-    expect(INVESTIGATION_PROMPT).toContain('binary_query');
+    // P3-1：调研提示词不再把桌面逆向工具当默认常驻指令，只指向显式技能与可选工具包。
+    expect(INVESTIGATION_PROMPT).toContain('desktop-app-extension');
+    expect(INVESTIGATION_PROMPT).toContain('PURE_DESKTOP_APP_TOOLKIT=1');
+    expect(INVESTIGATION_PROMPT).not.toContain('app_probe');
+    expect(INVESTIGATION_PROMPT).not.toContain('binary_query');
   });
 });
 
@@ -830,11 +832,13 @@ describe('detectDesktopAppExtensionTask（设计稿 §4.5 请求闸门）', () =
 
   it('DESKTOP_APP_EXTENSION_PROMPT carries the workflow and safety anchors', () => {
     expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('desktop-app-extension');
-    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_probe');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('PURE_DESKTOP_APP_TOOLKIT=1');
     expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('T0 external');
-    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_copy');
-    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('app_verify');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('optional toolkit');
     expect(DESKTOP_APP_EXTENSION_PROMPT).toContain('Never modify the installed app');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).not.toContain('app_probe');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).not.toContain('app_copy');
+    expect(DESKTOP_APP_EXTENSION_PROMPT).not.toContain('app_verify');
     expect(estimatePromptTokens(DESKTOP_APP_EXTENSION_PROMPT)).toBeLessThanOrEqual(420);
   });
 });

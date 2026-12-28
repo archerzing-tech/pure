@@ -333,7 +333,7 @@ export const DOCUMENT_REVISION_PROMPT = `Document revision protocol for this req
 
 export const INVESTIGATION_PROMPT = `Investigation protocol for this request (analyzing a third-party app/service):
 - Look at the object RUNNING first: if it is a launchable app, launch it and read its UI/menus — form and purpose are visible in seconds, while file-digging blind costs minutes.
-- For an installed desktop app (.app/.exe/install dir/process), call \`app_probe\` (discover_tools) first: it returns form evidence with confidence, resources, config/data dirs, and an AppMap path; use \`binary_query\` for targeted plist/codesign/symbols/imports/strings/asar queries instead of dumping raw tool output into the conversation.
+- For an installed desktop app (.app/.exe/install dir/process), check whether the \`desktop-app-extension\` skill is available and read its SKILL.md first. Its optional desktop-app toolkit is opt-in (PURE_DESKTOP_APP_TOOLKIT=1) and absent from the default tool catalog; without it, inspect with read_file / execute_command and keep raw output on disk instead of dumping it into the conversation.
 - Identify the stack before choosing tools: Electron → Resources/app.asar is unpackable (npx @electron/asar extract) and greppable; Tauri → front-end assets; native binary → strings + network capture. Match the data source to the stack: install dir AND the per-user data dir (e.g. ~/Library/Application Support/<app>).
 - For endpoint/credential targets: grep domains and auth headers in the unpacked source; then prefer the OFFICIAL channel — vendor's API-key page, open-source repo, official CLI — before anything else.
 - Boundary: do NOT extract or repurpose internal credentials/tokens to bypass a vendor's terms; if the capability exists only behind the vendor's own auth, say so and point to the official path.
@@ -358,11 +358,11 @@ export function detectDesktopAppExtensionTask(prompt: string): boolean {
 }
 
 export const DESKTOP_APP_EXTENSION_PROMPT = `Desktop app extension protocol (understanding or changing an installed/compiled app):
-- If the \`desktop-app-extension\` skill is listed, read its SKILL.md first; otherwise follow the same order below.
-- Activate tools via \`discover_tools\` ("desktop app probe binary ui runtime copy verify"): start with \`app_probe\` (path or process) before full \`strings\`; it writes an AppMap under \`~/.pure/appmap/<slug>/\` with form evidence + confidence, resources, config/data dirs and next probes. When form is \`unknown\` or confidence is low, say evidence is insufficient instead of guessing.
-- Understand before changing: targeted \`binary_query\` (plist/codesign/symbols/imports/strings/asar/functions/xrefs/decompile; .NET/Java decompile routes via ilspycmd/jadx when installed), \`desktop_ui_map\` for UI entries, \`app_runtime_probe\` for processes/ports/config changes. Large output stays on disk; read only slices.
+- If the \`desktop-app-extension\` skill is listed, read its SKILL.md first; it is the entry point for this workflow.
+- The desktop-app toolkit (probes, targeted binary queries, UI/runtime maps, working-copy verify and rollback) is an optional toolkit: it is absent from the default tool catalog and activates only when the user opts in with PURE_DESKTOP_APP_TOOLKIT=1 (then find its tools via discover_tools). Without it, inspect with read_file / execute_command and keep large output on disk; read only slices.
+- Understand before changing: start with stack/form evidence and confidence, then targeted static/dynamic inspection. When evidence is insufficient, say so instead of guessing.
 - Pick the least invasive seam: T0 external (UI automation / URL scheme / config / CLI) → T1 resources on a copy → T2 runtime hook → T3 binary patch → T4 no feasible seam. T2/T3 need explicit user confirmation; stop on packer/DRM/auth protection and say so.
-- Never modify the installed app: \`app_copy\` into \`~/.pure/appmap/<slug>/work/\` (snapshot + rollback script), edit only \`copyPath\`, then \`app_verify\` (original-behavior smoke + new-capability assertions, auto-rollback on smoke failure) and \`app_rollback\` when cleaning up. Report what changed, verification results, unverified risks (signing/TCC/update) and rollback steps.`;
+- Never modify the installed app: work only on a copy under \`~/.pure/appmap/<slug>/work/\` with a snapshot and rollback path; verify original-behavior smoke checks plus new-capability assertions, auto-rollback on smoke failure, then report what changed, verification results, unverified risks (signing/TCC/update) and rollback steps.`;
 
 /** SVG 输出规范 — identical in GUI and CLI (shared, not duplicated). The GUI
  * renders fenced ```svg blocks inline as the PICTURE (single images full

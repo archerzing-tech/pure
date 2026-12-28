@@ -110,6 +110,8 @@ describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
     // desktop_ui_map / app_runtime_probe / app_copy / app_verify / app_rollback），
     // 这份上下文按 BUILT_IN_TOOL_DEFS 全量估算，实测 14776；这些工具经 discover_tools
     // 延迟激活、不占常驻清单，但仍计入目录体积，故按实测 +7% 余量重定上限 15800。
+    // P3-1（2026-12-28）把这 7 个工具移出默认目录、改为显式可选工具包，默认估算会
+    // 进一步下降；上限保留不抬高，锁住「只降不升」。
     // 工具 schema 是首轮真正的大头，所以它单独有上限。
     expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 15800);
   });

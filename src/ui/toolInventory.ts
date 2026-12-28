@@ -5,6 +5,7 @@
 // never drift apart: both import isToolEnabled from this module.
 
 import { BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, isPublicToolName } from '../shared/toolDefs';
+import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../shared/desktopAppToolkit';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { imageGenEnabled } from '../shared/providers';
 import { isWebSearchLike } from './toolRow';
@@ -108,7 +109,8 @@ function availableWithoutWorkspace(name: string): boolean {
 export function listToolInventory(config: PureConfig, opts: { hasWorkspace: boolean }): ToolInventoryGroup[] {
   const imageGen = imageGenEnabled(config.customProviders, config.provider, config.model);
   const descriptions = new Map<string, string>();
-  for (const def of [...BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, ...DYNAMIC_CAPABILITY_TOOL_DEFS]) {
+  const optionalToolkitDefs = desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : [];
+  for (const def of [...BUILT_IN_TOOL_DEFS, ...optionalToolkitDefs, IMAGE_GEN_TOOL_DEF, ...DYNAMIC_CAPABILITY_TOOL_DEFS]) {
     // Mirror the adapters' model-visibility filter: legacy-hidden aliases
     // (web_search / web_fetch) still execute for replayed sessions but never
     // appear in model tool lists, so they must not show up as available here.

@@ -27,7 +27,7 @@
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
-| P3 | 功能面收敛：重资产外置、工具入口合并 | 未开始 | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
+| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
 ## 三、分阶段施工单
@@ -99,7 +99,11 @@
 
 ### P3 功能面收敛
 
-- **P3-1 桌面逆向/扩展工具链**：保留能力但从默认工具目录/常驻说明中移出，改为显式技能或可选工具包；核心仓只保留调用入口与权限边界。
+- **P3-1 桌面逆向/扩展工具链（已落，2026-12-28）**：
+  - 新增 `src/shared/desktopAppToolkit.ts`：7 个桌面应用工具 schema 从 `BUILT_IN_TOOL_DEFS` 移出，放入显式可选工具包；`PURE_DESKTOP_APP_TOOLKIT=1` 开启后才由 `ToolRegistry` 注册并进入 `discover_tools` 目录，默认不注册、不占默认工具目录。执行面与权限标签（`ToolRegistry` 的 `TOOL_TAGS`、两端适配器实现、`TOOL_METADATA`）保留在核心。
+  - 默认提示词收紧：`INVESTIGATION_PROMPT` / `DESKTOP_APP_EXTENSION_PROMPT` 不再直接教模型调用 `app_probe` / `binary_query` / `app_copy` 等默认目录外工具，改为指向 `desktop-app-extension` 技能与显式开关；技能文本同步注明工具包 opt-in 与无工具时的普通文件/命令检查回退。
+  - 适配器/设置清单（Node、Tauri、toolInventory）同样只在开关开启时包含这套工具 schema。
+  - 验收：单测覆盖默认目录不含、公开集/权限表保留、开启后只经 discover 激活且常驻前缀不变（`desktopAppToolkit.test.ts`）；提示词契约与预算测试同步。
 - **P3-2 富呈现能力**：Lottie/WebP/图表 DSL/地图/PlantUML/HTML 卡等改为可安装表现包或技能，核心保留基础 Markdown/文件卡。
 - **P3-3 自进化/睡眠反思**：默认常驻反思降为 opt-in；保留记忆健康分与归因/回滚，默认路径先保证可审计技能沉淀。
 - **P3-4 环境适配层**：WorkBuddy 桥/GitHub 加速/网络路由按环境开关打包，不侵入核心运行时主路径。
@@ -127,6 +131,8 @@
 - 2026-12-28：P2-3 落地（已驱逐历史回取：`evictedHistory.ts` 有界只读归档 + 常驻 `recall_history` 工具，ContextEngine 归档驱逐消息/L1 清空原文/摘要快照，CodingAgent 与 CLI 接线）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、`evictedHistory.test.ts`、`historyRecallTool.test.ts`、`ContextEngine.test.ts`、`deferredTools.test.ts`、`promptBudgetSnapshot.test.ts`、`contextModePrompt.test.ts`、`HarnessContextMode.test.ts`。
 - 2026-12-28：P2-4 落地（thrash 保护：连续 2 次自动压缩无净收益后停手并带 `thrashStopped/thrashDisclosure`，`thrashProtection:false` 或 `PURE_COMPACTION_THRASH_GUARD=0` 回退，force 不受短路且收益清零状态；有效窗口水位可用 `PURE_WORK_CONTEXT_BUDGET_TOKENS` / `PURE_CHAT_CONTEXT_BUDGET_TOKENS` 显式覆盖，默认维持 96k / 8k）。验证：`bun run typecheck`、`ContextEngine.test.ts`、`contextMode.test.ts`、`contextModePrompt.test.ts`、`contextModeWiring.test.ts`。
 - 2026-12-28：P2-5 落地（W-1 记忆复注收紧：`memoryReinjection.ts` 纯函数识别压缩历史并把 `<session_memory>` 复注压成 ≤1500 字符精简摘要，保留关键条目与 `<adaptive_context>`；Harness continueTurn/run 恢复路径不再整块 7K 重注，已有记忆块时不重复注入）。验证：`bun run typecheck`、`memoryReinjection.test.ts`、`Harness.test.ts`。
+- P2 阶段完成；进入 P3（P3-1 先行）。
+- 2026-12-28：P3-1 落地（桌面逆向/扩展工具链外置为可选工具包：7 个 schema 迁至 `desktopAppToolkit.ts`，默认工具目录不注册不发现，`PURE_DESKTOP_APP_TOOLKIT=1` 开启后经 discover 激活；默认提示词与技能文本改为指向显式技能/开关）。验证：`bun run typecheck`、`desktopAppToolkit.test.ts`、`toolDefs.test.ts`、`deferredTools.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`toolInventory.test.ts`。
 
 ## 五、回退与风险
 

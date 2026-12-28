@@ -8,6 +8,7 @@ import { homeDir, join as joinPath } from '@tauri-apps/api/path';
 import { channelHasHttpVerify, parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
 import type { Channel } from '@tauri-apps/api/core';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA, isPublicToolName } from '../shared/toolDefs';
+import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../shared/desktopAppToolkit';
 import { runGitTool, type GitToolName } from '../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../tools/impl/browser';
 import { runAppProbeTool, runBinaryQueryTool, type AppIntelOutcome } from '../tools/impl/appProbe';
@@ -65,7 +66,11 @@ import { BROWSER_UA } from '../shared/platformUa';
 
 type AppIntelToolName = 'app_probe' | 'binary_query' | 'desktop_ui_map' | 'app_runtime_probe' | 'app_copy' | 'app_verify' | 'app_rollback';
 
-const TOOL_DEFINITIONS: ToolDefinition[] = [...BUILT_IN_TOOL_DEFS, ...DYNAMIC_CAPABILITY_TOOL_DEFS];
+const TOOL_DEFINITIONS: ToolDefinition[] = [
+  ...BUILT_IN_TOOL_DEFS,
+  ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
+  ...DYNAMIC_CAPABILITY_TOOL_DEFS,
+];
 
 /** Web-only subset of TOOL_DEFINITIONS — exported so chat.ts can pin this
  * exact list as the LLM-visible toolsDef in plain-chat mode without

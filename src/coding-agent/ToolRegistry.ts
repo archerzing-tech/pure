@@ -13,6 +13,7 @@ import type { PermissionManager } from './PermissionManager';
 import { REQUEST_PLAN_TOOL_NAME, REQUEST_PLAN_TIMEOUT_MS, type PlanControl } from './planControlTool';
 import { ASK_USER_TOOL_NAME, PRESENT_OPTIONS_TOOL_NAME, ASK_USER_TIMEOUT_MS, type UserInteractionPort } from './interactionTool';
 import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES, MERGE_BRANCH_TOOL_NAME, isPublicToolName } from '../shared/toolDefs';
+import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled, type DesktopAppToolName } from '../shared/desktopAppToolkit';
 import { isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { safeParseArgs } from '../shared/format';
 import { formatErrorLine, buildToolErrorEntry } from '../shared/errorLog';
@@ -60,7 +61,7 @@ export const Tags = {
 // Keyed by the exact tool-name union from BUILT_IN_TOOL_DEFS (`as const` in
 // toolDefs.ts): adding a tool there without a permission mapping here is a
 // compile error, so a new tool can never silently run un-gated.
-type BuiltinToolName = (typeof BUILT_IN_TOOL_DEFS)[number]['name'];
+type BuiltinToolName = (typeof BUILT_IN_TOOL_DEFS)[number]['name'] | DesktopAppToolName;
 
 const TOOL_TAGS: Record<BuiltinToolName, { tags: string[]; riskLevel?: 'low' | 'medium' | 'high' }> = {
   read_file: { tags: [Tags.FS, Tags.READ], riskLevel: 'low' },
@@ -142,6 +143,12 @@ export const BUILT_IN_TOOLS: readonly TaggedTool[] = Object.freeze(
   BUILT_IN_TOOL_DEFS.map((def) => ({ ...def, ...TOOL_TAGS[def.name] })),
 );
 
+/** P3-1：桌面逆向/扩展工具包只在显式开关开启时进入注册表；默认目录不含它。 */
+function desktopAppTools(): TaggedTool[] {
+  if (!desktopAppToolkitEnabled()) return [];
+  return DESKTOP_APP_TOOL_DEFS.map((def) => ({ ...def, ...TOOL_TAGS[def.name as DesktopAppToolName] }));
+}
+
 // ── ToolRegistry ──
 
 /** Return true for shell commands that mutate Git repository state. */
@@ -150,7 +157,7 @@ export function isGitMutationCommand(command: string): boolean {
 }
 
 export class ToolRegistry implements ToolAdapter {
-  private tools: TaggedTool[] = [...BUILT_IN_TOOLS];
+  private tools: TaggedTool[] = [...BUILT_IN_TOOLS, ...desktopAppTools()];
   // 工具 deferred 化（框架改革三期）：discover_tools 激活过的长尾/MCP 工具
   // 名单。激活是会话级决定——一旦搜出过，后续请求的 tools 数组持续携带，
   // 模型不必每次用前重搜。

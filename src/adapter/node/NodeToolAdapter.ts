@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition } from '../../shared/types';
 import type { BranchRawRead } from '../../shared/branchOverlayPort';
 import { BUILT_IN_TOOL_DEFS, TOOL_METADATA } from '../../shared/toolDefs';
+import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../../shared/desktopAppToolkit';
 import { runGitTool, type GitToolName } from '../../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../../tools/impl/browser';
 import { runAppProbeTool, runBinaryQueryTool, type AppIntelOutcome } from '../../tools/impl/appProbe';
@@ -360,7 +361,10 @@ export class NodeToolAdapter implements ToolAdapter {
     }
   }
 
-  private tools: ToolDefinition[] = [...BUILT_IN_TOOL_DEFS];
+  private tools: ToolDefinition[] = [
+    ...BUILT_IN_TOOL_DEFS,
+    ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
+  ];
 
   constructor(config: NodeToolConfig) {
     this.workspaceGiven = config.workspace.trim().length > 0;
