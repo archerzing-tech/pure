@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.0
+
+**新增桌面应用智能：只读侦察、动态观测、副本验证闭环，以及 .NET/Java 只读反编译与 Ghidra 回退**
+
+新增桌面应用智能工具链（`app_probe` / `app_runtime` / `app_extend`）：只读识别已安装应用形态（Electron/Tauri/.NET/Java/Unity/Flutter/Qt 等）、清单、扩展缝与 AppMap 缓存；运行态观测窗口、交互节点与截图；扩展前在 `~/.pure/appmap/<slug>/work/` 副本里做 T2/T3 修改并保留快照与回滚脚本。给已编译应用加能力时先侦察再改的请求闸门接入提示词；配套桌面应用扩展 skill 与设计/模板文档。对话流不再显示「已附仓库骨架图」探索卡片，骨架图只继续注入环境事实。
+
+`binary_query` 深度查询接入 Ghidra headless 回退，并补齐 `.dll`/`.exe`（ilspycmd）与 `.jar`/`.class`/`.apk`/`.dex`/`.aar`（jadx）只读反编译：类型列表、单类型反编译、原始输出落 AppMap probes/、selector 白名单校验与工具缺席时的诚实降级。修复外部命令经管道截行时退出码被 `head` 覆盖导致的失败误报，以及 `.exe` 的 nm 报错被当成符号列表；Tauri 的 `save_artifact` 允许 appmap 空占位，修复 GUI 下 Java 反编译无法分配输出路径。LLM 额外请求体配置改为独立 JSON 代码编辑器卡片。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`verify:app-extension` / `verify:app-deep` / `verify:app-managed`、`appProbe` 定向单测通过；重建替换本机 `/Applications/pure.app` 后，在 GUI 用自编 `.dll`/`.jar` 与假 `ilspycmd`/`jadx` 验证 `.NET` 类型列表/反编译与 Java 反编译成功，并确认仓库骨架图卡片不再出现。
+
 ## v4.14.5
 
 **长任务复测修复：压缩后不丢回合、冷缓存压缩不抖动、工作后续请求不再误判轻聊，并补齐验证脚本反馈与反思用量分账**
