@@ -89,6 +89,8 @@ export interface CodingAgentConfig {
   /** 智能上下文档位（2026-12-26）：chat 轻聊档不带工具、不检索记忆、窗口
    *  夹到轻聊预算；缺省 work。 */
   contextMode?: ContextMode;
+  /** 本轮档位判定 reason（随 AgentRunObservation 落盘，供误判回放）。 */
+  contextModeReason?: string;
   /** 当前档位的有效窗口封顶（宿主用 contextBudgetForMode 算出）。 */
   contextBudgetCapTokens?: number;
   /** Optional local trace collector shared by prompt assembly and Harness runs. */
@@ -258,6 +260,7 @@ export class CodingAgent {
       failureHistory: config.failureHistory,
       rehydration: config.rehydration,
       cacheWindowKey: config.sessionId,
+      onSummaryUsage: (usage) => config.onAuxUsage?.('compaction', usage),
     });
     this.verifier = config.verifier ?? plumbing.verifier;
     this.hooks = config.hooks ?? plumbing.hooks;
@@ -411,7 +414,7 @@ export class CodingAgent {
     // parentToolsDefsProvider, so a subagent cannot spawn a subagent (P0 keeps
     // delegation single-level).
     const modelToolsDefs = (): ToolDefinition[] => sanitizeToolDefs([
-      ...this.toolRegistry.getTools(),
+      ...this.toolRegistry.getResidentTools(),
       ...this.toolRegistry.getSubagentTools(),
       // 分支控制工具（stop_branch）条件追加：有在飞委派支时才可见。
       ...this.subagentOrchestrator.branchControlToolDefs(),
@@ -421,6 +424,9 @@ export class CodingAgent {
       // ask_user 只在宿主注入了交互端口时在场；CLI / 通道没有卡片可画，
       // 清单里不出现，避免模型调用一个注定失败的交互工具。
       ...(config.userInteraction?.defs() ?? []),
+      // P1-2：discover_tools 激活的 deferred 工具永远排在清单最尾部，激活
+      // 一项不改变前面任何工具的位置（provider 前缀缓存不被插入打断）。
+      ...this.toolRegistry.getActivatedDeferredTools(),
     ]);
     this.harness = new Harness({
       sessionId: config.sessionId,
@@ -442,6 +448,7 @@ export class CodingAgent {
       promptAssembler: promptCompiler,
       promptBudget: config.promptBudget,
       contextMode: config.contextMode,
+      contextModeReason: config.contextModeReason,
       contextBudgetCapTokens: config.contextBudgetCapTokens,
       observability: config.observability,
       contextEngine,

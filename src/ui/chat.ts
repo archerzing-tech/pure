@@ -3170,6 +3170,7 @@ export class ChatController {
       maxTokens,
       rehydration: this.contextRehydration(),
       cacheWindowKey: this.sessionId,
+      onSummaryUsage: (usage) => this.recordAuxUsage('compaction', usage),
     });
     contextEngine.setBudgetCap?.(maxTokens);
     contextEngine.configureBudget?.(maxTokens);
@@ -3182,6 +3183,10 @@ export class ChatController {
       this.preCompactMessageCount = messages.length;
       // 分区指针引用的旧全量拷贝可能已被压缩掉——忘账，下一回合全量重发。
       this.worldState.reset();
+      this.recordCompaction('manual', {
+        evictedMessages: result.evictedMessages,
+        netSavedTokens: result.netSavedTokens,
+      });
     }
     return result;
   }
@@ -3465,7 +3470,7 @@ export class ChatController {
   /** 后台辅助调用记账（2026-12-26 backlog 5）：反思/旁答的调用次数与 token
    *  单独成账，不进主回合 usage——用来确认轻档适配器是否真的按预期生效，
    *  以及长思考有没有在后台调用里抬头。 */
-  private recordAuxUsage(kind: 'reflect' | 'sideAnswer', usage?: TokenUsage): void {
+  private recordAuxUsage(kind: 'reflect' | 'sideAnswer' | 'compaction', usage?: TokenUsage): void {
     const calls = this.sessionStats.auxCalls ?? (this.sessionStats.auxCalls = {});
     calls[kind] = (calls[kind] ?? 0) + 1;
     if (usage) {
@@ -3537,12 +3542,22 @@ export class ChatController {
 
   /** 压缩埋点（2026-12）：压缩是缓存前缀最大的破坏源，次数必须落进
    *  sessionStats（stats.json），与同一份 usage 里的命中率同屏可比。
-   *  只在压缩真发生（引擎 done 事件 / idle 预压实改动了窗口）时调用。 */
-  private recordCompaction(reason?: string): void {
+   *  只在压缩真发生（引擎 done 事件 / idle 预压实改动了窗口）时调用。
+   *  压缩收益（净 token / 驱逐消息数）与摘要成本（auxCalls/auxUsage 的
+   *  `compaction` 栏）同账，回答「这次压得值不值」。 */
+  private recordCompaction(reason?: string, outcome?: { evictedMessages?: number; netSavedTokens?: number }): void {
     this.sessionStats.compactions = (this.sessionStats.compactions ?? 0) + 1;
     if (reason) {
       const reasons = this.sessionStats.compactionReasons ?? (this.sessionStats.compactionReasons = {});
       reasons[reason] = (reasons[reason] ?? 0) + 1;
+    }
+    if (outcome) {
+      if (typeof outcome.evictedMessages === 'number' && Number.isFinite(outcome.evictedMessages) && outcome.evictedMessages > 0) {
+        this.sessionStats.compactionEvictedMessages = (this.sessionStats.compactionEvictedMessages ?? 0) + Math.floor(outcome.evictedMessages);
+      }
+      if (typeof outcome.netSavedTokens === 'number' && Number.isFinite(outcome.netSavedTokens)) {
+        this.sessionStats.compactionSavedTokens = (this.sessionStats.compactionSavedTokens ?? 0) + Math.trunc(outcome.netSavedTokens);
+      }
     }
     this.persistStats();
   }
@@ -6431,6 +6446,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           PRESENT_OPTIONS_TOOL_DEF,
         ],
         contextMode: contextDecision.mode,
+        contextModeReason: contextDecision.reason,
         contextBudgetCapTokens,
         budget: DEFAULT_BUDGET,
         // P3-3 — 同一执行池内在飞读上限（Settings 尚无输入行，
@@ -7690,7 +7706,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       const finalPromptTools = chatTurn
         ? []
         : effectiveWorkspace
-          ? [...codingAgent.toolRegistry.getTools(), ...codingAgent.toolRegistry.getSubagentTools()]
+          ? [
+              ...codingAgent.toolRegistry.getResidentTools(),
+              ...codingAgent.toolRegistry.getSubagentTools(),
+              ...codingAgent.toolRegistry.getActivatedDeferredTools(),
+            ]
           : promptTools;
       // App skills (~/.pure/skills, installed by the capability-gap protocol)
       // join the enabled Skill Hub skills in the system prompt. TTL-cached: a
@@ -8057,7 +8077,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 埋点：done 只在窗口真被改写后发出（消息数组换了引用），这里
               // 是主动预压缩与被动压缩两条路的共同落点。idle 预压缩不走
               // 引擎事件，单独在 scheduleBackgroundPreCompaction 里记。
-              this.recordCompaction(event.payload.reason);
+              this.recordCompaction(event.payload.reason, {
+                evictedMessages: event.payload.evictedMessages,
+                netSavedTokens: event.payload.netSavedTokens,
+              });
               this.noteTurnCompaction(turnTiming, event.payload.reason);
             }
             break;
@@ -10253,7 +10276,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 淘汰过历史（evictedMessages>0）就让分区指针全部失效——指针引用的
       // 全量拷贝可能正好在被淘汰的那段里。
       if (compaction.evictedMessages > 0) this.worldState.reset();
-      if (compaction.messages !== compactionInput) this.recordCompaction(schedule.reason);
+      if (compaction.messages !== compactionInput) {
+        this.recordCompaction(schedule.reason, {
+          evictedMessages: compaction.evictedMessages,
+          netSavedTokens: compaction.netSavedTokens,
+        });
+      }
       return true;
     } catch {
       return true;
@@ -10545,6 +10573,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           llm: createLLMAdapter(cfg),
           rehydration: this.contextRehydration(),
           cacheWindowKey: this.sessionId,
+          onSummaryUsage: (usage) => this.recordAuxUsage('compaction', usage),
         }),
         placeholderSystem,
         transcriptMessages,
@@ -10632,7 +10661,12 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // 指针引用的全量拷贝可能正好在被淘汰的那段里。
               if (compaction.evictedMessages > 0) this.worldState.reset();
               // idle 预压缩不走引擎的 ContextCompactRetry，改动同样要计数。
-              if (compaction.messages !== compactionInput) this.recordCompaction(schedule?.reason ?? 'idle');
+              if (compaction.messages !== compactionInput) {
+                this.recordCompaction(schedule?.reason ?? 'idle', {
+                  evictedMessages: compaction.evictedMessages,
+                  netSavedTokens: compaction.netSavedTokens,
+                });
+              }
             }
           } catch {
             // Background pre-compaction must never break the session.

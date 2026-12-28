@@ -244,7 +244,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'discover_tools',
-    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table carries the everyday loop; the long tail (git family, deep research, document writers, network diagnostics, package sources, browser automation & screenshots) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Use it when the job matches one of those (e.g. "git commit", "docx", "diagnose network") or mentions an MCP tool name. Returns each match\'s full schema; matches are immediately callable for the rest of the session.',
+    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table carries the everyday loop; the long tail (git family, deep research, document writers, network diagnostics, package sources, browser automation & screenshots), the capability tools (agent skill search/install, MCP server search/connect/register, channel setup, desktop control & pure window instances) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Use it when the job matches one of those (e.g. "git commit", "docx", "diagnose network", "install skill", "mcp server", "configure channel") or names a capability/MCP tool. Returns each match\'s full schema; matches are immediately callable for the rest of the session.',
     input_schema: {
       type: 'object',
       properties: {

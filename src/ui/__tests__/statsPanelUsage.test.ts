@@ -71,3 +71,25 @@ describe('轮次一栏跟着会话走（2026-12 跨天累计判例）', () => {
     expect(store).toContain('if ((statsWriteSeq.get(sessionId) ?? 0) !== seqBefore) return;');
   });
 });
+
+describe('压缩成本与收益同屏（P0-2）', () => {
+  it('面板展示净省/驱逐与摘要调用账，旧档缺字段隐藏而不是写 0', () => {
+    expect(html).toContain('id="stat-compaction-detail"');
+    expect(main).toContain('stats.compactionSavedTokens');
+    expect(main).toContain('stats.auxCalls?.compaction');
+    expect(main).toContain('stats.auxUsage?.compaction');
+    expect(main).toContain('compactionDetail.hidden = parts.length === 0;');
+    expect(i18n).toContain("'stats.compaction.saved': '净省'");
+    expect(i18n).toContain("'stats.compaction.saved': 'saved'");
+    expect(i18n).toContain("'stats.compaction.usageMissing': '用量未报'");
+    expect(i18n).toContain("'stats.compaction.usageMissing': 'usage not reported'");
+  });
+
+  it('GUI 压缩摘要接线：L2 回调与编码器 onAuxUsage 都落 compaction 账', () => {
+    expect(chat).toContain("onSummaryUsage: (usage) => this.recordAuxUsage('compaction', usage)");
+    expect(chat).toContain("onAuxUsage: (kind, usage) => this.recordAuxUsage(kind, usage)");
+    expect(chat).toContain("private recordAuxUsage(kind: 'reflect' | 'sideAnswer' | 'compaction'");
+    expect(chat).toContain('this.sessionStats.compactionSavedTokens');
+    expect(chat).toContain('this.sessionStats.compactionEvictedMessages');
+  });
+});

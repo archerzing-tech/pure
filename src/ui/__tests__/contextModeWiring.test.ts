@@ -18,6 +18,7 @@ describe('智能上下文切换接线', () => {
     expect(chat).toContain('const contextBudgetCapTokens = contextBudgetForMode(contextDecision.mode, availableInputTokens);');
     expect(chat).toContain('toolsDefs: chatTurn ? [] : effectiveWorkspace ? undefined : [');
     expect(chat).toContain('contextMode: contextDecision.mode,');
+    expect(chat).toContain('contextModeReason: contextDecision.reason,');
     expect(chat).toContain('contextBudgetCapTokens,');
     expect(chat).toContain("contextMode: 'chat',");
     expect(chat).toContain("contextMode: 'work',");
@@ -28,6 +29,7 @@ describe('智能上下文切换接线', () => {
 
   it('CLI cliRepl.ts：每回合 setContextMode，chat 早退不读惯例/不起探针，历史投影', () => {
     expect(cliRepl).toContain('harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));');
+    expect(cliRepl).toContain('harness.setContextModeReason(contextDecision.reason);');
     expect(cliRepl).toContain("if (contextMode === 'chat') {");
     expect(cliRepl).toContain("contextMode: 'chat',");
     expect(cliRepl).toContain('projectHistoryForChat(messages, CHAT_HISTORY_BUDGET_TOKENS)');
@@ -37,6 +39,7 @@ describe('智能上下文切换接线', () => {
 
   it('Harness/CodingAgent/PromptAssembler：档位能力收口与封顶透传', () => {
     expect(harness).toContain('setContextMode(mode: ContextMode, budgetCapTokens?: number): void');
+    expect(harness).toContain('setContextModeReason(reason: string | undefined): void');
     expect(harness).toContain("if (this.contextMode === 'chat') return [];");
     expect(harness).toContain('contextEngine.setBudgetCap?.(cap);');
     expect(harness).toContain('composeChatMemorySummary');

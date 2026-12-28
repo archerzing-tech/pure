@@ -2830,6 +2830,30 @@ function renderSessionStats() {
   // 压缩埋点（2026-12）：次数与命中率同屏——压缩是前缀失效的最大来源，
   // 两者放在一起才看得出来「命中率掉是因为压过」。
   setText('stat-compactions', String(stats.compactions ?? 0));
+  // P0-2（2026-12-28）：收益与摘要成本同屏，回答「这次压得值不值」。旧档
+  // 缺字段时不写 0 顶账（无数据 ≠ 零收益），整行隐藏。
+  const compactionDetail = document.getElementById('stat-compaction-detail');
+  if (compactionDetail) {
+    const saved = stats.compactionSavedTokens;
+    const evicted = stats.compactionEvictedMessages;
+    const summaryCalls = stats.auxCalls?.compaction ?? 0;
+    const summaryUsage = stats.auxUsage?.compaction;
+    const parts: string[] = [];
+    if (saved !== undefined) {
+      const sign = saved < 0 ? '−' : '+';
+      parts.push(`${t('stats.compaction.saved', '净省')} ${sign}${formatTokens(Math.abs(saved))}`);
+    }
+    if (evicted !== undefined) {
+      parts.push(`${t('stats.compaction.evicted', '驱逐')} ${evicted} ${t('stats.compaction.messages', '条')}`);
+    }
+    if (summaryCalls > 0) {
+      parts.push(summaryUsage
+        ? `${t('stats.compaction.summary', '摘要')} ${summaryCalls} ${t('stats.compaction.times', '次')} · ${formatTokens((summaryUsage.promptTokens ?? 0) + (summaryUsage.completionTokens ?? 0))} tokens`
+        : `${t('stats.compaction.summaryNoUsage', '摘要')} ${summaryCalls} ${t('stats.compaction.times', '次')}（${t('stats.compaction.usageMissing', '用量未报')}）`);
+    }
+    compactionDetail.hidden = parts.length === 0;
+    compactionDetail.textContent = parts.join(' · ');
+  }
   const bar = document.getElementById('stat-cache-bar');
   if (bar) bar.style.width = rate === null ? '0%' : `${Math.max(2, Math.min(100, rate))}%`;
 

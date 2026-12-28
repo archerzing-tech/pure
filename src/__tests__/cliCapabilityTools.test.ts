@@ -42,8 +42,8 @@ function toolCall(name: string, args: Record<string, unknown>): ToolCall {
   return { id: `test_${name}`, index: 0, function: { name, arguments: JSON.stringify(args) } };
 }
 
-describe('ToolRegistry model-visible filter opens for dynamic + MCP tools', () => {
-  it('exposes registered dynamic capability tools; MCP tools ride discover (phase 3)', async () => {
+describe('ToolRegistry model-visible filter: dynamic + MCP ride discover (P1-2)', () => {
+  it('hides registered dynamic capability and MCP tools until discover_tools activates them', async () => {
     const registry = new ToolRegistry(stubInner());
     for (const tool of DYNAMIC_CAPABILITY_TOOL_DEFS) {
       registry.register({ ...tool, tags: [Tags.READ], riskLevel: 'low', serverName: 'pure-capabilities' });
@@ -52,13 +52,16 @@ describe('ToolRegistry model-visible filter opens for dynamic + MCP tools', () =
     // 未注册进 PUBLIC 名单的普通自定义工具仍被滤（开口只给动态能力与 MCP）。
     registry.register({ name: 'mystery_tool', description: 'nope', input_schema: { type: 'object' }, tags: [Tags.READ], riskLevel: 'low' });
     const names = registry.getTools().map((t) => t.name);
-    expect(names).toContain('search_mcp_servers');
-    expect(names).toContain('register_mcp_server');
-    // 三期 deferred 化：MCP 工具默认不进清单，经 discover_tools 搜索激活后才可见。
+    expect(names).not.toContain('search_mcp_servers');
+    expect(names).not.toContain('register_mcp_server');
+    // P1-2：动态能力与 MCP 工具默认都不进清单，经 discover_tools 激活后才可见。
     expect(names).not.toContain('rea__trace');
-    await registry.execute({ id: 'c1', index: 0, function: { name: 'discover_tools', arguments: JSON.stringify({ query: 'rea trace' }) } });
-    expect(registry.getTools().map((t) => t.name)).toContain('rea__trace');
-    expect(names).not.toContain('mystery_tool');
+    await registry.execute({ id: 'c1', index: 0, function: { name: 'discover_tools', arguments: JSON.stringify({ query: 'search_mcp_servers' }) } });
+    await registry.execute({ id: 'c2', index: 0, function: { name: 'discover_tools', arguments: JSON.stringify({ query: 'rea trace' }) } });
+    const after = registry.getTools().map((t) => t.name);
+    expect(after).toContain('search_mcp_servers');
+    expect(after).toContain('rea__trace');
+    expect(after).not.toContain('mystery_tool');
   });
 });
 

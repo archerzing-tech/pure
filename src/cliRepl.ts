@@ -985,6 +985,7 @@ async function runOneShot(args: CliArgs) {
     promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
   ).availableInputTokens;
   harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+  harness.setContextModeReason(contextDecision.reason);
   const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
   const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
   const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
@@ -1320,6 +1321,7 @@ async function runRepl(args: CliArgs) {
       promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
     ).availableInputTokens;
     harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
+    harness.setContextModeReason(contextDecision.reason);
     const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
     const needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
     let workspaceProfile: WorkspaceProfile | undefined;

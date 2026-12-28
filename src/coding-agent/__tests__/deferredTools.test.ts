@@ -6,8 +6,10 @@
 
 import { describe, expect, it } from 'bun:test';
 import { ToolRegistry, Tags } from '../ToolRegistry';
+import { CodingAgent } from '../CodingAgent';
 import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES } from '../../shared/toolDefs';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from '../../shared/dynamicCapabilityTools';
+import type { LLMAdapter } from '../../shared/types';
 
 const noopExecutor = {
   getTools: () => [],
@@ -62,7 +64,7 @@ describe('deferred tool table (framework-reform phase 3)', () => {
     expect(text).toContain('git_log'); // 目录里点名还藏着什么
   });
 
-  it('MCP tools hide until discovered; EXTERNAL and dynamic tools stay resident', async () => {
+  it('MCP + dynamic capability tools hide until discovered; EXTERNAL stays resident (P1-2)', async () => {
     const registry = new ToolRegistry(noopExecutor);
     registry.register({ name: 'rea__do_thing', description: 'rea tool', input_schema: { type: 'object' }, tags: [Tags.MCP] });
     registry.register({ name: 'hello_tool', description: 'user-installed', input_schema: { type: 'object' }, tags: [Tags.EXTERNAL] });
@@ -73,14 +75,95 @@ describe('deferred tool table (framework-reform phase 3)', () => {
     let names = registry.getTools().map((t) => t.name);
     expect(names).not.toContain('rea__do_thing'); // MCP 强制走 discover（rea 两百工具的刚需）
     expect(names).toContain('hello_tool'); // 用户自装的外部工具藏起来是敌意
-    // 动态能力工具（skill/MCP 获取回路）常驻——二期获取令教学刚放进去。
-    for (const dyn of ['search_agent_skills', 'install_agent_skill', 'register_mcp_server']) {
-      expect(names, dyn).toContain(dyn);
+    // P1-2：动态能力工具（skill/MCP 获取回路、渠道、桌面控制、多窗）不再常驻，
+    // 10 个 schema ≈2.2k token 从 work 档固定成本移出，改经 discover_tools 激活。
+    for (const def of DYNAMIC_CAPABILITY_TOOL_DEFS) {
+      expect(names, def.name).not.toContain(def.name);
     }
+    const beforePrefix = names;
+    const dynFound = await registry.execute(call('discover_tools', { query: 'agent skills' }));
+    expect(String(dynFound.result)).toContain('search_agent_skills');
+    names = registry.getTools().map((t) => t.name);
+    expect(names).toContain('search_agent_skills');
+    // 激活项只追加到尾部，常驻前缀保持逐项一致（provider 前缀缓存不被插入打断）。
+    expect(names.slice(0, beforePrefix.length)).toEqual(beforePrefix);
+    expect(names.length).toBeGreaterThan(beforePrefix.length);
     const found = await registry.execute(call('discover_tools', { query: 'rea thing' }));
     expect(String(found.result)).toContain('rea__do_thing');
     names = registry.getTools().map((t) => t.name);
     expect(names).toContain('rea__do_thing');
+    expect(names.slice(0, beforePrefix.length)).toEqual(beforePrefix);
+  });
+
+  it('PURE_CAPABILITY_TOOLS_RESIDENT=1 rolls dynamic capability tools back to resident', () => {
+    const registry = new ToolRegistry(noopExecutor);
+    for (const def of DYNAMIC_CAPABILITY_TOOL_DEFS) registry.register({ ...def, tags: [Tags.READ] });
+    const prev = process.env.PURE_CAPABILITY_TOOLS_RESIDENT;
+    process.env.PURE_CAPABILITY_TOOLS_RESIDENT = '1';
+    try {
+      const names = registry.getTools().map((t) => t.name);
+      for (const def of DYNAMIC_CAPABILITY_TOOL_DEFS) expect(names, def.name).toContain(def.name);
+    } finally {
+      if (prev === undefined) delete process.env.PURE_CAPABILITY_TOOLS_RESIDENT;
+      else process.env.PURE_CAPABILITY_TOOLS_RESIDENT = prev;
+    }
+    const hidden = registry.getTools().map((t) => t.name);
+    for (const def of DYNAMIC_CAPABILITY_TOOL_DEFS) expect(hidden, def.name).not.toContain(def.name);
+  });
+
+  it('activated deferred tools append at the tail, not at their registration position (stable prefix)', () => {
+    const registry = new ToolRegistry(noopExecutor);
+    const before = registry.getTools().map((t) => t.name);
+    // git_log 在 BUILT_IN_TOOL_DEFS 里位于中段；旧实现按注册位置插回，激活时
+    // 会改写中段之后所有工具的位置。
+    const picked = registry.searchDeferredTools('git_log', 1).map((t) => t.name);
+    expect(picked).toEqual(['git_log']);
+    const after = registry.getTools().map((t) => t.name);
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.slice(before.length)).toEqual(['git_log']);
+  });
+
+  it('CodingAgent puts resident + subagent tools first and activated deferred tools at the very tail', async () => {
+    const calls: string[][] = [];
+    const llm: LLMAdapter = {
+      stream: async function* (_messages, tools = []) {
+        calls.push((tools ?? []).map((t) => t.name));
+        yield { type: 'content', content: 'ok' };
+        yield { type: 'done', content: 'ok', toolCalls: [] };
+      },
+      complete: async () => ({ content: 'ok', toolCalls: [] }),
+    };
+    const agent = new CodingAgent({
+      sessionId: 'prefix-order-test',
+      llm,
+      promptBudget: { contextWindowTokens: 100_000, outputReserveTokens: 0, safetyMarginTokens: 0 },
+      toolAdapter: {
+        getTools: () => [],
+        getMetadata: () => undefined,
+        execute: async () => ({ id: 'x', toolName: 'x', success: false, duration: 0 }),
+      },
+      budget: { maxTurns: 5, maxTotalTokens: 100_000, maxExecutionTime: 60_000, warningThreshold: 0.8, graceTurns: 1 },
+    });
+    for (const def of DYNAMIC_CAPABILITY_TOOL_DEFS) {
+      agent.toolRegistry.register({ ...def, tags: [Tags.READ], riskLevel: 'low', serverName: 'pure-capabilities' });
+    }
+    const runOnce = async () => {
+      for await (const _ of agent.getHarness().run('SYS', 'hello')) { /* drain */ }
+    };
+    await runOnce();
+    const before = calls[0]!;
+    expect(before).toContain('read_file');
+    expect(before).toContain('discover_tools');
+    expect(before).toContain('code_reviewer');
+    expect(before).not.toContain('install_agent_skill');
+
+    const picked = agent.toolRegistry.searchDeferredTools('install_agent_skill', 1).map((t) => t.name);
+    expect(picked).toEqual(['install_agent_skill']);
+    await runOnce();
+    const after = calls[1]!;
+    // 既有工具（含子代理）逐项保持原位；新激活项只出现在最后，不插进中段。
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after[after.length - 1]).toBe('install_agent_skill');
   });
 
   it('EXTERNAL 标签不是执行器所有权：browser 走 delegate，只有自家脚本走外部执行器', async () => {

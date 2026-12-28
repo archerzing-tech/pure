@@ -7,7 +7,7 @@ import { StateManager } from './StateManager';
 import { ContextEngine, type ContextCompactionResult } from './ContextEngine';
 import { PromptAssembler, promptAssembler, resolvePromptBudget, estimatePromptTokens, estimateToolDefinitionTokens, type PromptBudgetConfig } from '../shared/PromptAssembler';
 import { CharacterDriftGuard, type DriftReport } from '../character';
-import { promptObservability, promptVersion, observeStrategy, type MemoryInjectionObservation, type PromptObservability } from '../shared/promptObservability';
+import { promptObservability, promptVersion, observeStrategy, observePromptPrefix, type MemoryInjectionObservation, type PrefixObservation, type PromptObservability } from '../shared/promptObservability';
 import { AdaptiveControlPlane, adaptiveControlPlane, type AdaptiveStrategy } from '../shared/adaptiveControl';
 import type {
   BudgetConfig,
@@ -148,6 +148,8 @@ export interface HarnessConfig {
    *  窗口夹到轻聊档；缺省 work 保持原行为。CLI 同一 Harness 跨回合可经
    *  setContextMode 动态切换。 */
   contextMode?: ContextMode;
+  /** 本轮档位判定的机械 reason（仅用于观测/回放，不参与提示词）。 */
+  contextModeReason?: string;
   /** 有效窗口封顶（任务档/轻聊档由宿主用 contextBudgetForMode 算出）。 */
   contextBudgetCapTokens?: number;
   /** Local-first trace collector; records hashes/metadata, never raw prompts by default. */
@@ -232,7 +234,7 @@ export interface HarnessConfig {
   reflection?: ReflectionConfig;
   /** 反思/旁答等后台辅助调用的用量回报（诊断统计用，与主回合账分开）。
    *  调用失败传 undefined，仍计一次调用；不接 = 不记。 */
-  onAuxUsage?: (kind: 'reflect' | 'sideAnswer', usage?: TokenUsage) => void;
+  onAuxUsage?: (kind: 'reflect' | 'sideAnswer' | 'compaction', usage?: TokenUsage) => void;
   /** P0 棘轮 — 进化总开关（宿主从 config.skills.evolution / PURE_EVOLUTION_DISABLED
    *  解析后传入）。false 时 Harness 少记一笔归因（agent_run 不带 memoryInjection
    *  字段，与旧格式逐字节一致），并强制 E1.1 反思器关闭（P0-1：回合末零反思
@@ -492,6 +494,8 @@ export class Harness {
   private readonly reflection: Required<ReflectionConfig>;
   /** 当前回合的上下文档位（智能上下文切换，见 shared/contextMode）。 */
   private contextMode: ContextMode = 'work';
+  /** 本轮档位判定 reason：随 agent_run 落观测，供误判回放与分布统计。 */
+  private contextModeReason: string | undefined;
 
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
@@ -516,6 +520,7 @@ export class Harness {
       ?? promptObservability;
     this.adaptiveControl = config.adaptiveControlPlane ?? adaptiveControlPlane;
     this.contextMode = config.contextMode ?? 'work';
+    this.contextModeReason = config.contextModeReason;
     if (config.contextEngine && config.promptBudget) {
       const available = resolvePromptBudget(config.promptBudget).availableInputTokens;
       const cap = config.contextBudgetCapTokens
@@ -567,6 +572,11 @@ export class Harness {
       this.config.contextEngine.setBudgetCap?.(cap);
       this.config.contextEngine.configureBudget(available, () => this.currentToolsDefs());
     }
+  }
+
+  /** 记录本回合档位判定 reason；不改档位本身，避免把观测与切换耦合。 */
+  setContextModeReason(reason: string | undefined): void {
+    this.contextModeReason = reason;
   }
 
   getContextMode(): ContextMode {
@@ -781,6 +791,9 @@ export class Harness {
       // P0 棘轮 — same zero-join logic for the frozen memory/skill injection:
       // the run record carries which entries the model actually saw.
       memoryInjection: this.currentMemoryInjection,
+      contextMode: this.contextMode,
+      contextModeReason: this.contextModeReason,
+      prefix: this.observePrefix(effectiveSystemPrompt),
     });
     let traceFinished = false;
     const finishTrace = () => {
@@ -992,6 +1005,9 @@ export class Harness {
       // P0 棘轮 — same freeze semantics: later turns attribute to the entries
       // frozen at session start (undefined when the evolution switch is off).
       memoryInjection: this.currentMemoryInjection,
+      contextMode: this.contextMode,
+      contextModeReason: this.contextModeReason,
+      prefix: this.observePrefix(effectiveSystemPrompt),
     });
     let traceFinished = false;
     const finishTrace = () => {
@@ -1087,6 +1103,13 @@ export class Harness {
     if (now - last < Harness.MEMORY_DECAY_INTERVAL_MS) return;
     memoryDecayLastAt.set(this.config.memory, now);
     void this.config.memory.decay(Harness.MEMORY_DECAY_MS).catch(() => {});
+  }
+
+  /** P1-2：记录本次请求的稳定前缀指纹（system + 常驻工具；激活追加的尾部
+   *  不计入前缀）。只读当前状态，不改发送内容。 */
+  private observePrefix(systemPrompt: string): PrefixObservation {
+    const activated = this.config.tools?.getActivatedDeferredNames?.() ?? [];
+    return observePromptPrefix(systemPrompt, this.currentToolsDefs(), activated);
   }
 
   private recordRuntimeAssembly(systemPrompt: string, userPrompt: string, baseSystemPrompt: string): string {

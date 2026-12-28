@@ -1,0 +1,102 @@
+# pure 收敛与优化落地计划（2026-12-28）
+
+> 状态：**进行中** | 基线 `main @ e7c264f5`（v4.15.2） | 来源：2026-12-28 产品差距与上下文机制评估后的落地排期
+> 本文只排期与验收，不重复定位权威（[pure-positioning-2026-11.md](pure-positioning-2026-11.md)）与决策边界（[decision-boundary-2026-11.md](decision-boundary-2026-11.md)）。实现与本文冲突时以代码为准，并回写状态。
+> 纪律：每阶段先补可观测读数，再改行为；行为改动默认带显式开关或可回退；不做无收益证据的默认值翻转。
+
+## 一、目标与边界
+
+**目标（按优先级）**
+
+1. 把上下文切换从「宿主正则判档」收敛为「稳定前缀 + 延迟工具 + 少量机械兜底」，并让误判可观测、可回放。
+2. 把压缩从「散文摘要 + 固定水位」升级为「结构化任务状态 + 可回收历史 + 成本可对账 + 防抖动」。
+3. 收敛功能面：差异化能力保留并做深，非主线重资产降为可选/延迟/插件路径。
+4. 补同模型同任务的可验证读数，拆掉两个巨石文件。
+
+**不做**
+
+- 不自研模型、不做云端托管平台。
+- 不为了减面删掉定位里的差异化：中文 IM 渠道、插话协议、证据闭环、三层转录分离、AGENTS.md 分层、模型中立。
+- 不在没有真机/单测证据时翻硬默认值（例如 `PURE_GREEN_GATE`）。
+- 不碰 `src/character/` 红线与 `character_core` / `character_expression` 契约。
+
+## 二、分期总览
+
+| 阶段 | 主题 | 状态 | 验收锚 |
+|---|---|---|---|
+| P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
+| P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 进行中（P1-1/P1-2 已落） | hello 固定成本不回升 + 误判样本可回放 |
+| P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 未开始 | 压缩轮耗时与 token 可解释；反复压缩有停点 |
+| P3 | 功能面收敛：重资产外置、工具入口合并 | 未开始 | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
+| P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
+
+## 三、分阶段施工单
+
+### P0 观测与基线
+
+- **P0-1 上下文档位决策入观测（已落，2026-12-28）**
+  - `AgentRunObservation` 增 `contextMode` / `contextModeReason`（枚举与机械 reason，不存用户文本；旧记录缺席=无数据）。
+  - `Harness` 透传 `contextModeReason`；CLI 每回合 `setContextModeReason(contextDecision.reason)`；GUI 经 `CodingAgentConfig.contextModeReason` 透传。
+  - 目的：后续按 reason 统计 chat/work 分布与误判回放，不靠猜。
+- **P0-2 压缩成本对账（已落，2026-12-28）**
+  - `ContextEngineConfig.onSummaryUsage`：每次真正发起 L2 摘要后回调一次（成功带响应 usage，失败/超时传 `undefined` 只计次）；`ContextCompactionResult` 增 `netSavedTokens` / `summaryUsage`，`ContextCompactRetry` 的 done 事件带 `netSavedTokens`。
+  - `HarnessConfig.onAuxUsage` kind 扩展 `compaction`；经 `CodingAgent` / `createDefaultHarnessConfig` 透传到 GUI `sessionStats.auxCalls.compaction` / `auxUsage.compaction`；`recordCompaction` 同账累计 `compactionSavedTokens` / `compactionEvictedMessages`；统计面板压缩栏下方展示净省、驱逐消息数与摘要调用次数/token（旧档缺字段隐藏，不写 0）。
+  - 验收：真机一轮触发压缩后，turn usage 与 aux/compaction 账能对上；test 锁字段往返（`ContextEngine` 回调与结果字段、`defaultHarnessConfig` 透传、`CodingAgent`→`onAuxUsage`、store 往返、GUI 面板接线）。CLI 侧尚无持久化 aux 账，后续需要时从同一 `onSummaryUsage` 回调接入。
+- **P0-3 工具使用面统计（已落，2026-12-28）**
+  - `src/shared/toolUsage.ts`：纯函数 `summarizeToolUsage` 读 `parsePromptObservations` 输出，按工具名聚合调用次数、占比、成功率、平均/P95/最大耗时与失败类型；缺 `toolCalls` 字段的旧记录记入 `runsMissingToolCallsData`，不按零调用摊薄占比；无耗时样本时延迟为 `null`。
+  - `scripts/tool-usage-report.ts`（`bun run report:tools`）：默认读 `~/.pure/observations/app.jsonl`，支持指定路径、`--json`、`--since <天>`，输出 Markdown 表格或 JSON。
+  - 验收：给定标准 app.jsonl，能输出各工具调用次数、占比、成功率（脚本已用夹具实跑验证；单测覆盖聚合、时间窗、缺失数据、Markdown/JSON 导出）。
+
+### P1 上下文切换收敛
+
+- **P1-1 误判回放集（初版已落，2026-12-28）**：`src/shared/__tests__/contextModeReplay.test.ts` 以带 id/期望档位/期望 reason/来源说明的结构化样本锁定分类行为，覆盖会话态强制信号、文本形态、2026-12-27 真机 UI 关卡误判、2026-12-28 天气/日期追问与英文寒暄复查。新规则先过回放再上线；新样本只增不删。
+  - 回放先暴露并修复一类误判：英文个人寒暄带 `today/now`（`how are you doing today?` / `what are you doing now?`）被实时疑问兜底升成任务档，`contextMode.ts` 增 `EN_PERSONAL_CHAT_RE`（仅拦问候对象为“你/你的状态”，外部事实查询仍走 work）。
+  - 数据现状：本机现有 `~/.pure/observations/app.jsonl` 486 条 `agent_run` 均早于 P0-1、无 `contextMode` 字段；真机误判样本需新版本运行后从观测/会话补录。
+- **P1-2 稳定前缀 + 延迟工具（已落，2026-12-28）**
+  - 动态能力工具（10 个 schema ≈2.2k token：skill 搜索/安装/读、MCP 搜索/连接/注册、渠道配置、桌面控制、多窗实例）从 work 档常驻清单移入 `discover_tools` 延迟目录；`discover_tools` 描述与 `CAPABILITY_GAP_PROMPT` 补齐「能力工具不在当前清单时先 discover 激活」指引。
+  - `ToolRegistry` 拆出 `getResidentTools()`（常驻在前、按注册序）与 `getActivatedDeferredTools()`（按激活顺序追加）；CodingAgent / CLI `toolsDefsProvider` / GUI finalPromptTools 把激活项放在整个工具清单最尾部（子代理、分支控制、plan、interaction 之后），激活一项不改写既有数组前缀，provider 前缀缓存不被中部插入打断。
+  - 范围与回退：chat 档仍零工具；GUI 无 workspace 分支保持原 pinned 清单（没有 discover 通路，动态能力工具常驻）；`PURE_CAPABILITY_TOOLS_RESIDENT=1` 可把动态能力工具整体退回常驻旧行为。
+  - 观测：`AgentRunObservation.prefix` 记录 `systemHash/toolsHash/stableHash/toolCount/residentToolCount`（只存 hash 与计数）；`src/shared/prefixStability.ts` + `scripts/prefix-stability-report.ts`（`bun run report:prefix`）按会话统计相邻回合稳定前缀断裂、档位切换断裂与「仅尾部追加 deferred」次数；旧记录缺 `prefix` 按无数据处理。
+  - 验收：workspace 编码档常驻工具 schema 固定成本下降约 2.2k token，hello（chat）维持零工具；同会话 chat↔work 切换导致的前缀断裂次数可从观测报表读出（旧观测无指纹时明确显示缺数据）。
+- **P1-3 正则降级为兜底**：只有明确的会话态信号（图片/附件/活动计划/继续/显式模式）走强制 work；工作线索只按误判成本分层，禁止无限加词。任何新增词必须绑定一条回放样本。
+- **P1-4 中间态出口**：chat 档提供只读/轻量工具或一步「切到任务档」，避免用户重发。
+- 验收：hello 固定成本不高于现状；回放集误判率下降；chat↔work 连续切换时前缀缓存断裂次数可观测。
+
+### P2 压缩升级
+
+- **P2-1 结构化任务状态**：在 L2 摘要之外，确定性地维护/注入任务状态（改动文件、已通过/失败验证命令、未决问题、关键错误原文摘录），单独预算，不依赖 LLM 概括。
+- **P2-2 摘要异步化**：压缩轮不阻塞主线流式响应（或先走 L1 确定性裁剪、摘要后台落位后下轮生效）。
+- **P2-3 已驱逐历史回取**：为模型提供只读检索已驱逐历史/摘要索引的通道，避免关键细节丢失后重跑。
+- **P2-4 thrash 保护与水位旋钮**：连续压缩无收益时停下并如实披露；有效窗口水位支持显式配置（默认维持 96k 观察）。
+- **P2-5 记忆复注收紧**：压缩后 `<session_memory>` 复注按精简摘要或锚点恢复，不允许整块 7K 反复重注（W-1）。
+- 验收：压缩轮等待时间显著下降；摘要/状态 token 计入账；无收益压缩能停止；W-1 复注体积下降且行为不回退。
+
+### P3 功能面收敛
+
+- **P3-1 桌面逆向/扩展工具链**：保留能力但从默认工具目录/常驻说明中移出，改为显式技能或可选工具包；核心仓只保留调用入口与权限边界。
+- **P3-2 富呈现能力**：Lottie/WebP/图表 DSL/地图/PlantUML/HTML 卡等改为可安装表现包或技能，核心保留基础 Markdown/文件卡。
+- **P3-3 自进化/睡眠反思**：默认常驻反思降为 opt-in；保留记忆健康分与归因/回滚，默认路径先保证可审计技能沉淀。
+- **P3-4 环境适配层**：WorkBuddy 桥/GitHub 加速/网络路由按环境开关打包，不侵入核心运行时主路径。
+- **P3-5 工具入口合并**：按 P0-3 数据合并搜索/网络/文件发现类重叠入口；长尾工具延迟加载。
+- 验收：核心常驻工具 schema 与 system 常驻段只降不升；每项外置有开关且主流程回归通过。
+
+### P4 工程与验证
+
+- **P4-1 拆分巨石**：`src-tauri/src/lib.rs` 按「命令执行/编码/流合并/持久化」拆模块；`NodeToolAdapter.ts` 按 file/command/web 拆分；先移文件不改行为，用现有测试锁。
+- **P4-2 同模型同任务对照评测**：用同一模型与任务集对比 pure / 裸 loop / Claude Code / Codex（至少机制可复现的子集），输出回合数、token、缓存命中、完成率；不做无证据的“更强”宣称。
+
+## 四、当前批次记录
+
+- 2026-12-28：P0-1 落地（上下文档位决策入 `agent_run` 观测，GUI/CLI/Harness 三面透传）；新增本计划文档。验证：`bun run typecheck`、相关定向测试。
+- 2026-12-28：P0-2 落地（L2 摘要用量经 `onSummaryUsage` 入 `auxCalls/auxUsage.compaction`，压缩净省/驱逐与摘要成本同账并在统计面板同屏展示）。验证：`bun run typecheck`、`bun run lint:conventions`、定向测试（ContextEngine / defaultHarnessConfig / compactionAuxUsage / store / statsPanelUsage / contextModeWiring）。
+- 2026-12-28：P0-3 落地（`toolUsage.ts` 聚合与 `scripts/tool-usage-report.ts` 导出，`bun run report:tools`）。验证：`bun run typecheck`、`bun run lint:conventions`、`toolUsage.test.ts`、脚本夹具实跑。
+- P0 阶段完成；进入 P1。
+- 2026-12-28：P1-1 初版落地（结构化误判回放集 58 条样本 + 英文个人寒暄误判修复）。验证：`bun run typecheck`、`bun run lint:conventions`、`contextModeReplay.test.ts` / `contextMode.test.ts` / `toolUsage.test.ts`。
+- 2026-12-28：P1-2 落地（动态能力工具延迟化 + 工具清单尾部追加稳定排序 + `agent_run.prefix` 前缀指纹 + `bun run report:prefix`）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、定向测试（deferredTools / cliCapabilityTools / prefixStability / promptObservability / HarnessContextMode / promptLayers / PromptAssembler / promptBudgetSnapshot / contextMode* / toolInventory）及全量 `bun test`（6880 pass / 3 skip / 1 fail：`NodeToolAdapter.test.ts` 的 Windows `execute_command` 超时部分输出用例为既有环境失败，与本次改动无关）。`report:prefix` 对现有旧观测输出「486 条缺前缀指纹，按无数据处理」。
+- 下一步：P1-3 正则降级为兜底（每个新词绑定回放样本），P1-4 中间态出口。
+
+## 五、回退与风险
+
+- 观测字段全部可选，旧记录解析保持逐字节兼容；统计聚合把缺席当「无数据」而不是零。
+- 任何工具外置若影响真机任务，按开关恢复常驻路径，不删能力实现。
+- 压缩与切换行为改动必须保持原始转录与 `session.json` 完整，只改发送给模型的投影/窗口。

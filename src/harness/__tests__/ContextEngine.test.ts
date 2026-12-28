@@ -204,6 +204,52 @@ describe('ContextEngine', () => {
     expect(result.at(-1)?.content).toBe('p4 result');
   });
 
+  it('reports L2 summary usage to onSummaryUsage and exposes summary/net-saved accounting', async () => {
+    const reported: Array<{ promptTokens?: number; completionTokens?: number } | undefined> = [];
+    const llm = {
+      stream: async function* () {
+        yield { type: 'done' as const, content: '', toolCalls: [] };
+      },
+      complete: async () => ({
+        content: 'summary of evicted work',
+        usage: { promptTokens: 1_200, completionTokens: 180 },
+      }),
+    };
+    const engine = new ContextEngine({
+      maxMessages: 3,
+      llm,
+      onSummaryUsage: (usage) => reported.push(usage),
+    });
+    const msgs: Message[] = [...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4')];
+    const result = await engine.compact(msgs, { force: true });
+
+    expect(result.summarized).toBe(true);
+    expect(result.summaryUsage).toEqual({ promptTokens: 1_200, completionTokens: 180 });
+    expect(reported).toEqual([{ promptTokens: 1_200, completionTokens: 180 }]);
+    expect(typeof result.netSavedTokens).toBe('number');
+
+    // 摘要失败也要把这次调用计进账（usage 为空），否则失败重试的成本会消失。
+    reported.length = 0;
+    const failing = new ContextEngine({
+      maxMessages: 3,
+      llm: {
+        stream: async function* () {
+          yield { type: 'done' as const, content: '', toolCalls: [] };
+        },
+        complete: async () => { throw new Error('llm down'); },
+      },
+      onSummaryUsage: (usage) => reported.push(usage),
+    });
+    await failing.compact(msgs, { force: true });
+    expect(reported).toEqual([undefined]);
+
+    // skipSummary 不发起调用，不能虚记一次。
+    reported.length = 0;
+    const skipped = new ContextEngine({ maxMessages: 3, llm, onSummaryUsage: (usage) => reported.push(usage) });
+    await skipped.compact(msgs, { force: true, skipSummary: true });
+    expect(reported).toEqual([]);
+  });
+
   // 9.1 — the old gate ("only past 40 evicted messages") let a token-driven
   // overflow of a handful of messages drop content with NO summary at all.
   // That is exactly how an attachment path disappeared between turns. Every

@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test';
 import { Harness } from '../Harness';
 import { ContextEngine, estimateTokens } from '../ContextEngine';
+import { PromptObservability, type AgentRunObservation } from '../../shared/promptObservability';
 import { createDefaultHarnessConfig } from '../../coding-agent/defaultHarnessConfig';
 import type {
   BudgetConfig,
@@ -226,6 +227,35 @@ describe('Harness 智能上下文档位', () => {
     expect(compacted.evictedMessages).toBeGreaterThan(0);
     expect(compacted.messages.some(m => m.content?.includes('SUMMARY OF EVICTED WORK'))).toBe(true);
     expect(compacted.estimatedTokens).toBeLessThanOrEqual(96_000);
+  });
+
+  it('agent_run 记录本回合档位与判定 reason（CLI setContextModeReason 路径）', async () => {
+    const llm = recordingLLM();
+    const observability = new PromptObservability();
+    const harness = new Harness({
+      sessionId: 's-obs-mode',
+      llm,
+      toolsDefs: [],
+      budget: BUDGET,
+      contextMode: 'chat',
+      contextModeReason: 'light-chat',
+      observability,
+    });
+    await drain(harness.run('CHAT SYS', 'hello'));
+    harness.setContextMode('work', 96_000);
+    harness.setContextModeReason('work-cue');
+    await drain(harness.run('WORK SYS', '修复登录'));
+    const runs = observability.records().filter((r): r is AgentRunObservation => r.type === 'agent_run');
+    expect(runs.map((r) => [r.contextMode, r.contextModeReason])).toEqual([
+      ['chat', 'light-chat'],
+      ['work', 'work-cue'],
+    ]);
+    // P1-2：每回合落稳定前缀指纹；chat→work 切换时稳定前缀必然断裂。
+    expect(runs[0]!.prefix?.systemHash).toMatch(/^[0-9a-f]{8}$/);
+    expect(runs[1]!.prefix?.systemHash).toMatch(/^[0-9a-f]{8}$/);
+    expect(runs[0]!.prefix?.stableHash).not.toBe(runs[1]!.prefix?.stableHash);
+    expect(runs[0]!.prefix?.toolCount).toBe(0);
+    expect(runs[1]!.prefix?.toolCount).toBe(0);
   });
 
   it('默认 Harness 工厂支持 maxTokensCap', () => {

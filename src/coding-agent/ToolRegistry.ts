@@ -28,6 +28,14 @@ export function setCustomPresentationCardsLoader(loader: () => CustomCardInput[]
   customCardsLoader = loader;
 }
 
+/** P1-2 回退开关：`PURE_CAPABILITY_TOOLS_RESIDENT=1` 把动态能力工具恢复为常驻
+ *  （2026-12-28 前的行为）。动态工具延迟化是默认路径，但线上若发现发现路径
+ *  在某 provider/宿主下不可达，可用环境变量立刻退回旧清单，不必回滚版本。
+ *  GUI 浏览器 bundle 里 `process` 可能不存在，用 typeof 守卫。 */
+function capabilityToolsStayResident(): boolean {
+  return typeof process !== 'undefined' && process.env?.PURE_CAPABILITY_TOOLS_RESIDENT === '1';
+}
+
 // ── Tag constants ──
 
 export const Tags = {
@@ -246,25 +254,69 @@ export class ToolRegistry implements ToolAdapter {
     }
   }
 
-  getTools(): ToolDefinition[] {
-    // 工具 deferred 化（框架改革三期）：模型可见清单 = 常驻核心（CORE_TOOL_NAMES）
-    // + 动态能力工具（skill/MCP 获取回路，二期教学的载体，整体常驻）+ 用户自装
-    // 的外部脚本工具（少数派、用户明确装过，藏起来是敌意）+ **已激活**的长尾
-    // 内置工具与 MCP 工具。长尾与 MCP 留在注册表里但不再自动可见——rea 一类
-    // 两百工具的 MCP server 全量随表是几千 token 的刚需浪费；经 discover_tools
-    // 搜索并激活后才进清单。与 2026-10-13「注册即可见」判例不冲突：那次修的
-    // 是「执行路通、模型看不见且无发现路径」；现在发现路径（discover_tools）
-    // 本身常驻，藏起来的工具都有路可寻。MCP 工具的排除面仍在连接层
-    // （mcpExcludedPrefixes），这里不再滤第二次。
+  /** P1-2：常驻可见工具判定（不含 discover 激活项）。
+   *  - public 工具：只有 CORE 常驻（长尾内置走 discover）。
+   *  - 非 public：用户自装外部脚本工具常驻（少数派、用户明确装过，藏起来是
+   *    敌意）；动态能力工具（skill/MCP 获取回路、渠道配置、桌面控制/多窗）
+   *    从 2026-12-28 起也走 discover——它们原本整体常驻 ≈2.2k token，而近
+   *    30 天观测里多数零调用。MCP 工具仍默认隐藏。 */
+  private isResidentVisible(tool: TaggedTool): boolean {
+    const { name, tags } = tool;
+    if (isPublicToolName(name)) return name === 'discover_tools' || CORE_TOOL_NAMES.has(name);
+    if (isDynamicCapabilityTool(name)) return capabilityToolsStayResident();
+    return tags.includes(Tags.EXTERNAL);
+  }
+
+  /** 可被 discover_tools 索引并激活的工具：非子代理、非隐藏、非常驻，
+   *  且属于长尾内置 / 动态能力 / MCP 三类（任意自定义非公开工具不因搜索
+   *  意外变成模型可见）。 */
+  private isDeferableTool(tool: TaggedTool): boolean {
+    if (tool.tags.includes(Tags.AGENT)) return false;
+    if (HIDDEN_TOOL_NAMES.has(tool.name)) return false;
+    if (this.isResidentVisible(tool)) return false;
+    if (isDynamicCapabilityTool(tool.name)) return true;
+    return isPublicToolName(tool.name) || tool.tags.includes(Tags.MCP);
+  }
+
+  /** P1-2：常驻可见工具（按注册序）。调用方把常驻工具放在工具清单前段、
+   *  把其他固定组（子代理等）排在它们之后、把 getActivatedDeferredTools()
+   *  放到最后一组——这样 discover_tools 激活新工具只向后追加，既有整个
+   *  数组前缀原样不动。 */
+  getResidentTools(): ToolDefinition[] {
     return this.tools
-      .filter(({ name, tags }) =>
-        (isPublicToolName(name)
-          ? name === 'discover_tools' || CORE_TOOL_NAMES.has(name) || this.activatedDeferred.has(name)
-          : isDynamicCapabilityTool(name)
-            || tags.includes(Tags.EXTERNAL)
-            || (tags.includes(Tags.MCP) && this.activatedDeferred.has(name)))
-        && (!this.visibilityGate || this.visibilityGate(name)))
+      .filter((tool) => this.isResidentVisible(tool))
+      .filter((tool) => !this.visibilityGate || this.visibilityGate(tool.name))
       .map(({ name, description, input_schema }) => ({ name, description, input_schema }));
+  }
+
+  /** P1-2：已激活的 deferred 工具（按激活顺序，应追加在整个工具清单最尾部）。 */
+  getActivatedDeferredTools(): ToolDefinition[] {
+    const byName = new Map(this.tools.map((tool) => [tool.name, tool]));
+    const activated: TaggedTool[] = [];
+    for (const name of this.activatedDeferred) {
+      const tool = byName.get(name);
+      if (tool && !this.isResidentVisible(tool)) activated.push(tool);
+    }
+    return activated
+      .filter((tool) => !this.visibilityGate || this.visibilityGate(tool.name))
+      .map(({ name, description, input_schema }) => ({ name, description, input_schema }));
+  }
+
+  getTools(): ToolDefinition[] {
+    // 工具 deferred 化（框架改革三期 + P1-2）：模型可见清单 = 常驻核心
+    // （CORE_TOOL_NAMES）+ 用户自装外部脚本工具 + **已激活**的长尾内置 /
+    // 动态能力工具 / MCP 工具。常驻部分永远在前、保持注册顺序；已激活项
+    // 按激活顺序追加到尾部——这样 discover_tools 展开一项时既有工具数组
+    // 仍是新数组的前缀，provider 的前缀缓存不会被中部插入打断（旧实现按
+    // 注册位置插入，git_log 这类中段工具一激活就改写前面所有 schema 位置）。
+    // MCP 工具的排除面仍在连接层（mcpExcludedPrefixes），这里不再滤第二次。
+    return [...this.getResidentTools(), ...this.getActivatedDeferredTools()];
+  }
+
+  /** P1-2 稳定前缀观测：当前已激活的 deferred 工具名（激活顺序）。
+   *  观测层据此从完整工具清单里剥离尾部增量，判断常驻前缀是否被改写。 */
+  getActivatedDeferredNames(): string[] {
+    return [...this.activatedDeferred];
   }
 
   /** Subagent tools (Tags.AGENT) — the parent LLM's delegation surface. These
@@ -290,13 +342,10 @@ export class ToolRegistry implements ToolAdapter {
     const tokens = (query ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
     const scored: { tool: TaggedTool; score: number }[] = [];
     for (const tool of this.tools) {
-      if (tool.tags.includes(Tags.AGENT)) continue;
-      if (isPublicToolName(tool.name) && (tool.name === 'discover_tools' || CORE_TOOL_NAMES.has(tool.name))) continue;
       // 隐藏工具没有发现路径：discover 激活它们只会把「已退役但能用」的工具
       // 重新推给模型，与收口检索面的目的相反。
-      if (HIDDEN_TOOL_NAMES.has(tool.name)) continue;
+      if (!this.isDeferableTool(tool)) continue;
       if (this.activatedDeferred.has(tool.name)) continue;
-      if (isDynamicCapabilityTool(tool.name)) continue;
       if (this.visibilityGate && !this.visibilityGate(tool.name)) continue;
       const haystack = `${tool.name} ${tool.description}`.toLowerCase();
       let score = 0;
@@ -332,10 +381,8 @@ export class ToolRegistry implements ToolAdapter {
       // 零命中时把目录亮出来：模型此时最需要的是「还有什么可找」，而不是
       // 一句干巴巴的 no results。目录只在被搜索时进对话，不占常驻预算。
       const catalog = this.tools
-        .filter((tool) => !tool.tags.includes(Tags.AGENT)
-          && !(isPublicToolName(tool.name) && (tool.name === 'discover_tools' || CORE_TOOL_NAMES.has(tool.name)))
+        .filter((tool) => this.isDeferableTool(tool)
           && !this.activatedDeferred.has(tool.name)
-          && !isDynamicCapabilityTool(tool.name)
           && (!this.visibilityGate || this.visibilityGate(tool.name)))
         .map((tool) => tool.name);
       return {

@@ -103,6 +103,12 @@ const QUESTION_FORM_RE = new RegExp(
  * 完整工具 schema 与工作区上下文。
  */
 const PERSONAL_CHAT_RE = /(?:(?:你|您)(?:今天|今日|今晚|现在|目前|最近|这两天)?(?:过得|心情|状态|感觉|累|忙|开心|高兴|难过|好吗|还好吗|怎么样|怎样|在(?:做|干|忙)(?:什么|啥|嘛)?)|过得(?:怎么样|怎样|如何|好吗)|在(?:做|干|忙)(?:什么|啥|嘛)|最近(?:有什么|有啥)(?:好看|好玩|好听|值得|推荐)[^，。！？?!]{0,12})/;
+/**
+ * 英文版个人寒暄问句：带 today/now 的“你今天怎么样/在干嘛”会被实时疑问兜底
+ * 误升成任务档（回放样本 EN_PERSONAL_*）。只拦问候对象是“你/你的状态”的句式，
+ * “what is the weather today” 这类外部事实查询仍走 work。
+ */
+const EN_PERSONAL_CHAT_RE = /\b(?:how\s+are\s+you(?:\s+(?:doing|feeling|holding\s+up))?(?:\s+(?:today|now|tonight|recently))?|how(?:'s|\s+is)\s+(?:it\s+going|your\s+(?:day|mood|feeling))|what\s+are\s+you\s+(?:doing|up\s+to)(?:\s+(?:today|now|tonight|recently))?|are\s+you\s+(?:ok|okay|happy|busy|tired)(?:\s+(?:today|now|tonight|recently))?)\b/i;
 
 /** 代码块 / URL / 路径形态：短句也能装下真工作。 */
 const CODE_BLOCK_RE = /```/;
@@ -126,7 +132,8 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
   if (text.length > 200) return { mode: 'work', reason: 'long-form' };
   if (WORK_CUE_RE.test(text)) return { mode: 'work', reason: 'work-cue' };
-  if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text) && !PERSONAL_CHAT_RE.test(text)) {
+  if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text)
+    && !PERSONAL_CHAT_RE.test(text) && !EN_PERSONAL_CHAT_RE.test(text)) {
     return { mode: 'work', reason: 'live-question' };
   }
   return { mode: 'chat', reason: 'light-chat' };

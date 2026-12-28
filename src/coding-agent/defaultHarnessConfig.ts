@@ -13,7 +13,7 @@ import { DefaultFailurePolicy } from '../engine/FailurePolicy';
 import { Verifier, createDefaultVerifier } from './Verifier';
 import { resolvePromptBudget } from '../shared/PromptAssembler';
 import type { PromptBudgetConfig } from '../shared/providers';
-import type { LLMAdapter, ToolDefinition, FailurePolicy, FailureHistory, HookRouter } from '../shared/types';
+import type { LLMAdapter, ToolDefinition, FailurePolicy, FailureHistory, HookRouter, TokenUsage } from '../shared/types';
 
 export interface DefaultHarnessPlumbing {
   contextEngine: ContextEngine;
@@ -42,6 +42,9 @@ export interface DefaultHarnessConfigOptions {
   cacheWindowKey?: string;
   /** 智能上下文档位的有效窗口封顶（见 shared/contextMode）。 */
   maxTokensCap?: number;
+  /** L2 摘要调用的用量回调（2026-12-28）：透传给 ContextEngine，由宿主
+   *  计入压缩成本账，摘要调用不再游离在主/辅助账之外。 */
+  onSummaryUsage?: (usage?: TokenUsage) => void;
 }
 
 export function createDefaultHarnessConfig(options: DefaultHarnessConfigOptions): DefaultHarnessPlumbing {
@@ -57,6 +60,7 @@ export function createDefaultHarnessConfig(options: DefaultHarnessConfigOptions)
       llm: options.llm,
       rehydration: options.rehydration,
       cacheWindowKey: options.cacheWindowKey,
+      onSummaryUsage: options.onSummaryUsage,
     }),
     verifier: createDefaultVerifier(),
     hooks: new DefaultHookRouter(),

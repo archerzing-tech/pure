@@ -55,6 +55,30 @@ describe('createDefaultHarnessConfig — 9.1 rehydration forwarding', () => {
     expect(block!.content).toContain('wire the parser');
   });
 
+  it('forwards the L2 summary usage callback into the ContextEngine', async () => {
+    const reported: Array<{ promptTokens?: number; completionTokens?: number } | undefined> = [];
+    const plumbing = createDefaultHarnessConfig({
+      llm: {
+        stream: llm.stream,
+        complete: async () => ({
+          content: 'summary',
+          toolCalls: [],
+          usage: { promptTokens: 900, completionTokens: 120 },
+        }),
+      },
+      promptBudget: SMALL_BUDGET,
+      toolsProvider: () => [],
+      onSummaryUsage: (usage) => reported.push(usage),
+    });
+
+    const result = await plumbing.contextEngine.compact([...pair('a', 5000), ...pair('b', 5000)]);
+
+    expect(result.evictedMessages).toBeGreaterThan(0);
+    expect(result.summaryUsage).toEqual({ promptTokens: 900, completionTokens: 120 });
+    expect(reported).toEqual([{ promptTokens: 900, completionTokens: 120 }]);
+    expect(typeof result.netSavedTokens).toBe('number');
+  });
+
   it('builds a host-agnostic engine when no rehydration hooks are supplied', async () => {
     const plumbing = createDefaultHarnessConfig({
       llm,

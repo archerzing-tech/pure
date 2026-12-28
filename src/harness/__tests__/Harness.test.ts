@@ -1760,7 +1760,7 @@ describe('Harness lesson reflector (E1.1)', () => {
     reflect?: LLMAdapter;
     reflection?: { enabled?: boolean; dailyCap?: number; sessionCap?: number };
     evolutionEnabled?: boolean;
-    onAuxUsage?: (kind: 'reflect' | 'sideAnswer', usage?: { promptTokens?: number; completionTokens?: number }) => void;
+    onAuxUsage?: (kind: 'reflect' | 'sideAnswer' | 'compaction', usage?: { promptTokens?: number; completionTokens?: number }) => void;
   }): Harness {
     // A working read_file adapter so the engine actually executes the tool
     // rounds — without one it abandons the loop after the first call and the

@@ -98,6 +98,10 @@ export interface ContextEngineConfig {
    *  没有它会串话：A 会话的 defer 事实被 B 会话的 envFacts 取走。缺省空串
    *  保持单会话宿主（测试、一次性 CLI）的旧行为。 */
   cacheWindowKey?: string;
+  /** L2 摘要调用的用量回调（2026-12-28）：每次真正发起摘要后调用一次，
+   *  成功传响应 usage，失败/超时传 undefined（只记调用次数）。宿主据此把
+   *  压缩成本与 reflect / sideAnswer 分账，否则摘要调用会从账上消失。 */
+  onSummaryUsage?: (usage?: TokenUsage) => void;
 }
 
 export interface ContextCompactionOptions {
@@ -155,6 +159,11 @@ export interface ContextCompactionResult {
   rehydratedFiles: number;
   /** L3 — a live plan/todo list was restated after the compaction. */
   restoredPlan: boolean;
+  /** 本次压缩前后的窗口估算差（排序后，可正可负）。仅真实 compact 路径填充，
+   *  旧调用方/测试桩缺省按无数据。 */
+  netSavedTokens?: number;
+  /** 本次 L2 摘要调用报告的总用量（无 usage 或未调用时缺省）。 */
+  summaryUsage?: TokenUsage;
 }
 
 interface MessageGroup {
@@ -837,6 +846,7 @@ export class ContextEngine {
       microcompaction: config.microcompaction,
       rehydration: config.rehydration,
       cacheWindowKey: config.cacheWindowKey,
+      onSummaryUsage: config.onSummaryUsage,
     };
   }
 
@@ -1260,6 +1270,7 @@ export class ContextEngine {
         reclaimedTokens,
         rehydratedFiles: earlyRehydration?.files ?? 0,
         restoredPlan: earlyRehydration?.restoredPlan ?? false,
+        netSavedTokens: preTokens - earlyTokens,
       });
     }
 
@@ -1403,6 +1414,7 @@ export class ContextEngine {
     // not worth a call.
     let summaryMessage: Message | undefined;
     let summarized = false;
+    let summaryUsage: TokenUsage | undefined;
     if (!options.skipSummary && this.config.llm && evictedRetainableMessages > 0) {
       try {
         const summaryInput = priorSummary ? [priorSummary, ...evicted] : evicted;
@@ -1421,6 +1433,7 @@ export class ContextEngine {
         ]).finally(() => {
           if (timer !== undefined) clearTimeout(timer);
         });
+        summaryUsage = summary.usage;
         summaryMessage = {
           role: 'system',
           // 压缩产物不是稳定前缀（2026-12-02 A-P4）：标 internal，让适配器
@@ -1432,6 +1445,12 @@ export class ContextEngine {
         summarized = true;
       } catch {
         // A failed summary must never prevent the bounded recent window.
+      }
+      // 记账回调放在 try/catch 之外：观测抛出不能把已成功的摘要拖成失败。
+      try {
+        this.config.onSummaryUsage?.(summaryUsage);
+      } catch {
+        // 观测只是分账，不影响压缩结果。
       }
     }
 
@@ -1490,6 +1509,8 @@ export class ContextEngine {
       reclaimedTokens,
       rehydratedFiles,
       restoredPlan,
+      netSavedTokens: preTokens - estimatedTokens,
+      ...(summaryUsage ? { summaryUsage } : {}),
     });
   }
 

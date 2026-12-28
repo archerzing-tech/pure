@@ -76,30 +76,40 @@ describe('aux usage stats persistence (2026-12-26 backlog 5)', () => {
       const sessionId = `stats-aux-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       saveSessionStats(sessionId, {
         turns: 2,
-        auxCalls: { reflect: 1, sideAnswer: 2 },
+        auxCalls: { reflect: 1, sideAnswer: 2, compaction: 3 },
         auxUsage: {
           reflect: { promptTokens: 1_200, completionTokens: 340 },
           sideAnswer: { promptTokens: 800, completionTokens: 90, cacheHitTokens: 600 },
+          compaction: { promptTokens: 4_000, completionTokens: 500 },
         },
+        compactionSavedTokens: 12_345,
+        compactionEvictedMessages: 7,
         searches: [], fileWrites: [], fileReads: [], commands: [],
       });
       const loaded = loadSessionStats(sessionId);
-      expect(loaded.auxCalls).toEqual({ reflect: 1, sideAnswer: 2 });
+      expect(loaded.auxCalls).toEqual({ reflect: 1, sideAnswer: 2, compaction: 3 });
       expect(loaded.auxUsage).toEqual({
         reflect: { promptTokens: 1_200, completionTokens: 340 },
         sideAnswer: { promptTokens: 800, completionTokens: 90, cacheHitTokens: 600 },
+        compaction: { promptTokens: 4_000, completionTokens: 500 },
       });
+      expect(loaded.compactionSavedTokens).toBe(12_345);
+      expect(loaded.compactionEvictedMessages).toBe(7);
 
       const badId = `${sessionId}-bad`;
       saveSessionStats(badId, {
         turns: 1,
         auxCalls: { reflect: -1, bogus: Number.NaN } as any,
         auxUsage: { reflect: { promptTokens: -5, completionTokens: 'x' }, empty: {} } as any,
+        compactionSavedTokens: Number.NaN as any,
+        compactionEvictedMessages: -3 as any,
         searches: [], fileWrites: [], fileReads: [], commands: [],
       });
       const bad = loadSessionStats(badId);
       expect(bad.auxCalls).toBeUndefined();
       expect(bad.auxUsage).toBeUndefined();
+      expect(bad.compactionSavedTokens).toBeUndefined();
+      expect(bad.compactionEvictedMessages).toBeUndefined();
     } finally {
       (globalThis as any).localStorage = previousStorage;
     }

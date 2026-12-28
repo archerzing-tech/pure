@@ -1,6 +1,7 @@
 import type { EngineEvent, RequestTokenComposition, TokenUsage, ToolResult, VerificationSummary } from './types';
 import { isGreenEvidenceCommand } from './stopAtGreen';
 import type { AdaptiveStrategy } from './adaptiveControl';
+import type { ContextMode } from './contextMode';
 
 export interface VerificationObservation {
   status: VerificationSummary['status'];
@@ -116,6 +117,42 @@ export interface MemoryInjectionObservation {
 
 export interface RequestCompositionObservation extends RequestTokenComposition {}
 
+/** P1-2 稳定前缀观测：本次请求的 system + 工具清单指纹（只存 hash 与计数，
+ *  不存提示正文/schema）。`stableHash` 覆盖 system + 常驻工具清单（不含
+ *  discover 激活后追加到尾部的 deferred 工具）；它连续不变 = provider 前缀
+ *  缓存的前缀部分未被打断。旧记录缺字段按「无数据」处理，不按零补齐。 */
+export interface PrefixObservation {
+  systemHash: string;
+  /** 完整工具清单（含激活尾部）的 hash。 */
+  toolsHash: string;
+  /** system + 常驻工具清单的合成 hash（稳定前缀指纹）。 */
+  stableHash: string;
+  toolCount: number;
+  residentToolCount: number;
+}
+
+/** 计算一份前缀指纹：把激活过的 deferred 工具从工具清单里剥离后作为常驻
+ *  前缀。纯函数，供 Harness 写入与测试复用。 */
+export function observePromptPrefix(
+  systemPrompt: string,
+  tools: ReadonlyArray<{ name: string; description: string; input_schema: unknown }>,
+  activatedDeferredNames: readonly string[] = [],
+): PrefixObservation {
+  const activated = new Set(activatedDeferredNames);
+  const stable = tools.filter((tool) => !activated.has(tool.name));
+  const hashTools = (defs: ReadonlyArray<{ name: string; description: string; input_schema: unknown }>): string =>
+    hashObservationText(JSON.stringify(defs.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input_schema }))));
+  const systemHash = hashObservationText(systemPrompt);
+  const stableToolsHash = hashTools(stable);
+  return {
+    systemHash,
+    toolsHash: hashTools(tools),
+    stableHash: hashObservationText(`${systemHash}:${stableToolsHash}`),
+    toolCount: tools.length,
+    residentToolCount: stable.length,
+  };
+}
+
 export interface AgentRunObservation {
   type: 'agent_run';
   traceId: string;
@@ -153,6 +190,12 @@ export interface AgentRunObservation {
   /** 每发请求的 token 构成（最近 200 发）：system / 工具 schema / 历史 /
    *  工具结果 / reasoning 分账，用来定位常驻提示与工具清单的固定成本。 */
   requestCompositions?: RequestCompositionObservation[];
+  /** 本轮上下文档位与宿主判据（智能上下文切换，2026-12-28）。只记枚举与机械
+   *  reason，不记用户文本；旧记录缺席=无数据，不按 work 补齐。 */
+  contextMode?: ContextMode;
+  contextModeReason?: string;
+  /** P1-2 稳定前缀观测（可选；旧记录缺席=无数据）。 */
+  prefix?: PrefixObservation;
 }
 
 /** T1 — one role delegation observed with its identity (`ag-xxxxxxxx`),
@@ -262,6 +305,9 @@ export interface AgentRunObservationInput {
   startedAt?: number;
   strategy?: StrategyObservation;
   memoryInjection?: MemoryInjectionObservation;
+  contextMode?: ContextMode;
+  contextModeReason?: string;
+  prefix?: PrefixObservation;
 }
 
 export interface PromptObservabilityOptions {
@@ -457,6 +503,9 @@ export class PromptObservability {
     // (`strategy: undefined` serializes away, but the live object keeps the
     // key — the strict form costs nothing and makes the contract explicit).
     if (input.memoryInjection) record.memoryInjection = input.memoryInjection;
+    if (input.contextMode !== undefined) record.contextMode = input.contextMode;
+    if (input.contextModeReason !== undefined) record.contextModeReason = input.contextModeReason;
+    if (input.prefix) record.prefix = input.prefix;
     this.roundState.set(traceId, { reasoningThisRound: 0, wentGreen: false, postGreen: 0, toolArgs: new Map() });
     this.activeRuns.set(traceId, record);
     return traceId;

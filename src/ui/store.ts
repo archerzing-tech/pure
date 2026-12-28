@@ -1001,8 +1001,13 @@ export interface SessionStats {
   /** 按触发原因分的压缩次数（cache-cold / hard-budget / stale-write /
    *  provider-rejected / timeout-salvage…）：校准 60K 冷水位与压缩震荡。 */
   compactionReasons?: Record<string, number>;
-  /** 后台辅助调用次数（reflect = 回合末反思，sideAnswer = 插话旁答）。
-   *  与主回合轮次分开记，才能确认轻档适配器是否在被调用。 */
+  /** 压缩回收的估算 token 净变化（压缩前 − 压缩后，可负）：与 auxUsage
+   *  的 compaction 栏同屏回答「压缩省了多少 / 摘要花了多少」（2026-12-28）。 */
+  compactionSavedTokens?: number;
+  /** 压缩整组驱逐的消息条数累计（与 netSavedTokens 配套，便于判读收益来源）。 */
+  compactionEvictedMessages?: number;
+  /** 后台辅助调用次数（reflect = 回合末反思，sideAnswer = 插话旁答，
+   *  compaction = L2 摘要）。与主回合轮次分开记，才能确认轻档适配器是否在被调用。 */
   auxCalls?: Record<string, number>;
   /** 后台辅助调用按类别累计的 token 用量：单独成账，避免把轻档调用的
    *  消耗混进主回合 usage 掩盖长思考抬头的信号。 */
@@ -1128,17 +1133,35 @@ function normalizeStats(stats: SessionStats): SessionStats {
   const auxUsage = normalizeTokenUsageMap(stats.auxUsage);
   const commandReuseHits = Number.isFinite(stats.commandReuseHits) ? Math.max(0, Math.floor(stats.commandReuseHits as number)) : 0;
   const subagentCommandReuseHits = Number.isFinite(stats.subagentCommandReuseHits) ? Math.max(0, Math.floor(stats.subagentCommandReuseHits as number)) : 0;
+  const compactionSavedTokens = Number.isFinite(stats.compactionSavedTokens)
+    ? Math.trunc(stats.compactionSavedTokens as number)
+    : undefined;
+  const compactionEvictedMessages = Number.isFinite(stats.compactionEvictedMessages)
+    && (stats.compactionEvictedMessages as number) > 0
+    ? Math.floor(stats.compactionEvictedMessages as number)
+    : undefined;
   // 先剥掉待规范化的字段再展开：只写「有效才带」，无效/脏值不得随 ...stats 漏回去。
-  const { compactionReasons: _rawReasonCounts, auxCalls: _rawAuxCalls, auxUsage: _rawAuxUsage, ...rest } = stats;
+  const {
+    compactionReasons: _rawReasonCounts,
+    auxCalls: _rawAuxCalls,
+    auxUsage: _rawAuxUsage,
+    compactionSavedTokens: _rawSavedTokens,
+    compactionEvictedMessages: _rawEvictedMessages,
+    ...rest
+  } = stats;
   void _rawReasonCounts;
   void _rawAuxCalls;
   void _rawAuxUsage;
+  void _rawSavedTokens;
+  void _rawEvictedMessages;
   return {
     ...rest,
     turns,
     totalTurns,
     compactions,
     ...(compactionReasons ? { compactionReasons } : {}),
+    ...(compactionSavedTokens !== undefined ? { compactionSavedTokens } : {}),
+    ...(compactionEvictedMessages !== undefined ? { compactionEvictedMessages } : {}),
     ...(auxCalls ? { auxCalls } : {}),
     ...(auxUsage ? { auxUsage } : {}),
     commandReuseHits,
@@ -1183,6 +1206,8 @@ function normalizeLoadedStats(data: Partial<SessionStats>): SessionStats {
     totalTurns: data.totalTurns,
     compactions: data.compactions,
     compactionReasons: data.compactionReasons,
+    compactionSavedTokens: data.compactionSavedTokens,
+    compactionEvictedMessages: data.compactionEvictedMessages,
     auxCalls: data.auxCalls,
     auxUsage: data.auxUsage,
     searches: data.searches ?? [],

@@ -57,6 +57,39 @@ describe('PromptObservability', () => {
     expect(observability.records()).toHaveLength(2);
   });
 
+  it('记录本回合上下文档位与判定 reason；缺省不写字段', () => {
+    const observability = new PromptObservability({}, new InMemoryPromptObservationStore());
+    const withMode = observability.startRun({ sessionId: 's-mode', contextMode: 'chat', contextModeReason: 'light-chat' });
+    observability.finishRun(withMode);
+    const legacy = observability.startRun({ sessionId: 's-legacy' });
+    observability.finishRun(legacy);
+    const runs = observability.records().filter((r) => r.type === 'agent_run');
+    const modeRun = runs.find((r) => r.type === 'agent_run' && r.sessionId === 's-mode');
+    expect(modeRun && modeRun.type === 'agent_run' ? modeRun.contextMode : undefined).toBe('chat');
+    expect(modeRun && modeRun.type === 'agent_run' ? modeRun.contextModeReason : undefined).toBe('light-chat');
+    const legacyRun = runs.find((r) => r.type === 'agent_run' && r.sessionId === 's-legacy');
+    expect(legacyRun && legacyRun.type === 'agent_run' ? 'contextMode' in legacyRun : true).toBe(false);
+    expect(JSON.stringify(legacyRun)).not.toContain('contextMode');
+  });
+
+  it('P1-2：prefix 指纹随 startRun 写入，缺省不写字段（旧格式兼容）', () => {
+    const observability = new PromptObservability({}, new InMemoryPromptObservationStore());
+    const withPrefix = observability.startRun({
+      sessionId: 's-prefix',
+      prefix: { systemHash: 'a1', toolsHash: 't1', stableHash: 'st1', toolCount: 4, residentToolCount: 4 },
+    });
+    observability.finishRun(withPrefix);
+    const legacy = observability.startRun({ sessionId: 's-prefix-legacy' });
+    observability.finishRun(legacy);
+    const runs = observability.records().filter((r) => r.type === 'agent_run');
+    const prefixRun = runs.find((r) => r.sessionId === 's-prefix');
+    expect(prefixRun && prefixRun.type === 'agent_run' ? prefixRun.prefix : undefined).toEqual({
+      systemHash: 'a1', toolsHash: 't1', stableHash: 'st1', toolCount: 4, residentToolCount: 4,
+    });
+    const legacyRun = runs.find((r) => r.sessionId === 's-prefix-legacy');
+    expect(legacyRun && legacyRun.type === 'agent_run' ? 'prefix' in legacyRun : true).toBe(false);
+  });
+
   it('每发请求 token 构成进 agent_run 记录（最近 200 发封顶）', () => {
     const observability = new PromptObservability({}, new InMemoryPromptObservationStore());
     const traceId = observability.startRun({ sessionId: 'session-comp' });

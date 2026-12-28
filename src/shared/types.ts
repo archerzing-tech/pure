@@ -271,6 +271,9 @@ export interface ToolAdapter {
    * must not be interrupted mid-write. */
   getMetadata(toolName: string): { sideEffects?: boolean; isWrite?: boolean; timeoutMs?: number; interruptible?: boolean } | undefined;
   getTools(): ToolDefinition[];
+  /** 可选：经 discover_tools 激活并追加到工具清单尾部的 deferred 工具名
+   *  （P1-2 前缀观测用；普通适配器/钉死清单不实现）。 */
+  getActivatedDeferredNames?(): string[];
   getSnapshotPort?(): WorkspaceSnapshotPort | undefined;
   /** 可选：工作区级真实类型诊断（tsserver/pyright/go vet/cargo check）。质量门禁
    *  在验证失败时用它补充可定位的诊断，替代仅靠正则解析命令输出。 */
@@ -384,6 +387,8 @@ export interface ReactiveCompactionOutcome {
   evictedMessages?: number;
   reclaimedTokens?: number;
   estimatedTokens?: number;
+  /** 压缩前后窗口估算净变化（可负）；用于与摘要成本对账。 */
+  netSavedTokens?: number;
 }
 
 /** 9.1 — the minimal surface the engine needs for compaction. Two call sites:
@@ -990,7 +995,7 @@ export type EngineEvent =
   // `attempt: 0` is the engine's PROACTIVE pre-send pass (no provider
   // rejection involved); 1..N are the reactive retries. Observability only —
   // the compaction itself is transparent to the user.
-  | { type: 'ContextCompactRetry'; payload: { stage?: 'start' | 'done'; attempt: number; evictedMessages: number; reclaimedTokens: number; estimatedTokens: number; /** 触发原因（cache-cold / hard-budget / stale-write / provider-rejected / timeout-salvage…），落 stats.json 与 turn_settled 供校准水位。 */ reason?: string }; timestamp: number }
+  | { type: 'ContextCompactRetry'; payload: { stage?: 'start' | 'done'; attempt: number; evictedMessages: number; reclaimedTokens: number; estimatedTokens: number; /** 压缩前后窗口估算净变化（token，可负）；done 事件填，用于与摘要成本同账。 */ netSavedTokens?: number; /** 触发原因（cache-cold / hard-budget / stale-write / provider-rejected / timeout-salvage…），落 stats.json 与 turn_settled 供校准水位。 */ reason?: string }; timestamp: number }
   // Wire-layer lifecycle (retries / backoff / route failover) forwarded from
   // the transport so a long silent connect window can be labeled honestly
   // ("连接不太顺，正在重试…") instead of reading as a frozen model.

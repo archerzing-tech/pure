@@ -857,7 +857,12 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     // can actually delegate (getTools() alone filters subagents out).
     // stop_branch 条件追加：有在飞委派支时才可见（分支控制工具）。
     branchControlDefs = () => orchestrator.branchControlToolDefs();
-    toolsDefs = [...tools.getTools(), ...tools.getSubagentTools(), ...branchControlDefs()];
+    toolsDefs = [
+      ...tools.getResidentTools(),
+      ...tools.getSubagentTools(),
+      ...branchControlDefs(),
+      ...tools.getActivatedDeferredTools(),
+    ];
   }
 
   // User hooks (hooks.json): only the global layer (~/.pure) is loaded for
@@ -921,7 +926,12 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     // 在同一 run 的下一个请求就可见——清单逐请求重算（与 GUI 的 CodingAgent
     // 同款），启动时钉死的 toolsDefs 只作无注册表路径的兜底。
     toolsDefsProvider: tools instanceof ToolRegistry
-      ? () => [...tools.getTools(), ...tools.getSubagentTools(), ...branchControlDefs()]
+      ? () => [
+          ...tools.getResidentTools(),
+          ...tools.getSubagentTools(),
+          ...branchControlDefs(),
+          ...tools.getActivatedDeferredTools(),
+        ]
       : undefined,
     budget: DEFAULT_BUDGET,
     stateStore: store,
