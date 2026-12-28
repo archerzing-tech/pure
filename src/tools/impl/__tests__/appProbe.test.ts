@@ -3,7 +3,7 @@
 // 真机探测（plutil/codesign/otool 等）由宿主命令完成；这里锁纯逻辑与失败路径。
 
 import { describe, expect, it } from 'bun:test';
-import { appSlug, classifyAppForm, extensionSeamsFor, isJavaArchivePath, isManagedAssemblyPath, isSafeManagedSelector, isSafeRizinSelector, parseGhidraMarkedOutput, runAppProbeTool, runBinaryQueryTool } from '../appProbe';
+import { appSlug, classifyAppForm, extensionSeamsFor, isJavaArchivePath, isManagedAssemblyPath, isSafeManagedSelector, isSafeRizinSelector, parseGhidraMarkedOutput, runAppProbeTool, runBinaryQueryTool, runPowerShell } from '../appProbe';
 import type { ToolRuntime } from '../../runtime';
 
 function fakeRuntime(): ToolRuntime {
@@ -91,6 +91,29 @@ describe('tool argument validation (no host side effects)', () => {
     const r = await runBinaryQueryTool({ query: 'plist' }, fakeRuntime());
     expect(r.ok).toBe(false);
     expect(r.output).toContain('requires `target`');
+  });
+});
+
+describe('runPowerShell argument transport', () => {
+  it('encodes script and binds args as quoted block arguments instead of appending raw argv', async () => {
+    let sent: string[] = [];
+    const runtime: ToolRuntime = {
+      ...fakeRuntime(),
+      runArgv: async (argv) => {
+        sent = argv;
+        return { exitCode: 0, stdout: 'ok', stderr: '' };
+      },
+    };
+    const host = { powershell: 'powershell.exe', mode: 'windows', sh: null } as unknown as Parameters<typeof runPowerShell>[1];
+    const script = '$p=$args[0]; Write-Output $p';
+    const arg = "C:\\Program Files\\O'Brien\\app.exe";
+    const r = await runPowerShell(runtime, host, script, [arg], 4000);
+    expect(r.exitCode).toBe(0);
+    expect(sent.slice(0, 4)).toEqual(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    expect(sent).toHaveLength(5);
+    const decoded = Buffer.from(sent[4] ?? '', 'base64').toString('utf16le');
+    expect(decoded).toContain(script);
+    expect(decoded).toContain("'C:\\Program Files\\O''Brien\\app.exe'");
   });
 });
 

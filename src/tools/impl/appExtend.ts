@@ -27,6 +27,10 @@ function toRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+function psQuote(s: string): string {
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
 function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -154,9 +158,10 @@ mkdir -p "$(dirname "$DST")"
 cp -Rp "$SRC" "$DST"
 echo "restored: $DST"
 `;
+  // PowerShell 双引号字符串里 \\ 不转义且会展开 $，Windows 路径必须用单引号字面量。
   const psScript = `# Restore the working copy from the original app. Never modifies the original.
-$src = ${JSON.stringify(record.source)}
-$dst = ${JSON.stringify(record.copyPath)}
+$src = ${psQuote(record.source)}
+$dst = ${psQuote(record.copyPath)}
 if (-not (Test-Path -LiteralPath $src)) { Write-Error "source missing: $src"; exit 2 }
 if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null

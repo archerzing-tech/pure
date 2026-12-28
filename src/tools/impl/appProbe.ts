@@ -338,9 +338,26 @@ export async function runSh(runtime: ToolRuntime, host: Host, script: string, ar
   return runCmd(runtime, [host.sh, '-c', script, '_', ...args], timeoutMs, signal);
 }
 
+function psQuote(s: string): string {
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+/** Windows PowerShell 的 -Command 会把后续参数拼进脚本文本，而不是绑定到 $args
+ * （还会让含空格/引号的路径直接破坏脚本或注入命令）。脚本与参数改为 UTF-16LE
+ * 编码后的 -EncodedCommand，参数用单引号字面量作为脚本块实参传入。 */
+function encodePowerShell(script: string): string {
+  let binary = '';
+  for (let i = 0; i < script.length; i += 1) {
+    const code = script.charCodeAt(i);
+    binary += String.fromCharCode(code & 0xff, code >>> 8);
+  }
+  return btoa(binary);
+}
+
 export async function runPowerShell(runtime: ToolRuntime, host: Host, script: string, args: string[], timeoutMs = 8000, signal?: AbortSignal): Promise<ArgvRunResult> {
   if (!host.powershell) return { exitCode: -1, stdout: '', stderr: 'no PowerShell available' };
-  return runCmd(runtime, [host.powershell, '-NoProfile', '-NonInteractive', '-Command', script, ...args], timeoutMs, signal);
+  const fullScript = args.length > 0 ? `& {\n${script}\n} ${args.map(psQuote).join(' ')}` : script;
+  return runCmd(runtime, [host.powershell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShell(fullScript)], timeoutMs, signal);
 }
 
 export async function resolveTargetPath(runtime: ToolRuntime, host: Host, raw: string, signal?: AbortSignal): Promise<string | null> {
