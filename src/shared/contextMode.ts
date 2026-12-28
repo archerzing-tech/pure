@@ -283,9 +283,30 @@ export class ChatTaskEscalationFilter {
   }
 }
 
+/**
+ * P2-4 水位旋钮：有效窗口封顶默认维持 96k（任务档）/ 8k（轻聊档）观察值，
+ * 需要更大或更小工作集时用环境变量显式覆盖；非法值/非正整数一律回退默认，
+ * 不让一个拼错的配置把窗口夹成 1 token。用 env 而不是新增设置项，是因为
+ * 当前阶段只做可回退的观察旋钮，不扩设置页产品面。
+ */
+function contextBudgetOverride(name: string, fallback: number): number {
+  const raw = typeof process === 'undefined' ? undefined : process.env?.[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+export function workContextBudgetTokens(): number {
+  return contextBudgetOverride('PURE_WORK_CONTEXT_BUDGET_TOKENS', WORK_CONTEXT_BUDGET_TOKENS);
+}
+
+export function chatContextBudgetTokens(): number {
+  return contextBudgetOverride('PURE_CHAT_CONTEXT_BUDGET_TOKENS', CHAT_CONTEXT_BUDGET_TOKENS);
+}
+
 /** 把 provider 可用输入预算夹到当前档位的有效上限（小窗口保持原值）。 */
 export function contextBudgetForMode(mode: ContextMode, availableInputTokens: number): number {
-  const cap = mode === 'chat' ? CHAT_CONTEXT_BUDGET_TOKENS : WORK_CONTEXT_BUDGET_TOKENS;
+  const cap = mode === 'chat' ? chatContextBudgetTokens() : workContextBudgetTokens();
   const available = Number.isFinite(availableInputTokens) ? Math.floor(availableInputTokens) : cap;
   return Math.max(1, Math.min(available, cap));
 }

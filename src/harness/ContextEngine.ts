@@ -129,6 +129,11 @@ export interface ContextEngineConfig {
    *  清空前的工具结果/写入正文、L2 摘要快照）留一份有界副本，供
    *  recall_history 工具检索；`false` 关闭且不保留任何副本。 */
   evictedHistory?: false | EvictedHistoryLimits;
+  /** P2-4 thrash 保护（默认开启）：连续自动压缩没有净收益就停下，不再反复
+   *  付摘要/改写成本，并在结果里如实披露；`false` 或
+   *  PURE_COMPACTION_THRASH_GUARD=0 关闭。maxNoGain 可覆写连续次数（默认 2）。
+   *  显式 force（手动/反应式/超时救援）不受短路，仍可尝试自救。 */
+  thrashProtection?: false | { maxNoGain?: number };
 }
 
 export interface ContextCompactionOptions {
@@ -198,6 +203,10 @@ export interface ContextCompactionResult {
   taskState?: TaskStateCounts;
   /** P2-2 本次压缩把 L2 摘要放到了后台（尚未完成），下一次调用落位。 */
   summaryPending?: boolean;
+  /** P2-4 连续自动压缩无净收益后已停手（本次刚触发或本次被停手短路）。 */
+  thrashStopped?: boolean;
+  /** P2-4 停手时的可读事实披露（不静默停止）。 */
+  thrashDisclosure?: string;
 }
 
 interface MessageGroup {
@@ -206,6 +215,11 @@ interface MessageGroup {
 }
 
 const SUMMARY_TIMEOUT_MS = 60_000;
+
+/** P2-4 连续多少次自动压缩没有净收益后停手。 */
+const THRASH_NO_GAIN_LIMIT = 2;
+/** 净省 token 必须大于 0 才算有收益；估算抖动级的 0/负值不值得继续付成本。 */
+const THRASH_MIN_GAIN_TOKENS = 1;
 
 /** Per-message excerpt caps for the summarizer prompt. composeUserTurn
  * prepends the <task_context> wrapper to user turns; without stripping it the
@@ -823,6 +837,9 @@ export class ContextEngine {
   /** P2-3：已移出窗口内容的只读归档（内存有界，不落盘）。 */
   private evictedArchive: EvictedHistoryEntry[] = [];
   private evictedArchiveSeq = 1;
+  /** P2-4：连续无净收益的自动压缩次数；达到上限后自动压缩停手。 */
+  private noGainCompactions = 0;
+  private thrashStopped = false;
 
   constructor(config: ContextEngineConfig) {
     this.config = {
@@ -838,6 +855,7 @@ export class ContextEngine {
       taskState: config.taskState,
       asyncSummary: config.asyncSummary,
       evictedHistory: config.evictedHistory,
+      thrashProtection: config.thrashProtection,
     };
   }
 
@@ -1160,6 +1178,38 @@ export class ContextEngine {
     const staleWriteBodies = microSetting
       ? this.staleWriteClearingWorthwhile(messages, writeKeep, baseMin)
       : false;
+    // P2-4 thrash 保护：自动路径（非 force）连续无净收益后停手，避免每回合
+    // 重复付摘要/改写成本；低于所有触发线时清掉停手状态，窗口恢复后允许
+    // 重新尝试。显式 force 不短路，留给手动压缩/反应式救援自救。
+    const automaticAttempt = !options.force && (resultPressure || staleWriteBodies);
+    const thrashLimit = this.thrashLimit();
+    if (thrashLimit !== undefined && !options.force) {
+      if (!automaticAttempt) {
+        if (this.thrashStopped) {
+          this.noGainCompactions = 0;
+          this.thrashStopped = false;
+        }
+      } else if (this.thrashStopped) {
+        return this.remember({
+          messages,
+          compacted: false,
+          summarized: false,
+          summaryUnavailable: false,
+          evictedMessages: 0,
+          estimatedTokens: preTokens,
+          overBudget: configuredMax !== undefined && preTokens > configuredMax,
+          oversizedNewestGroup: false,
+          microcompactedToolResults: 0,
+          microcompactedWriteBodies: 0,
+          reclaimedTokens: 0,
+          rehydratedFiles: 0,
+          restoredPlan: false,
+          netSavedTokens: 0,
+          thrashStopped: true,
+          thrashDisclosure: this.thrashDisclosureText(),
+        });
+      }
+    }
     if (microSetting && (resultPressure || staleWriteBodies)) {
       // How far L1 must shed: reactive lands on the aggressive target (the
       // provider already refused once); soft lands just under its trigger; the
@@ -1321,7 +1371,7 @@ export class ContextEngine {
         restoredPlan: earlyRehydration?.restoredPlan ?? false,
         netSavedTokens: preTokens - earlyTokens,
         ...(earlyTaskState ? { taskState: earlyTaskState.counts } : {}),
-      });
+      }, { automaticAttempt, forced: Boolean(options.force) });
     }
 
     const kept = new Set<MessageGroup>();
@@ -1563,7 +1613,7 @@ export class ContextEngine {
       ...(summaryUsage ? { summaryUsage } : {}),
       ...(taskStateMessage ? { taskState: taskStateMessage.counts } : {}),
       ...(summaryPending ? { summaryPending } : {}),
-    });
+    }, { automaticAttempt, forced: Boolean(options.force) });
   }
 
   /** 调一次 L2 摘要（带超时）。失败返回空对象，不抛。 */
@@ -1695,14 +1745,52 @@ export class ContextEngine {
     if (toolsProvider) this.config.toolsProvider = toolsProvider;
   }
 
-  private remember(result: ContextCompactionResult): ContextCompactionResult {
-    this.lastCompactionResult = result;
+  private thrashLimit(): number | undefined {
+    if (this.config.thrashProtection === false) return undefined;
+    if (typeof process !== 'undefined' && process.env?.PURE_COMPACTION_THRASH_GUARD === '0') return undefined;
+    const configured = this.config.thrashProtection?.maxNoGain;
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+      return Math.floor(configured);
+    }
+    return THRASH_NO_GAIN_LIMIT;
+  }
+
+  private thrashDisclosureText(): string {
+    return `自动压缩已暂停：连续 ${this.noGainCompactions} 次压缩没有带来净 token 收益（窗口仍高于触发线），继续重复压缩只会白付摘要/改写成本；请减少输入或开新会话。`;
+  }
+
+  private remember(
+    result: ContextCompactionResult,
+    options: { automaticAttempt?: boolean; forced?: boolean } = {},
+  ): ContextCompactionResult {
+    const finalResult = { ...result };
+    const limit = this.thrashLimit();
+    if (limit !== undefined) {
+      if (options.automaticAttempt) {
+        if ((finalResult.netSavedTokens ?? 0) >= THRASH_MIN_GAIN_TOKENS) {
+          this.noGainCompactions = 0;
+          this.thrashStopped = false;
+        } else {
+          this.noGainCompactions += 1;
+          if (this.noGainCompactions >= limit) {
+            this.thrashStopped = true;
+            finalResult.thrashStopped = true;
+            finalResult.thrashDisclosure = this.thrashDisclosureText();
+          }
+        }
+      } else if (options.forced && (finalResult.netSavedTokens ?? 0) >= THRASH_MIN_GAIN_TOKENS) {
+        // 手动/反应式压缩真的腾出了空间：停手状态解除，后续自动压缩可再试。
+        this.noGainCompactions = 0;
+        this.thrashStopped = false;
+      }
+    }
+    this.lastCompactionResult = finalResult;
     // 真改写才算一代：no-op（包括 soft 档低于触发线）也记 compression 的话，
     // 冷却期会被每轮的空白压缩重置，defer 永远不会发生。
-    if (result.compacted || result.summarized || (result.evictedMessages ?? 0) > 0) {
+    if (finalResult.compacted || finalResult.summarized || (finalResult.evictedMessages ?? 0) > 0) {
       this.cacheWindow = noteCompaction(this.cacheWindow, Date.now());
     }
-    return result;
+    return finalResult;
   }
 
   private isCompactionSummary(message: Message): boolean {

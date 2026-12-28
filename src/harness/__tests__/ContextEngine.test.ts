@@ -1632,3 +1632,42 @@ describe('ContextEngine P2-3 evicted history recall', () => {
     expect(recalled).not.toContain('secret-archive-needle');
   });
 });
+
+describe('ContextEngine P2-4 thrash protection', () => {
+  it('stops automatic compaction after consecutive no-gain passes and discloses why', async () => {
+    const engine = new ContextEngine({ maxMessages: 100, maxTokens: 100, rehydration: false, taskState: false });
+    const msgs: Message[] = [{ role: 'user', content: 'x'.repeat(800) }];
+    const first = await engine.compactBeforeSend(msgs);
+    expect(first.thrashStopped).toBeUndefined();
+    expect(first.netSavedTokens ?? 0).toBeLessThan(1);
+    const second = await engine.compactBeforeSend(msgs);
+    expect(second.thrashStopped).toBe(true);
+    expect(second.thrashDisclosure).toContain('自动压缩已暂停');
+    const third = await engine.compactBeforeSend(msgs);
+    expect(third.messages).toBe(msgs);
+    expect(third.compacted).toBe(false);
+    expect(third.thrashStopped).toBe(true);
+    expect(third.thrashDisclosure).toContain('连续 2 次');
+  });
+
+  it('thrashProtection:false keeps retrying and manual force can clear the stop', async () => {
+    const off = new ContextEngine({ maxMessages: 100, maxTokens: 100, rehydration: false, taskState: false, thrashProtection: false });
+    const one: Message[] = [{ role: 'user', content: 'x'.repeat(800) }];
+    for (let i = 0; i < 3; i++) {
+      expect((await off.compactBeforeSend(one)).thrashStopped).toBeUndefined();
+    }
+
+    const engine = new ContextEngine({ maxMessages: 100, maxTokens: 100, rehydration: false, taskState: false });
+    await engine.compactBeforeSend(one);
+    await engine.compactBeforeSend(one);
+    expect((await engine.compactBeforeSend(one)).thrashStopped).toBe(true);
+    const mixed: Message[] = [
+      { role: 'user', content: 'x'.repeat(800) },
+      ...pair('p1', 'y'.repeat(800)), ...pair('p2', 'y'.repeat(800)), ...pair('p3', 'y'.repeat(800)),
+    ];
+    const forced = await engine.compact(mixed, { force: true, aggressive: true });
+    expect(forced.netSavedTokens ?? 0).toBeGreaterThan(0);
+    const retry = await engine.compactBeforeSend(one);
+    expect(retry.thrashStopped).toBeUndefined();
+  });
+});

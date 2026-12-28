@@ -149,6 +149,26 @@ describe('contextBudgetForMode — 有效窗口封顶', () => {
     expect(contextBudgetForMode('chat', 4_000)).toBe(4_000);
     expect(contextBudgetForMode('work', 16_000)).toBe(16_000);
   });
+
+  it('水位旋钮：环境变量显式覆盖有效窗口封顶，非法值回退 96k/8k', () => {
+    const prevWork = process.env.PURE_WORK_CONTEXT_BUDGET_TOKENS;
+    const prevChat = process.env.PURE_CHAT_CONTEXT_BUDGET_TOKENS;
+    try {
+      process.env.PURE_WORK_CONTEXT_BUDGET_TOKENS = '160000';
+      process.env.PURE_CHAT_CONTEXT_BUDGET_TOKENS = '12000';
+      expect(contextBudgetForMode('work', 1_000_000)).toBe(160_000);
+      expect(contextBudgetForMode('chat', 1_000_000)).toBe(12_000);
+      process.env.PURE_WORK_CONTEXT_BUDGET_TOKENS = 'not-a-number';
+      delete process.env.PURE_CHAT_CONTEXT_BUDGET_TOKENS;
+      expect(contextBudgetForMode('work', 1_000_000)).toBe(WORK_CONTEXT_BUDGET_TOKENS);
+      expect(contextBudgetForMode('chat', 1_000_000)).toBe(CHAT_CONTEXT_BUDGET_TOKENS);
+    } finally {
+      if (prevWork === undefined) delete process.env.PURE_WORK_CONTEXT_BUDGET_TOKENS;
+      else process.env.PURE_WORK_CONTEXT_BUDGET_TOKENS = prevWork;
+      if (prevChat === undefined) delete process.env.PURE_CHAT_CONTEXT_BUDGET_TOKENS;
+      else process.env.PURE_CHAT_CONTEXT_BUDGET_TOKENS = prevChat;
+    }
+  });
 });
 
 describe('projectHistoryForChat — 轻聊回合只投影最近文本 + 既有摘要', () => {
