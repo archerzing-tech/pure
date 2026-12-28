@@ -13,7 +13,7 @@
 
 ### W-1 压缩后 `session_memory` 重新注入（约 7K）
 
-- **状态**：设计行为，暂不改。
+- **状态**：已关闭，2026-12-28（P2-5：压缩后复注改为 ≤1500 字符精简摘要，见 `docs/product-remediation-plan-2026-12.md`）。
 - **当日证据**：第 5 个用户回合时首条 user 消息被上下文压缩驱逐，`Harness.continueTurn()` 的 `alreadyInjected` 判据失效，重新 `composeMemoryPrompt()` 注入。
 - **现状口径**：注释已写明「压缩后丢历史仍走完整 compose」是兜底；模型压缩后确实丢了这批记忆，重新注入是正确性优先。
 - **观测信号**：长会话中同一会话出现多次 `<session_memory>` 注入；每轮输入 token 中出现约 7K 字符的重复注入块。

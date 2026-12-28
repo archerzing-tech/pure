@@ -26,7 +26,7 @@
 |---|---|---|---|
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
-| P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 进行中（P2-1/P2-2/P2-3/P2-4 已落） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
+| P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
 | P3 | 功能面收敛：重资产外置、工具入口合并 | 未开始 | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
@@ -91,7 +91,10 @@
   - `ContextEngine` 记录自动压缩连续无净收益次数，默认连续 2 次（`netSavedTokens < 1`）后自动停手：后续非 `force` 压缩直接返回原消息并如实带 `thrashStopped:true` / `thrashDisclosure`，不再重复付 L1/摘要/改写成本；`thrashProtection:false` 或 `PURE_COMPACTION_THRASH_GUARD=0` 回退旧行为，`maxNoGain` 可覆写连续次数。显式 `force`（手动/反应式/超时救援）不受短路，真腾出空间后清零停手状态；窗口回落到触发线以下也会清状态允许下次重试。
   - 有效窗口水位旋钮：`contextMode.ts` 新增 `workContextBudgetTokens()` / `chatContextBudgetTokens()`，环境变量 `PURE_WORK_CONTEXT_BUDGET_TOKENS` / `PURE_CHAT_CONTEXT_BUDGET_TOKENS` 显式覆盖，缺省维持 96k / 8k 观察值；非法/非正值回退默认。
   - 验收：单测覆盖连续无收益停手与披露、关闭开关后重试、force 有收益解除停手（`ContextEngine.test.ts`）、环境变量覆盖与非法值回退（`contextMode.test.ts`）。
-- **P2-5 记忆复注收紧**：压缩后 `<session_memory>` 复注按精简摘要或锚点恢复，不允许整块 7K 反复重注（W-1）。
+- **P2-5 记忆复注收紧（已落，2026-12-28）**：
+  - 新增 `src/shared/memoryReinjection.ts`（纯函数）：`isCompactedHistory` 识别摘要 / L3 回填 / 结构化任务状态三类压缩产物；`hasSessionMemoryInjection` 只认 user 消息里的记忆块（system 摘要文字不算）；`compactSessionMemoryInjection` 把整块 `<session_memory>` 压成 ≤1500 字符的精简摘要（单条 ≤180 字符、保留高优先级条目与省略条数，`<adaptive_context>` 原样保留）；另有 `stripSessionMemoryInjection` 供已有记忆块的恢复会话避免重复注入。
+  - `Harness.continueTurn`：历史已被压缩且首轮记忆块已驱逐时只复注精简摘要；历史里仍有 `<session_memory>` 时跨实例继续不重检索、不重注。`Harness.run` 恢复会话同样处理，保留已有记忆/精简复注。
+  - 验收：单测覆盖 7K 级记忆压到 ≤1500、关键条目保留与 adaptive_context 原样（`memoryReinjection.test.ts`），以及压缩后重建 Harness 复注精简摘要而非整块（`Harness.test.ts`）。
 - 验收：压缩轮等待时间显著下降；摘要/状态 token 计入账；无收益压缩能停止；W-1 复注体积下降且行为不回退。
 
 ### P3 功能面收敛
@@ -123,6 +126,7 @@
 - 2026-12-28：P2-2 落地（发送前压缩摘要后台化：`compactBeforeSend` 默认不等 L2 摘要，`readySummary` 下轮落位，后台串行队列与 `summaryPending` 标记，`asyncSummary:false` 回退同步）。验证：`bun run typecheck`、`bun run lint:conventions`、`ContextEngine.test.ts`、`HarnessContextMode.test.ts`、`compactionAuxUsage.test.ts`、`defaultHarnessConfig.test.ts`。
 - 2026-12-28：P2-3 落地（已驱逐历史回取：`evictedHistory.ts` 有界只读归档 + 常驻 `recall_history` 工具，ContextEngine 归档驱逐消息/L1 清空原文/摘要快照，CodingAgent 与 CLI 接线）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、`evictedHistory.test.ts`、`historyRecallTool.test.ts`、`ContextEngine.test.ts`、`deferredTools.test.ts`、`promptBudgetSnapshot.test.ts`、`contextModePrompt.test.ts`、`HarnessContextMode.test.ts`。
 - 2026-12-28：P2-4 落地（thrash 保护：连续 2 次自动压缩无净收益后停手并带 `thrashStopped/thrashDisclosure`，`thrashProtection:false` 或 `PURE_COMPACTION_THRASH_GUARD=0` 回退，force 不受短路且收益清零状态；有效窗口水位可用 `PURE_WORK_CONTEXT_BUDGET_TOKENS` / `PURE_CHAT_CONTEXT_BUDGET_TOKENS` 显式覆盖，默认维持 96k / 8k）。验证：`bun run typecheck`、`ContextEngine.test.ts`、`contextMode.test.ts`、`contextModePrompt.test.ts`、`contextModeWiring.test.ts`。
+- 2026-12-28：P2-5 落地（W-1 记忆复注收紧：`memoryReinjection.ts` 纯函数识别压缩历史并把 `<session_memory>` 复注压成 ≤1500 字符精简摘要，保留关键条目与 `<adaptive_context>`；Harness continueTurn/run 恢复路径不再整块 7K 重注，已有记忆块时不重复注入）。验证：`bun run typecheck`、`memoryReinjection.test.ts`、`Harness.test.ts`。
 
 ## 五、回退与风险
 

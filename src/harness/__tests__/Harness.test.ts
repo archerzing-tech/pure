@@ -654,6 +654,44 @@ describe('Harness system-prompt cache freeze (E0.2 §2.1)', () => {
     expect(llm.received[1][0].content).not.toContain('<session_memory>');
   });
 
+  it('P2-5 re-injects a compact memory brief after compaction instead of the full ~7K block', async () => {
+    const memStore = new FakeMemoryStore();
+    for (let i = 0; i < 10; i++) {
+      await memStore.add({
+        type: 'error_pattern',
+        content: `typescript lesson ${i}: ${'x'.repeat(600)}`,
+        timestamp: Date.now() + i,
+        sessionId: 'old-session',
+        projectPath: '/ws',
+      });
+    }
+    const llm = recordingLLM('answer');
+    const harness = new Harness({
+      sessionId: 'sess-compacted-memory',
+      llm,
+      toolsDefs: [],
+      budget: STD_BUDGET,
+      memory: memStore,
+      projectPath: '/ws',
+    });
+    // 压缩后的历史：首轮带 <session_memory> 的 user 消息已被驱逐，只剩摘要。
+    const compacted: Message[] = [
+      { role: 'system', content: 'BASE SYSTEM' },
+      { role: 'system', content: 'Earlier conversation summary: old work on typescript' },
+      { role: 'user', content: 'earlier typescript task' },
+      { role: 'assistant', content: 'old answer' },
+    ];
+    await collect(harness.continueTurn('BASE SYSTEM', compacted, 'fix the typescript failures'));
+
+    const injected = llm.received[0][llm.received[0].length - 1].content;
+    expect(injected).toContain('<session_memory>');
+    expect(injected).toContain('Restored memory brief');
+    expect(injected).toContain('typescript lesson 0');
+    const block = injected.match(/<session_memory>[\s\S]*?<\/session_memory>/)?.[0] ?? '';
+    expect(block.length).toBeLessThanOrEqual(1_500);
+    expect(block.length).toBeLessThan(6_000);
+  });
+
   it('throttles memory decay to once per interval even across turns (v0.13)', async () => {
     const memStore = new FakeMemoryStore();
     const llm = recordingLLM('answer');

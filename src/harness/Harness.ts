@@ -32,6 +32,7 @@ import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { writeFileOutputLimitDescription } from '../shared/writeTruncation';
 import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, type ContextMode } from '../shared/contextMode';
+import { compactSessionMemoryInjection, hasSessionMemoryInjection, isCompactedHistory, stripSessionMemoryInjection } from '../shared/memoryReinjection';
 
 /**
  * [2026-11-13 真机判例] continueTurn/run 的 messages 形状守卫。
@@ -726,14 +727,23 @@ export class Harness {
       ? { systemPrompt, injection: await this.composeChatMemorySummary(memoryUserPrompt) }
       : await this.composeMemoryPrompt(systemPrompt, memoryUserPrompt);
     const effectiveSystemPrompt = composed.systemPrompt;
+    // W-1：恢复会话若已经带着记忆块，不再把整块重注一遍；若历史已被压缩
+    // 且记忆块已被驱逐，则只复注精简摘要（保留关键教训，不重复 7K 大块）。
+    const historyHasMemory = resumed && hasSessionMemoryInjection(runningMessages);
+    const historyCompacted = resumed && !historyHasMemory && isCompactedHistory(runningMessages);
+    const injection = historyHasMemory
+      ? stripSessionMemoryInjection(composed.injection)
+      : historyCompacted
+        ? compactSessionMemoryInjection(composed.injection)
+        : composed.injection;
     // §2.1 cache freeze: this composed prompt is the session's system prompt
     // from now on — continueTurn reuses it instead of recomposing. The
     // injection rides the FIRST user message (this one) and stays visible via
     // history afterwards; follow-up turns do not re-inject it.
     this.sessionSystemPrompt = effectiveSystemPrompt;
-    this.sessionMemoryInjection = composed.injection || undefined;
-    const turnUserPrompt = composed.injection
-      ? `${composed.injection}\n\n${userPrompt}`
+    this.sessionMemoryInjection = injection || undefined;
+    const turnUserPrompt = injection
+      ? `${injection}\n\n${userPrompt}`
       : userPrompt;
 
     // ── Resume (P1-7): feed the checkpoint as initial context ──
@@ -951,18 +961,20 @@ export class Harness {
       // <session_memory> 就不再 compose、不再重注入：这是跨实例仍成立的事
       // 实判据，GUI/CLI 两面同时生效。老格式存档（首轮 user 无标记）与压
       // 缩后丢历史的会话仍走完整 compose，行为不变。
-      const alreadyInjected = messages.some(
-        (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('<session_memory>'),
-      );
+      const alreadyInjected = hasSessionMemoryInjection(messages);
       if (alreadyInjected) {
         // system 面是纯静态（P1 后），直接冻结当轮传入值——换模型回合它
         // 正确反映新 model_identity；同模型回合与历史前缀逐字节相同。
         this.sessionSystemPrompt = systemPrompt;
       } else {
         const composed = await this.composeMemoryPrompt(systemPrompt, memoryTurnPrompt);
+        // W-1：首轮记忆块被压缩驱逐后，按精简摘要复注而不是整块 7K 重注。
+        const injection = isCompactedHistory(messages)
+          ? compactSessionMemoryInjection(composed.injection)
+          : composed.injection;
         this.sessionSystemPrompt = composed.systemPrompt;
-        this.sessionMemoryInjection = composed.injection || undefined;
-        if (composed.injection) turnUserPrompt = `${composed.injection}\n\n${newUserPrompt}`;
+        this.sessionMemoryInjection = injection || undefined;
+        if (injection) turnUserPrompt = `${injection}\n\n${newUserPrompt}`;
       }
       }
     }
