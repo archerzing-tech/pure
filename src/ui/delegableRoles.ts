@@ -89,10 +89,10 @@ export interface DelegableRole {
  */
 function evolutionEnabled(): boolean {
   try {
-    return loadConfig()?.skills?.evolution !== false;
+    // P3-3：opt-in，只有显式 true 才加载生成角色（默认关闭）。
+    return loadConfig()?.skills?.evolution === true;
   } catch {
-    // Unreadable config reads as "on" — same call the tool loader makes.
-    return true;
+    return false;
   }
 }
 

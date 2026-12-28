@@ -4,8 +4,9 @@
 // 为什么单独一个模块：回退护栏有两个人用——装载面经 loadOverlayText 决定装哪段
 // 文本，设置页要列出已回退的、给恢复入口。两处各读各的 meta 会漂移成两个真相
 // （「装载面认为它回退了、面板认为它没有」）。这里一个 owner。
-// 红线（与 toolQuarantineHost 同一条）：`skills.evolution === false` 时返回
-// 「什么都没有」——总开关关掉的会话不装载进化层，也不该看到回退卡或恢复动作。
+// 红线（与 toolQuarantineHost 同一条）：P3-3 起进化层 opt-in，
+// `skills.evolution !== true` 时返回「什么都没有」——默认关闭的会话不装载
+// 进化层，也不该看到回退卡或恢复动作。
 
 import { isTauriRuntime, loadTauriCore, tauriInvoke } from '../shared/tauri';
 import { join, homeDir } from '@tauri-apps/api/path';
@@ -19,9 +20,9 @@ export interface RevertedOverlayEntry {
 
 function evolutionEnabled(): boolean {
   try {
-    return loadConfig()?.skills?.evolution !== false;
+    return loadConfig()?.skills?.evolution === true;
   } catch {
-    return true;
+    return false;
   }
 }
 

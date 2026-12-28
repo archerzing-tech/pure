@@ -1797,6 +1797,8 @@ describe('Harness lesson reflector (E1.1)', () => {
     llm: LLMAdapter;
     reflect?: LLMAdapter;
     reflection?: { enabled?: boolean; dailyCap?: number; sessionCap?: number };
+    /** P3-3 默认关闭态测试：不注入测试专用的 reflection.enabled:true。 */
+    omitReflectionOptIn?: boolean;
     evolutionEnabled?: boolean;
     onAuxUsage?: (kind: 'reflect' | 'sideAnswer' | 'compaction', usage?: { promptTokens?: number; completionTokens?: number }) => void;
   }): Harness {
@@ -1823,7 +1825,9 @@ describe('Harness lesson reflector (E1.1)', () => {
       memory: opts.memStore,
       projectPath: '/ws',
       llmFor: (phase) => (phase === 'REFLECT' ? opts.reflect : undefined),
-      reflection: opts.reflection,
+      // P3-3：反思默认 opt-in；这些用例都在测开启后的容量/证据行为，
+      // 默认关闭态由独立用例覆盖。
+      reflection: opts.omitReflectionOptIn ? opts.reflection : { enabled: true, ...(opts.reflection ?? {}) },
       evolutionEnabled: opts.evolutionEnabled,
       onAuxUsage: opts.onAuxUsage,
     });
@@ -1931,6 +1935,34 @@ describe('Harness lesson reflector (E1.1)', () => {
 
     expect(memStore.entries.filter(e => e.dedupeKey?.startsWith('reflect:'))).toHaveLength(0);
     expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(true);
+  });
+
+  it('P3-3 default opt-in: no reflection call without explicit enable or evolution switch', async () => {
+    const memStore = new FakeMemoryStore();
+    const main = multiStepLLM(3, 'done');
+    const reflect = reflectLLM(async () => ({ content: '{}' }));
+    const harness = harnessWith({ memStore, llm: main, reflect, omitReflectionOptIn: true });
+
+    await collect(harness.run('SYS', 'inspect several files'));
+    await harness.settleReflections();
+
+    expect(reflect.calls).toBe(0);
+    expect(memStore.entries.filter(e => e.dedupeKey?.startsWith('reflect:'))).toHaveLength(0);
+    expect(memStore.entries.some(e => e.content.startsWith('Reusable lesson'))).toBe(true);
+  });
+
+  it('P3-3 opt-in: evolutionEnabled true enables reflection without a separate reflection flag', async () => {
+    const memStore = new FakeMemoryStore();
+    const main = multiStepLLM(3, 'done');
+    const reflect = reflectLLM(async () => ({
+      content: JSON.stringify({ symptom: 's', rootCause: 'r', prevention: 'p', recovery: 'r', evidence: [] }),
+    }));
+    const harness = harnessWith({ memStore, llm: main, reflect, omitReflectionOptIn: true, evolutionEnabled: true });
+
+    await collect(harness.run('SYS', 'inspect several files'));
+    await harness.settleReflections();
+
+    expect(reflect.calls).toBe(1);
   });
 
   it('keeps the plain template path when reflection is disabled', async () => {

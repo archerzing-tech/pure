@@ -76,10 +76,11 @@ function scheduleNext(delayMs?: number): void {
 
 async function tick(): Promise<void> {
   if (!started) return;
-  // 触发时刻是唯一决策点：重读 config —— 用户刚关总开关就绝不再跑。
+  // 触发时刻是唯一决策点：重读 config —— P3-3 起进化层 opt-in，
+  // 只有显式开启才跑；关了继续轮询，用户随时可能再开。
   const cfg = loadConfig();
-  if (cfg?.skills?.evolution === false) {
-    scheduleNext(ORCHESTRATOR_POLL_MS); // 关了继续轮询，用户随时可能再开
+  if (cfg?.skills?.evolution !== true) {
+    scheduleNext(ORCHESTRATOR_POLL_MS);
     return;
   }
   if (!isTauriRuntime()) {

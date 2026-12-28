@@ -67,6 +67,7 @@ import { createAdapter } from './cliAdapter';
 import { DEFAULT_BUDGET, evolutionCfg, PURE_DIR } from './cliConfig';
 import { loadUserHooks } from './shared/userHooks';
 import { createGatedUserHookRunner, createNodeUserHookRunner } from './shared/userHookRunner';
+import { evolutionOptedIn } from './shared/evolutionSwitch';
 import { loadHookApprovals } from './shared/userHookApprovals';
 import { takeBuildParallelNudge } from './shared/parallelNudge';
 import type { CliArgs } from './cliConfig';
@@ -129,10 +130,10 @@ export interface CliExternalTools {
   execs: Map<string, ExternalToolExec>;
 }
 
-export function loadCliExternalTools(evolutionEnabled = true): CliExternalTools {
+export function loadCliExternalTools(evolutionEnabled = false): CliExternalTools {
   const empty: CliExternalTools = { tools: [], execs: new Map() };
-  // 进化总开关关 = 不装载（CLI 形态是 PURE_EVOLUTION_DISABLED，GUI 同一刀走
-  // config.skills.evolution === false）。默认两侧都开。
+  // P3-3：进化层 opt-in，默认不装载外部工具；宿主显式传 true（配置
+  // skills.evolution=true 或 PURE_EVOLUTION_ENABLED=1）才加载。
   if (!evolutionEnabled) return empty;
   const dir = process.env.PURE_TOOLS_DIR
     ?? join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.pure', 'tools');
@@ -367,7 +368,7 @@ async function createTools(
   mcpExcludedPrefixes?: string[],
   permissionMode: PermissionMode = 'NORMAL',
   permissionHandler?: PermissionRequestHandler,
-  evolutionEnabled = true,
+  evolutionEnabled = false,
   llmBudgetLine?: string,
   extractSummarizer?: SummarizeForExtract,
   cacheQualityKeys?: { provider: string; model: string },
@@ -570,7 +571,11 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
   const { adapter } = createAdapter(args);
   // P0-3 — 进化总开关与项目域在 createTools 之前算好：编排器（子代理记忆
   // 注入）与 Harness（父侧）用同一份，与 GUI 的 chat.ts 装配同构。
-  const evolutionEnabled = overrides.evolutionEnabled ?? (process.env.PURE_EVOLUTION_DISABLED !== '1');
+  // P3-3：进化层默认关闭（opt-in）；显式 overrides 优先，其次读
+  // config.skills.evolution（GUI 同源）或 PURE_EVOLUTION_ENABLED=1；
+  // PURE_EVOLUTION_DISABLED=1 仍强制关闭。
+  const evolutionEnabled = overrides.evolutionEnabled
+    ?? evolutionOptedIn((() => { try { return loadConfig()?.skills?.evolution; } catch { return undefined; } })());
   // Project-scoped memory: resolved workspace (same as createTools uses).
   // 显式声明无工作区（通道 workspace:null）时不能用 process.cwd() 兜底：
   // 否则通道闲聊会读写 gateway 启动目录那个项目的记忆桶，跨项目串台。
@@ -963,9 +968,9 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     userHooks,
     userHookRunner,
     failurePolicy: plumbing.failurePolicy,
-    // P0 棘轮 — 进化总开关的 CLI 形态（GUI 走 config.skills.evolution）。
-    // 控归因记账、后台编排与 E1.1 反思器（P0-1）及子代理记忆注入（P0-3）；
-    // 函数顶算好，与编排器同一份。
+    // P0 棘轮 + P3-3 — 进化总开关的 CLI 形态（默认关闭，opt-in）。
+    // 控归因记账、后台编排、E1.1 反思器及子代理记忆注入；函数顶算好，
+    // 与编排器同一份。
     evolutionEnabled,
     // S2 — 引擎在 THINK 边界拉转向队列（空队列 = 与省略时行为一致）。
           takeSteerMessages: (recipient) => steerBus.drain(recipient),

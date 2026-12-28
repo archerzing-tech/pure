@@ -441,7 +441,9 @@ export function defaults(): PureConfig {
     tavilyApiKey: '',
     serperApiKey: '',
     searxngUrl: '',
-    skills: { 'code-review': true, 'web-research': true, memory: true, planning: true, evolution: true },
+    // P3-3：自进化/睡眠反思默认关闭（opt-in），显式打开才装载外部工具/角色、
+    // 运行后台反思与睡眠编排；显式技能沉淀与记忆健康分不受此开关影响。
+    skills: { 'code-review': true, 'web-research': true, memory: true, planning: true, evolution: false },
     hubSkills: [],
     mcpServers: [...DEFAULT_MCP_SERVERS],
     mcpExcludedPrefixes: [],

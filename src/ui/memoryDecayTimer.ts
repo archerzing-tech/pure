@@ -107,7 +107,7 @@ async function runDecay(): Promise<void> {
  */
 async function runRatchetPass(): Promise<void> {
   const cfg = loadConfig();
-  if (cfg?.skills?.evolution === false) return;
+  if (cfg?.skills?.evolution !== true) return; // P3-3：棘轮属进化层，opt-in
   if (typeof memoryStore.prune !== 'function') return; // 第三方 store 未实现 → 跳过
   let records: PromptObservation[] = [];
   try {
@@ -130,7 +130,7 @@ async function runRatchetPass(): Promise<void> {
  */
 async function runOverlayGuardPass(): Promise<void> {
   const cfg = loadConfig();
-  if (cfg?.skills?.evolution === false) return;
+  if (cfg?.skills?.evolution !== true) return; // P3-3：overlay 回退判定属进化层
   const { loadTauriCore, tauriInvoke } = await import('../shared/tauri');
   const { join, homeDir } = await import('@tauri-apps/api/path');
   const core = await loadTauriCore();

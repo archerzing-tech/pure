@@ -27,7 +27,7 @@
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
-| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1、P3-2 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
+| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1、P3-2、P3-3 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
 ## 三、分阶段施工单
@@ -109,7 +109,11 @@
   - 模型可见面收紧：默认提示词改用 `CORE_VISUAL_POINTER` 与 `CORE_INFORMATION_VALUE_PRINCIPLE`，不再常驻 Mermaid/PlantUML 标签枚举、chart/map/paint 交付硬要求；`ROUTING_ESSENTIALS`、chart/map/paint DSL、SVG 细则、CLI 线框说明、渠道 mermaid/puml 说明均只在表现包开启时注入。`presentation_guide` 工具说明同步收短并注明开关。
   - Lottie/WebP 富预览归表现包：默认 artifact 卡不挂 Lottie/WebP 内联预览，Markdown 的 `.lot/.lottie` 与 `.webp` 图片降级为可点击文件链接；`PURE_RICH_PRESENTATION=1` 恢复原渲染与内联预览。重渲染实现、自定义表现卡（用户显式配置）与旧会话回放保留，避免破坏转录。
   - 验收：新增 `presentationPack.test.ts` 覆盖默认核心目录/提示词/DSL 不泄漏、开关恢复完整卡片与提示词、自定义卡保留、工具目录常驻与能力清单；既有富呈现测试在开关开启态回归，默认预算快照上限未抬高（同一 GUI hello 上下文估算默认 4506 token / 开启富包 4680 token，工具 schema 10429 token）。
-- **P3-3 自进化/睡眠反思**：默认常驻反思降为 opt-in；保留记忆健康分与归因/回滚，默认路径先保证可审计技能沉淀。
+- **P3-3 自进化/睡眠反思（已落，2026-12-28）**：
+  - 新增 `src/shared/evolutionSwitch.ts`：`evolutionOptedIn(configValue)` 统一判据（显式关闭 `PURE_EVOLUTION_DISABLED=1` > `config.skills.evolution=true` > `PURE_EVOLUTION_ENABLED=1` > 默认关闭）。
+  - 默认改为 opt-in：GUI `defaults().skills.evolution=false`，`chat.ts` / `delegableRoles` / `overlayRevertHost` / `toolQuarantineHost` 均改为显式 `=== true` 才生效；睡眠编排定时器、记忆棘轮、overlay 回退判定、设置页进化区块同口径仅在开启时运行/展示；CLI `createHarness` / `loadCliExternalTools` / `createTools` 默认关闭并支持 `PURE_EVOLUTION_ENABLED=1` 或配置显式开启；`REFLECTION_DEFAULTS.enabled=false`，Harness 仅在显式 `reflection.enabled:true` 或 `evolutionEnabled:true`（且未被显式关闭）时跑回合末反思。
+  - 保留项：显式技能沉淀（“把这个做法沉淀成技能”→ `auto-*` SKILL.md）不依赖进化开关；记忆健康分/生命周期（`healthScore` 等）与归因/回滚机制、进化仪表盘数据读取保留原实现；睡眠编排纯核在宿主已 opt-in 后仍默认开启内部反思段。
+  - 验收：新增 `evolutionSwitch.test.ts` 覆盖默认关闭、配置/环境变量开启与强制关闭优先级；`Harness.test.ts` 锁默认不反思与 `evolutionEnabled:true` 自动开启；`delegableRoles.test.ts`、`cliExternalTools.test.ts` 覆盖默认关闭与显式开启；既有睡眠编排、反思器与技能沉淀测试回归通过。
 - **P3-4 环境适配层**：WorkBuddy 桥/GitHub 加速/网络路由按环境开关打包，不侵入核心运行时主路径。
 - **P3-5 工具入口合并**：按 P0-3 数据合并搜索/网络/文件发现类重叠入口；长尾工具延迟加载。
 - 验收：核心常驻工具 schema 与 system 常驻段只降不升；每项外置有开关且主流程回归通过。
@@ -138,6 +142,7 @@
 - P2 阶段完成；进入 P3（P3-1 先行）。
 - 2026-12-28：P3-1 落地（桌面逆向/扩展工具链外置为可选工具包：7 个 schema 迁至 `desktopAppToolkit.ts`，默认工具目录不注册不发现，`PURE_DESKTOP_APP_TOOLKIT=1` 开启后经 discover 激活；默认提示词与技能文本改为指向显式技能/开关）。验证：`bun run typecheck`、`desktopAppToolkit.test.ts`、`toolDefs.test.ts`、`deferredTools.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`toolInventory.test.ts`。
 - 2026-12-28：P3-2 落地（富呈现能力外置为显式表现包：默认核心仅保留 table/image/fold/image_gen/ascii 与基础 Markdown/文件卡；`PURE_RICH_PRESENTATION=1` 恢复 Mermaid/PlantUML/chart/map/html/svg/paint/math 卡片、富视觉指针、按请求 DSL 与 CLI 线框说明；Lottie/WebP 默认降级为文件链接/无内联富预览，开启后恢复）。验证：`bun run typecheck`、`presentationPack.test.ts`、`presentationLibrary.test.ts`、`PromptAssembler.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`deferredTools.test.ts`、`markdown.test.ts`、`artifactCards.test.ts`。
+- 2026-12-28：P3-3 落地（自进化/睡眠反思改为 opt-in：`evolutionSwitch.ts` 统一配置/环境变量判据，GUI 默认 `skills.evolution=false`、CLI 默认关闭并支持 `PURE_EVOLUTION_ENABLED=1` 或配置开启，`REFLECTION_DEFAULTS.enabled=false` 且 Harness 仅在显式开启时反思；显式技能沉淀、记忆健康分与归因/回滚保留）。验证：`bun run typecheck`、`evolutionSwitch.test.ts`、`Harness.test.ts`、`delegableRoles.test.ts`、`cliExternalTools.test.ts`、`sleepTimeHosts.test.ts`、`sleepTimeOrchestrator.test.ts`、`skillDistill.test.ts`、`LessonReflector.test.ts`、`chat.test.ts`。
 
 ## 五、回退与风险
 

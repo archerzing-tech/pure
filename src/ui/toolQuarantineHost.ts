@@ -4,8 +4,8 @@
 // 为什么单独一个模块而不是塞进 chat.ts：这道门有三个人用——执行面要 seed/mark，
 // 装载面要把停用工具从列表里剔掉，仪表盘要列出它们。三处各读各的会立刻漂移成
 // 三个真相（「执行面认为它停用了、仪表盘认为它没有」）。这里一个 owner。
-// 红线：`skills.evolution === false` 时本模块返回「什么都没有」——总开关关掉的
-// 会话连外部工具都不装载，也就不该有任何停用动作或停用卡片。这条纪律必须守在
+// 红线：P3-3 起 `skills.evolution !== true`（默认 opt-in 关闭）时本模块返回
+// 「什么都没有」——默认会话连外部工具都不装载，也就不该有任何停用动作或停用卡片。这条纪律必须守在
 // **每一个**出入口（scan / mark / reinstate），不是只守装载面：装载面的缓存是
 // 进程级的，用户「装载之后关掉开关」照样会走到 mark。
 
@@ -37,9 +37,9 @@ export interface QuarantinedToolEntry {
 
 function evolutionEnabled(): boolean {
   try {
-    return loadConfig()?.skills?.evolution !== false;
+    return loadConfig()?.skills?.evolution === true;
   } catch {
-    return true;
+    return false;
   }
 }
 

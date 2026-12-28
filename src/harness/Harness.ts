@@ -501,17 +501,19 @@ export class Harness {
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
     this.config = config;
-    // P0-1（2026-09-30）— 进化总开关压过 reflection 自身的 enabled：false 时
-    // 无论宿主怎么调 reflection 配置，回合末都零反思 LLM 调用、零结构化 lesson，
-    // 落回同步模板写入（= E1.1 诞生前的行为）。收口在构造点而不是两个宿主装配
-    // 点，是让「开关关 = 进化层不存在」这同一个语义对所有传 evolutionEnabled
-    // 的调用方（GUI / CLI / 通道）零漂移地成立——此前反思器是这个语义唯一的
-    // 漏网面：开关关了，回合末的反思调用照发。undefined 时不改调用方的
-    // reflection 调优（测试与未接开关的直接构造保持原行为）。
+    // P0-1 + P3-3 — 进化总开关与反思器都是 opt-in：
+    //   • evolutionEnabled === false：强制关闭，压过 reflection 调优；
+    //   • evolutionEnabled === true：未显式配置 reflection.enabled 时默认开启；
+    //   • 两者都未给：默认关闭（REFLECTION_DEFAULTS.enabled=false）；
+    //   • 显式 reflection.enabled 始终优先于 evolutionEnabled 的默认推导。
+    // 落回同步模板写入保持原行为（关闭只停 LLM 反思，不删记忆机制）。
+    const reflectionEnabled = config.evolutionEnabled === false
+      ? false
+      : (config.reflection?.enabled ?? config.evolutionEnabled === true);
     this.reflection = {
       ...REFLECTION_DEFAULTS,
       ...config.reflection,
-      ...(config.evolutionEnabled === false ? { enabled: false } : {}),
+      enabled: reflectionEnabled,
     };
     this.promptAssembler = config.promptAssembler ?? promptAssembler;
     // The compiler is the source of truth when callers provide both objects;

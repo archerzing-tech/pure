@@ -290,7 +290,10 @@ export async function runSleepTimeCycle(deps: SleepTimeDeps): Promise<CycleResul
   const nowFn = deps.now ?? ((): number => Date.now());
   const startedAt = nowFn();
   const budget: SleepTimeBudget = { ...SLEEP_TIME_BUDGETS.gui, ...deps.budget };
-  const reflection = { ...REFLECTION_DEFAULTS, ...deps.reflection };
+  // P3-3：反思器本身默认 opt-in；睡眠循环只有在宿主已经显式开启进化层后
+  // 才会被调用，所以循环内部默认开启反思，显式 deps.reflection.enabled:false
+  // 仍可关掉。这样纯核测试与 CLI/GUI 宿主语义一致。
+  const reflection = { ...REFLECTION_DEFAULTS, enabled: true, ...deps.reflection };
   const projectPath = deps.projectPath ?? '';
   const policy = deps.confirmPolicy ?? defaultConfirmPolicy();
   const result: CycleResult = {

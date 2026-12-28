@@ -11,7 +11,7 @@
 // once this surface reached the observation slices every shell call would
 // render as a role delegation).
 
-import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { invalidateConfigCache, STORAGE_KEY } from '../config';
 
 const calls: string[] = [];
@@ -143,6 +143,13 @@ function delegatingRecord(role: string, delegations: number, successes: number) 
   } as unknown as import('../../shared/promptObservability').AgentRunObservation;
 }
 
+// P3-3：进化层默认 opt-in 关闭；本文件多数用例测的是开启后的扫描/转正/
+// 归档行为，故统一在 beforeEach 显式 opt-in；默认关闭态由专门用例覆盖。
+beforeEach(() => {
+  mem[STORAGE_KEY] = JSON.stringify({ configVersion: 18, skills: { evolution: true } });
+  invalidateConfigCache();
+});
+
 afterEach(() => {
   delete mem[STORAGE_KEY];
   invalidateConfigCache();
@@ -171,6 +178,16 @@ describe('总开关是硬门（不是可选项）', () => {
       const names = await mod.loadDelegableRoleNames();
       expect(names).not.toContain('researcher_focused');
       expect(names).toHaveLength(8);
+    });
+  });
+
+  it('P3-3 默认关闭：没有显式 skills.evolution=true 时不加载生成角色', async () => {
+    sources = [manifest('researcher_focused')];
+    delete mem[STORAGE_KEY];
+    invalidateConfigCache();
+    await withFreshModule(async (mod) => {
+      expect(await mod.loadExternalSubagents()).toEqual([]);
+      expect(await mod.loadDelegableRoleNames()).not.toContain('researcher_focused');
     });
   });
 

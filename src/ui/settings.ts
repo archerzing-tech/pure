@@ -4217,7 +4217,7 @@ export class SettingsPanel {
       // —— 卡片照样渲染、按钮照样可点，于是关着开关点一下会落一个 manifest，而
       // startRoleTrial 因同一开关拒绝写账，用户拿到一句「试用期记录没写成」，
       // 被指向一个完全错误的成因。门不存在，卡也不该在：与 evolution-drift 同一口径。
-      const adviceOff = loadConfig()?.skills?.evolution === false;
+      const adviceOff = loadConfig()?.skills?.evolution !== true;
       const adviceSection = adviceEl.closest('.settings-section');
       const adviceTitle = adviceSection?.previousElementSibling;
       if (adviceSection) (adviceSection as HTMLElement).hidden = adviceOff;
@@ -4275,7 +4275,7 @@ export class SettingsPanel {
     if (driftEl) {
       const driftSection = driftEl.closest('.settings-section');
       const driftTitle = driftSection?.previousElementSibling;
-      const driftOff = loadConfig()?.skills?.evolution === false;
+      const driftOff = loadConfig()?.skills?.evolution !== true;
       if (driftSection) (driftSection as HTMLElement).hidden = driftOff;
       if (driftTitle) (driftTitle as HTMLElement).hidden = driftOff;
       if (!driftOff) {
@@ -4288,7 +4288,7 @@ export class SettingsPanel {
     if (contribEl) {
       const contribSection = contribEl.closest('.settings-section');
       const contribTitle = contribSection?.previousElementSibling;
-      const contribOff = loadConfig()?.skills?.evolution === false;
+      const contribOff = loadConfig()?.skills?.evolution !== true;
       if (contribSection) (contribSection as HTMLElement).hidden = contribOff;
       if (contribTitle) (contribTitle as HTMLElement).hidden = contribOff;
       if (!contribOff) contribEl.innerHTML = renderContributionSection(dashboard.contributions, now);
@@ -4338,7 +4338,7 @@ export class SettingsPanel {
     // 停用标记，由 `loadQuarantinedTools` 做一次**新鲜重扫**（刻意不共用装载面的
     // 进程级缓存——十秒前刚停用的工具必须立刻出现在屏上）。
     // 总开关关着时整节隐藏，与上面的 evolution-drift 同一口径：门不存在，卡也不该在。
-    const evolutionOff = loadConfig()?.skills?.evolution === false;
+    const evolutionOff = loadConfig()?.skills?.evolution !== true;
     const quarantineEl = document.getElementById('evolution-quarantine');
     if (quarantineEl) {
       const quarantineSection = quarantineEl.closest('.settings-section');

@@ -809,7 +809,8 @@ function loadGuiExternalTools(): Promise<GuiExternalTools> {
     const empty: GuiExternalTools = { tools: [], execs: new Map(), marked: [] };
     if (!isTauriRuntime()) return empty;
     const cfg = loadConfig();
-    if (cfg?.skills?.evolution === false) return empty;
+    // P3-3：进化层 opt-in，只有显式 true 才装载外部工具。
+    if (cfg?.skills?.evolution !== true) return empty;
     try {
       const sources = await tauriInvoke<Array<{ file: string; text: string; quarantined?: boolean; quarantineMarker?: QuarantineMarker | string | null }>>('list_external_tools');
       const live = (sources ?? []).filter((s) => s.quarantined !== true);
@@ -6495,11 +6496,10 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // Cross-session memory: passed only when the Memory skill is enabled;
         // the Harness composes it into the system prompt at session start.
         memory: memoryEnabled && !chatTurn ? memoryStore : undefined,
-        // P0 棘轮 — 进化总开关（Settings → Skills；与 memory 同一 `!== false`
-        // 读取惯例）+ 本会话注入的技能名单（与下方 assemble() 同源）。控归因
-        // 记账与 E1.1 反思器（P0-1：关掉时 agent_run 记录与旧格式逐字节一致、
-        // 回合末零反思 LLM 调用）。
-        evolutionEnabled: config.skills?.evolution !== false,
+        // P0 棘轮 + P3-3 — 进化总开关默认关闭（opt-in）：只有显式 true
+        // 才写归因记录、开启 E1.1 反思器与子代理记忆注入；默认路径仍保留
+        // 显式技能沉淀、记忆健康分与归因/回滚读取。
+        evolutionEnabled: config.skills?.evolution === true,
         // 轻档不可用的端点直接跳过反思 LLM（模板 lesson 兜底）。
         reflection: { enabled: this.turnAuxLightSupported },
         onAuxUsage: (kind, usage) => this.recordAuxUsage(kind, usage),

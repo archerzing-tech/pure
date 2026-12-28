@@ -20,7 +20,8 @@ import type { IMemoryStore, MemoryEntry } from '../shared/types';
 export const REFLECT_DEDUPE_PREFIX = 'reflect:';
 
 export interface ReflectionConfig {
-  /** Kill switch — false 时一切照旧走模板 lesson。默认 true。 */
+  /** Opt-in switch — false 时一切照旧走模板 lesson。P3-3 起默认 false
+   *  （显式 reflection.enabled:true 或 evolutionEnabled:true 才开启）。 */
   enabled?: boolean;
   /** 每日（本地日）反思次数上限，防止失控烧钱。默认 20。 */
   dailyCap?: number;
@@ -32,7 +33,7 @@ export interface ReflectionConfig {
 }
 
 export const REFLECTION_DEFAULTS: Required<ReflectionConfig> = {
-  enabled: true,
+  enabled: false,
   dailyCap: 20,
   sessionCap: 3,
   minToolCalls: 3,
