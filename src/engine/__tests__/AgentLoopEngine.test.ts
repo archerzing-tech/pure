@@ -3383,6 +3383,42 @@ describe('AgentLoopEngine', () => {
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('verification script');
   });
 
+  it('用 shell 重定向改写校验脚本同样不重置重复验证计数', async () => {
+    const engine = new AgentLoopEngine();
+    const base = countingToolAdapter([EXECUTE_COMMAND_TOOL]);
+    const adapter: ToolAdapter = {
+      ...base,
+      execute: async (tc) => {
+        const r = await base.execute(tc);
+        return tc.function.name === 'execute_command' && /verify\.mjs/.test(tc.function.arguments) && !/cat >/.test(tc.function.arguments)
+          ? { ...r, success: false, result: 'assertion failed', error: 'exit 1' }
+          : r;
+      },
+    };
+    const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+    const heredoc = JSON.stringify({ command: "cat > game/verify.mjs <<'EOF'\nconsole.log(2)\nEOF" });
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+        [{ toolName: 'execute_command', toolArgs: heredoc }],
+        [{ toolName: 'execute_command', toolArgs: verify }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [EXECUTE_COMMAND_TOOL],
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-script-shell-edit-repeat', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+    const verifyRuns = base.executions.filter((e) => e.startsWith('execute_command ') && e.includes('node game/verify.mjs'));
+    expect(verifyRuns).toHaveLength(2);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('verification script');
+  });
+
   it('验证守卫拒绝后只收紧下一轮思考硬顶（6K），不跨回合、不跨 run (2026-12-25 retest)', async () => {
     const origCap = process.env.PURE_REASONING_CAP_CHARS;
     delete process.env.PURE_REASONING_CAP_CHARS;

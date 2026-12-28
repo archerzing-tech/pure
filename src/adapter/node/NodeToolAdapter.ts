@@ -26,6 +26,7 @@ import type { ArgvRunOptions, ArgvRunResult, ArtifactKind, ChromeLaunch } from '
 import { readFileHeadFooter, readFileHeadSlice, readFileRangeFooter, readFileRangeSlice } from '../../shared/readFileHead';
 import { formatEditHunk, formatNumberedLines, lineRangeAt, stripLineNumberGutter } from '../../shared/lineGutter';
 import { POWERSHELL_ENCODING_LINES } from '../../shared/powershellEncoding';
+import { shWithPipefail } from '../../shared/posixShell';
 import { formatSymbolOutline } from '../../shared/symbolOutline';
 import { generateDocument } from '../../shared/docGen';
 import { formatCommandError, isBenignNoMatchExit, safeParseArgs } from '../../shared/format';
@@ -1301,7 +1302,7 @@ export class NodeToolAdapter implements ToolAdapter {
       // non-zero (mirrors Rust powershell_encoded_command).
       let shellArgs = IS_WINDOWS
         ? [windowsSystemShell('powershell.exe'), '-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(command)]
-        : ['sh', '-c', command];
+        : ['sh', '-c', shWithPipefail(command)];
       // 超长命令（base64 后撞 Windows 32K 命令行上限）落盘 .ps1 走 -File：
       // wrapper 明文与 -EncodedCommand 路径同一份（powershellWrappedCommand），
       // 写盘带 BOM 的 UTF-8（PS 5.1 对无 BOM 文件按 ANSI 解码——中文命令
@@ -2238,8 +2239,19 @@ export class NodeToolAdapter implements ToolAdapter {
     try {
       const outcome = await this.fetchPageWithFallbacks(url, { signal: abort.signal });
       if (outcome && 'httpStatus' in outcome) {
-        // 内容性 4xx：主机可达、资源不存在——不喂熔断器，如实告诉模型状态码。
-        return this.fail(null, start, `HTTP ${outcome.httpStatus} — the page does not exist (or is permanently gone). The host itself is reachable; do NOT retry web_fetch on this URL; use researcher_web to find a mirror or a different source.`, 'web_fetch');
+        // 4xx 主机可达，但不是所有 4xx 都等于「资源不存在」：403/406/429 是
+        // 站点拒绝请求（UA/请求头/限流），说成页面已删除会把模型带偏。
+        const status = outcome.httpStatus;
+        const reason = status === 404 || status === 410
+          ? 'the page does not exist (or is permanently gone)'
+          : status === 406
+            ? 'the site rejected the request headers (406 Not Acceptable)'
+            : status === 403
+              ? 'the site refused access (403 Forbidden)'
+              : status === 429
+                ? 'the site rate-limited this request (429 Too Many Requests)'
+                : `the site refused the request (HTTP ${status})`;
+        return this.fail(null, start, `HTTP ${status} — ${reason}. The host itself is reachable; do NOT retry web_fetch on this URL; use researcher_web to find a mirror or a different source.`, 'web_fetch');
       }
       if (!outcome) {
         // The chain failed everywhere: feed the breaker so a repeat visit to

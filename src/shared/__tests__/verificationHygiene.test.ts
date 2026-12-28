@@ -6,6 +6,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   MAX_IDENTICAL_VERIFICATION_RUNS,
   commandWritesFiles,
+  commandWritesOnlyVerificationScripts,
   createRepeatVerificationGuard,
   createVerificationReuseGuard,
   hashVerificationInputs,
@@ -301,6 +302,17 @@ describe('验证命令归一化（同一脚本的不同写法视为同一条）'
     ]) {
       expect(commandWritesFiles(command)).toBe(false);
     }
+  });
+
+  it('commandWritesOnlyVerificationScripts：只写 verify 脚本的 heredoc/重定向不算改产品', () => {
+    expect(commandWritesOnlyVerificationScripts("cat > game/verify.mjs <<'EOF'\nconsole.log(1)\nEOF")).toBe(true);
+    expect(commandWritesOnlyVerificationScripts('printf v2 > ./game/verify.mjs')).toBe(true);
+    expect(commandWritesOnlyVerificationScripts('printf v2 > tests/verify.mjs && node game/verify.mjs')).toBe(true);
+    expect(commandWritesOnlyVerificationScripts('printf x > game/index.html')).toBe(false);
+    expect(commandWritesOnlyVerificationScripts('printf x > game/verify.mjs && printf y > game/index.html')).toBe(false);
+    expect(commandWritesOnlyVerificationScripts('echo hi | tee game/verify.mjs')).toBe(false);
+    expect(commandWritesOnlyVerificationScripts('sed -i "s/a/b/" game/verify.mjs')).toBe(false);
+    expect(commandWritesOnlyVerificationScripts('node game/verify.mjs')).toBe(false);
   });
 
   it('Windows 路径用同一张表：盘符绝对写法与 workdir 写法归一', () => {

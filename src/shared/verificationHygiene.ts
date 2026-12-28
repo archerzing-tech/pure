@@ -548,6 +548,24 @@ export function commandWritesFiles(command: string, depth = 0): boolean {
   return false;
 }
 
+/** shell 命令是否只改写了验证脚本本身（重定向/heredoc 写 verify 脚本，没有其它写操作）。
+ *  2026-12-28 复测：`cat > game/verify.mjs <<'EOF'` 修 stub 会把重复验证计数与
+ *  已通过结论一起清空，和 write_file/edit_file 走同一口径——只改校验脚本不算产品
+ *  代码改动。保守判据：所有重定向目标都必须是验证脚本，且把目标换成 /dev/null 后
+ *  不再构成任何写文件操作（tee/sed -i/rm 等仍算写产品文件）。 */
+export function commandWritesOnlyVerificationScripts(command: string): boolean {
+  if (!commandWritesFiles(command)) return false;
+  const head = stripHeredocBodies(command);
+  const targets = shellRedirectTargets(head).filter((target) => !NULL_DEVICE.test(target));
+  if (targets.length === 0) return false;
+  if (targets.some((target) => !isVerificationScriptPath(target))) return false;
+  let sanitized = command;
+  for (const target of targets) {
+    sanitized = sanitized.split(target).join('/dev/null');
+  }
+  return !commandWritesFiles(sanitized);
+}
+
 export interface RepeatVerificationDecision {
   refuse: boolean;
   message: string;

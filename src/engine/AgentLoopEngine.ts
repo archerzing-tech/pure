@@ -15,7 +15,7 @@ import { recordSchemaQuarantineEvent, schemaQuarantineDetail } from '../shared/s
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { filePathsFromToolCalls } from '../shared/conventions';
 import { commandFromArgs, createGreenGate, greenGateMode, isGreenEvidenceCall, isGreenEvidenceCommand, isProjectVerificationCommand, renderGreenRerunRefusal } from '../shared/stopAtGreen';
-import { commandWritesFiles, createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled, verificationSelfFailureHint, verificationReuseKey } from '../shared/verificationHygiene';
+import { commandWritesFiles, commandWritesOnlyVerificationScripts, createRepeatVerificationGuard, createVerificationReuseGuard, isVerificationScriptCommand, isVerificationScriptPath, judgeVerificationLocation, repeatVerificationEnabled, verificationHygieneEnabled, verificationSelfFailureHint, verificationReuseKey } from '../shared/verificationHygiene';
 import { judgeBroadSearch } from '../shared/workspaceSearchGuard';
 import { completionAuditEnabled, isReadOnlyRequest, looksLikeActionRequest, looksLikeWorkspaceMutationRequest, renderCompletionAuditNudge } from '../shared/completionAudit';
 import { pruneOldToolOutputs, toolPruneEnabled } from '../shared/toolOutputPrune';
@@ -2435,6 +2435,8 @@ export class AgentLoopEngine {
               // 2026-12-26 真机判例里模型交替跑 `node src/analytics.mjs` 与
               // `node --test …`，每次跑程序都清计数，同一套测试跑了 4 次一次没拦。
               if (tr.result.success === true && commandWritesFiles(command)) {
+                // 用 shell 重定向/heredoc 只改验证脚本同样不算产品代码改动。
+                if (commandWritesOnlyVerificationScripts(command)) continue;
                 repeatVerify.invalidate();
                 break;
               }
@@ -2471,7 +2473,9 @@ export class AgentLoopEngine {
               const command = commandFromArgs(args);
               if (isGreenEvidenceCommand(command)) verifyReuse.noteResult(name, args, true);
               else if (isProjectVerificationCommand(command) || isVerificationScriptCommand(command)) verifyReuse.noteResult(name, args, false);
-              else verifyReuse.invalidate();
+              // 只读 shell 与只改验证脚本的 shell 都不改产品输入指纹；此前任何
+              // 非验证 shell 都清「已通过」，导致读一下文件后复用守卫失效。
+              else if (commandWritesFiles(command) && !commandWritesOnlyVerificationScripts(command)) verifyReuse.invalidate();
               continue;
             }
             if (!isReadOnlyTool(name)) verifyReuse.invalidate();

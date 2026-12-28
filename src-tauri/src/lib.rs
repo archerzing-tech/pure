@@ -5214,7 +5214,34 @@ fn resolve_command_work_dir(workspace: &str, cwd: Option<&str>) -> Result<std::p
 /// 仍在错误目录执行；分组后整个块只在 cd 成功时才跑（2026-12-25 审计）。
 #[cfg(unix)]
 fn sh_with_pipefail(command: &str) -> String {
-    format!("{{ set -o pipefail 2>/dev/null || true; {}\n}}", command)
+    // Linux 的 /bin/sh 可能是 dash：`set -o pipefail` 静默失败，管道仍会把
+    // 左侧失败码换成 tail/head 的 0。检测到不支持时退回 bash 执行同一条命令。
+    let quoted = command.replace('\'', "'\\''");
+    format!(
+        "if set -o pipefail 2>/dev/null; then {{ {command}\n}}; else if command -v bash >/dev/null 2>&1; then bash -c 'set -o pipefail; {quoted}'; else {{ {command}\n}}; fi; fi"
+    )
+}
+
+#[cfg(all(test, unix))]
+mod pipefail_tests {
+    use super::*;
+
+    #[test]
+    fn sh_with_pipefail_keeps_left_exit_code_through_pipeline() {
+        let wrapped = sh_with_pipefail("sh -c 'exit 3' | cat");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(wrapped)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn sh_with_pipefail_preserves_single_quotes_in_command() {
+        let wrapped = sh_with_pipefail("sh -c 'exit 4' | cat");
+        assert!(wrapped.contains("'set -o pipefail; sh -c '\\''exit 4'\\'' | cat'"));
+    }
 }
 
 #[tauri::command]
@@ -7716,6 +7743,9 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 #[cfg(not(target_os = "windows"))]
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.54 Safari/537.36";
 
+// 浏览器式 Accept：reqwest 不像 curl/undici 那样自带 `Accept: */*`，缺了它
+// 部分站点（内容协商严格的站点、反爬网关）会直接回 406 Not Acceptable。
+const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,text/plain;q=0.7,*/*;q=0.5";
 // ── Charset-aware HTTP body decoding ──
 // `Response::text()` only honors a Content-Type charset when one is declared
 // and silently assumes UTF-8 otherwise — GBK/GB2312 pages (common on Chinese
@@ -7860,10 +7890,17 @@ async fn fetch_page(
     } else {
         client.get(&url)
     };
+    let mut has_accept = false;
     if let Some(hs) = &headers {
         for (k, v) in hs {
+            if k.eq_ignore_ascii_case("accept") {
+                has_accept = true;
+            }
             req = req.header(k, v);
         }
+    }
+    if !has_accept {
+        req = req.header("Accept", BROWSER_ACCEPT);
     }
     if let Some(b) = body {
         req = req.body(b);
@@ -12095,11 +12132,22 @@ async fn fetch_page_with_follow(
     let mut current = url.to_string();
     let mut hops = 0u8;
     let mut retried = false;
+    let mut retried_not_acceptable = false;
+    let mut accept = BROWSER_ACCEPT;
     loop {
-        let resp = client
+        let mut req = client
             .get(&current)
             .header("User-Agent", BROWSER_UA)
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept", accept)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7");
+        // 同站 Referer：部分站点对无来源直连回 403/406；Node 的 fetchWithRetry 一直带。
+        if let Ok(u) = reqwest::Url::parse(&current) {
+            if let Some(host) = u.host_str() {
+                let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+                req = req.header("Referer", format!("{}://{}{}/", u.scheme(), host, port));
+            }
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| format!("request: {}", e))?;
@@ -12118,6 +12166,13 @@ async fn fetch_page_with_follow(
         if (status.as_u16() == 429 || status.as_u16() >= 500) && !retried {
             retried = true;
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
+        // 406 是内容协商拒绝：换最宽松的 `Accept: */*` 再试一次，别直接让
+        // 页面落到兜底链后仍报同一个 406。
+        if status.as_u16() == 406 && !retried_not_acceptable {
+            retried_not_acceptable = true;
+            accept = "*/*";
             continue;
         }
         if status.is_success() {
@@ -24132,5 +24187,82 @@ mod objc_exception_guard_contract {
             caught.is_err(),
             "ObjC 异常没有被接住，start_task 的兜底在真机上会退化成 abort"
         );
+    }
+}
+
+#[cfg(test)]
+mod web_fetch_accept_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn spawn_status_server(status: u16, connections: usize) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for i in 0..connections {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let seen = read_request(&mut stream);
+                let _ = tx.send(seen);
+                // 406 用例模拟「首次拒绝 Accept，宽松 Accept 后放行」。
+                let reply_status = if status == 406 && i > 0 { 200 } else { status };
+                let body = if reply_status == 200 { "ok" } else { "nope" };
+                let reason = if reply_status == 200 { "OK" } else { "Not Acceptable" };
+                let resp = format!(
+                    "HTTP/1.1 {reply_status} {reason}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://{}/page", addr), rx)
+    }
+
+    #[tokio::test]
+    async fn browser_accept_header_is_sent_by_fetch_page_with_follow() {
+        let (url, rx) = spawn_status_server(200, 1);
+        let page = fetch_page_with_follow(&url, None).await.expect("fetch");
+        assert!(page.ok);
+        assert_eq!(page.body, "ok");
+        let req = rx.recv().expect("request").to_ascii_lowercase();
+        assert!(req.contains("accept: text/html"), "missing browser Accept: {req}");
+    }
+
+    #[tokio::test]
+    async fn fetch_page_command_defaults_accept_when_caller_omits_it() {
+        let (url, rx) = spawn_status_server(200, 1);
+        let outcome = fetch_page(url, None, None, None, Some(5000), None).await.expect("fetch");
+        assert_eq!(outcome.status, 200);
+        let req = rx.recv().expect("request").to_ascii_lowercase();
+        assert!(req.contains("accept: text/html"), "missing browser Accept: {req}");
+    }
+
+    #[tokio::test]
+    async fn not_acceptable_is_retried_once_with_wildcard_accept() {
+        let (url, rx) = spawn_status_server(406, 2);
+        let page = fetch_page_with_follow(&url, None).await.expect("fetch");
+        assert!(page.ok, "retry with */* should succeed");
+        assert_eq!(page.status, 200);
+        let first = rx.recv().expect("first request").to_ascii_lowercase();
+        assert!(first.contains("accept: text/html"));
+        let second = rx.recv().expect("second request").to_ascii_lowercase();
+        assert!(second.contains("accept: */*"), "retry should use wildcard Accept: {second}");
     }
 }

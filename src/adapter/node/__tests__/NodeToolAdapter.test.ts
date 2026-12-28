@@ -78,6 +78,12 @@ describe('NodeToolAdapter execute_command', () => {
     expect(resultOf(r).stderr).toContain('boom');
   });
 
+  it.skipIf(process.platform === 'win32')('propagates the left side exit code through a pipeline (pipefail)', async () => {
+    const r = await adapter.execute(makeCall('sh -c "exit 3" | tail -1'));
+    expect(r.success).toBe(false);
+    expect(resultOf(r).exitCode).toBe(3);
+  });
+
   it('keeps stdout in the result even when the command fails', async () => {
     const r = await adapter.execute(makeCall('echo partial; exit 2'));
     expect(r.success).toBe(false);
