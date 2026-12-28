@@ -54,7 +54,7 @@ export interface ContextModeDecision {
 const WORK_CUE_RE = new RegExp(
   [
     // 读取 / 查看 / 搜索 / 列举
-    '(?:读取|读一下|读读|查看|打开|列出|搜索|搜一下|查找|找一下|查一下|遍历|扫描|读取文件|看(?:看|一下|下))',
+    '(?:读取|读一下|读读|查看|打开|列出|搜索|搜一下|搜一搜|搜搜|搜下|查找|找一下|查询|查一下|查一查|查下|遍历|扫描|读取文件|看(?:看|一下|下))',
     // 改动 / 构建 / 运行 / 交付（含口语化的追加/调整/精致化说法：
     // 2026-12-27 四轮复测第 3 轮「再加一个关卡系统…界面上显示当前关卡」
     // 因缺这些词被误判成轻聊，整轮没有工具可用）
@@ -63,8 +63,12 @@ const WORK_CUE_RE = new RegExp(
     '(?:界面|画面|配色|颜色|样式|布局|字体|按钮|动画|音效|触控|交互|关卡|菜单|弹窗|主题|文案|HUD)',
     // 工程对象 / 环境词
     '(?:代码|仓库|项目|工作区|目录|文件夹|文件|脚本|命令|终端|shell|bash|git|github|npm|pnpm|bun|cargo|python|node|服务器|端口|日志|报错|异常|崩溃|白屏|接口|数据库|依赖|配置|文档|表格|网页|网站|页面|应用|游戏|插件|工具|组件|程序|天气|新闻)',
+    // 实时事实查询（2026-12-28 用户反馈：hello 后问天气得到「没有联网能力」；
+    // 真实问法常不带「天气」二字，如「今天冷不冷」「明天会下雨吗」「多少度」，
+    // 漏进轻聊档时模型只能按轻聊规则说没工具，提醒「有工具」后才切回任务档）。
+    '(?:天气预报|预报|气温|温度|多少度|几度|冷不冷|冷吗|热不热|热吗|下雨|下雪|降雨|降雪|带伞|雨伞|空气质量|雾霾|pm\\s?2\\.5|紫外线|湿度|刮风|台风|寒潮|航班|车次|高铁|机票|路况|限行|汇率|股价|油价|金价|比分|赛程|热搜|实时|最新(?:消息|新闻|版本|数据|情况|结果|进展))',
     // 英文工作动词 / 对象
-    '\\b(?:fix|repair|debug|diagnose|implement|refactor|patch|add|remove|delete|replace|upgrade|migrate|rename|update|change|optimi[sz]e|test|write|build|create|run|exec|execute|install|download|upload|read|open|edit|search|find|list|deploy|commit|push|pull|merge|release|file|files|dir|folder|repo|project|code|script|command|terminal|shell|config|server|error|bug|api|sql|weather|news)\\b',
+    '\\b(?:fix|repair|debug|diagnose|implement|refactor|patch|add|remove|delete|replace|upgrade|migrate|rename|update|change|optimi[sz]e|test|write|build|create|run|exec|execute|install|download|upload|read|open|edit|search|find|list|deploy|commit|push|pull|merge|release|file|files|dir|folder|repo|project|code|script|command|terminal|shell|config|server|error|bug|api|sql|weather|news|forecast|temperature|rain|snow|humidity|air\\s+quality|price|prices|stock|stocks|exchange\\s+rate|score|scores|schedule|traffic|flight|flights|trending|latest)\\b',
     // 工程/视觉创作形态（写/做/生成/画 + 产物名词）
     '(?:(?:写|做|创[建作]|生成|开[发发]|搭[建载]|制作|画一?[张个只幅])[^\\n]{0,12}(?:项目|应用|网站|网页|游戏|脚本|页面|系统|插件|组件|服务|工具|程序|接口|文档|表格|演示|ppt|excel|图|图片|图表|插画|海报|app|cli))',
     '(?:svg|mermaid|流程图|思维导图|架构图|示意图|看板|dashboard)',
@@ -74,6 +78,15 @@ const WORK_CUE_RE = new RegExp(
 
 /** 明确承接上一轮工作的短句（「继续」本身没有工作动词，但绝不能掉进 chat）。 */
 const CONTINUATION_RE = /^(?:继续|接着|往下|然后呢|下一步|continue|go\s+on|keep\s+going|proceed)(?:$|[\s，,。.!！])/i;
+
+/**
+ * 实时疑问兜底（2026-12-28 用户反馈局域网量化模型必现「没有联网能力」）：
+ * 上一版只认具体领域词，问法换个说法就会漏进轻聊档；轻聊档没有工具，弱模型
+ * 只会照着「没有工具」直接拒答。实时/当天类指代词 + 疑问句式时宁可多付一次
+ * 任务档成本（注释开头的不对称原则），也不把实时问题交给无工具的轻聊档。
+ */
+const LIVE_DEICTIC_RE = /(?:今天|今日|明天|后天|昨天|今晚|现在|目前|当前|此刻|最新|最近|实时|本周|这周|下周|今年|today|tonight|tomorrow|yesterday|now|current|currently|latest|recent)/i;
+const QUESTION_FORM_RE = /(?:[?？]|吗|呢|如何|怎么样|怎样|什么|多少|几度|几点|哪[里儿个]|谁|什么时候|是否|有没有|是不是|\b(?:what|how|when|where|which|is|are|will|does|do)\b)/i;
 
 /** 代码块 / URL / 路径形态：短句也能装下真工作。 */
 const CODE_BLOCK_RE = /```/;
@@ -97,6 +110,9 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
   if (text.length > 200) return { mode: 'work', reason: 'long-form' };
   if (WORK_CUE_RE.test(text)) return { mode: 'work', reason: 'work-cue' };
+  if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text)) {
+    return { mode: 'work', reason: 'live-question' };
+  }
   return { mode: 'chat', reason: 'light-chat' };
 }
 

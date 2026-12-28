@@ -4,6 +4,14 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.1
+
+**修复实时查询被误判轻聊档导致模型声称没有联网能力**
+
+智能上下文切换的轻聊/任务分类补齐实时事实问法：天气、气温、空气质量、航班、汇率、股价等不带「天气」二字的同类查询不再落进无工具的轻聊档；新增「实时指代 + 疑问句式」机械兜底（如「今天适合穿什么」「现在几点」「最新的模型是哪个」），分类在宿主侧完成，不给轻聊档增加任何上下文 token。任务档输出规则补一句 20 token 提醒：`web_search`/`web_fetch` 可用时直接用它们查询实时信息，不要先声称没有联网能力。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`contextMode` / `contextModePrompt` / `PromptAssembler` 定向测试（86 pass / 0 fail）通过；轻聊档 system prompt 实测 507 字符（约 124 token），未增加 token。
+
 ## v4.15.0
 
 **新增桌面应用智能：只读侦察、动态观测、副本验证闭环，以及 .NET/Java 只读反编译与 Ghidra 回退**
