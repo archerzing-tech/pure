@@ -20,6 +20,13 @@ function pair(id: string, content = `${id} result`): Message[] {
   ];
 }
 
+function call(id: string, name: string, args: Record<string, unknown>, result: string): Message[] {
+  return [
+    { role: 'assistant', content: '', toolCalls: [{ id, index: 0, function: { name, arguments: JSON.stringify(args) } }] },
+    { role: 'tool', content: result, toolCallId: id, toolName: name },
+  ];
+}
+
 describe('ContextEngine', () => {
   it('passes through when under maxMessages', async () => {
     const engine = new ContextEngine({ maxMessages: 50 });
@@ -683,12 +690,56 @@ describe('ContextEngine', () => {
     ];
 
     const result = await engine.compact(msgs);
-    const block = result.messages.find(m => m.content.startsWith('State restored after context compaction'));
-    expect(block).toBeDefined();
-    expect(block!.content).toContain('Already-run commands this session');
-    expect(block!.content).toContain('`bun test`');
-    // 失败的命令是合法重跑，不进「跑过」清单。
-    expect(block!.content).not.toContain('`bun run lint`');
+    // P2-1 起「跑过哪些命令」归结构化任务状态块维护（通过/失败分开记）。
+    const state = result.messages.find(m => m.content.startsWith('Task state (deterministic'));
+    expect(state).toBeDefined();
+    expect(state!.internal).toBe(true);
+    expect(state!.content).toContain('- passed: `bun test`');
+    expect(state!.content).toContain('- failed: `bun run lint`');
+    expect(result.taskState?.passedCommands).toBe(1);
+    expect(result.taskState?.failedCommands).toBe(1);
+  });
+
+  it('injects one structured task state block and replaces the stale one on later compactions', async () => {
+    const engine = new ContextEngine({ maxMessages: 3, rehydration: false });
+    const msgs: Message[] = [
+      ...call('w1', 'write_file', { path: 'src/a.ts', content: 'x' }, 'ok'),
+      ...call('c1', 'execute_command', { command: 'bun test' }, 'ok'),
+      ...call('c2', 'execute_command', { command: 'bun run lint' }, 'Error: lint failed'),
+      { role: 'assistant', content: 'Which naming do you prefer?' },
+      ...pair('p1'), ...pair('p2'), ...pair('p3'),
+    ];
+    const first = await engine.compact(msgs);
+    const blocks1 = first.messages.filter(m => m.content.startsWith('Task state (deterministic'));
+    expect(blocks1).toHaveLength(1);
+    expect(blocks1[0]!.content).toContain('src/a.ts');
+    expect(blocks1[0]!.content).toContain('- passed: `bun test`');
+    expect(blocks1[0]!.content).toContain('- failed: `bun run lint` — lint failed');
+    expect(blocks1[0]!.content).toContain('Which naming do you prefer?');
+    expect(first.taskState?.tokens).toBeGreaterThan(0);
+
+    // 第二轮压缩：旧事实在驱逐后仍然保留，块只留一份不叠加。
+    const second = await engine.compact([...first.messages, ...pair('p4'), ...pair('p5'), ...pair('p6')]);
+    const blocks2 = second.messages.filter(m => m.content.startsWith('Task state (deterministic'));
+    expect(blocks2).toHaveLength(1);
+    expect(blocks2[0]!.content).toContain('src/a.ts');
+    expect(blocks2[0]!.content).toContain('`bun test`');
+  });
+
+  it('injects the task state block on the L1-only path and can be disabled', async () => {
+    const msgs: Message[] = [
+      ...call('c1', 'execute_command', { command: 'bun test' }, 'ok ' + 'x'.repeat(3000)),
+    ];
+    const enabled = new ContextEngine({ maxMessages: 100, maxTokens: 600, microcompaction: { keepRecent: 0 } });
+    const result = await enabled.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
+    expect(result.evictedMessages).toBe(0);
+    expect(result.messages.some(m => m.content.startsWith('Task state (deterministic'))).toBe(true);
+    expect(result.taskState?.passedCommands).toBe(1);
+
+    const disabled = new ContextEngine({ maxMessages: 100, maxTokens: 600, microcompaction: { keepRecent: 0 }, taskState: false });
+    const off = await disabled.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
+    expect(off.messages.some(m => m.content.startsWith('Task state (deterministic'))).toBe(false);
+    expect(off.taskState).toBeUndefined();
   });
 
   it('replaces a stale rehydration block instead of stacking a new one', async () => {
@@ -1065,12 +1116,14 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(result.microcompactedWriteBodies).toBe(2);
     expect(result.reclaimedTokens).toBeGreaterThan(1000);
     expect(result.evictedMessages).toBe(0);
-    expect(result.messages).toHaveLength(6);
+    // P2-1 起压缩会额外带一条 internal system 任务状态块，线上消息本体数量不变。
+    const wire = result.messages.filter(m => m.role !== 'system');
+    expect(wire).toHaveLength(6);
     // 配对没破：三个工具结果原样在，toolCallId 一一对应。
-    expect(result.messages.filter(m => m.role === 'tool').map(m => m.toolCallId)).toEqual(['a', 'b', 'c']);
+    expect(wire.filter(m => m.role === 'tool').map(m => m.toolCallId)).toEqual(['a', 'b', 'c']);
     // 最近一段正文不动；旧的两段换成合法 JSON 占位，path 与取回指引都在。
-    expect(argsOf(result.messages[4]).content).toBe('x'.repeat(22_000));
-    const cleared = argsOf(result.messages[0]);
+    expect(argsOf(wire[4]).content).toBe('x'.repeat(22_000));
+    const cleared = argsOf(wire[0]);
     expect(cleared.path).toBe('src/a.ts');
     expect(String(cleared.content)).toContain('write body cleared after compaction');
     expect(String(cleared.content)).toContain('read_file');
@@ -1173,7 +1226,7 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
 
     expect(result.evictedMessages).toBe(0);
     expect(result.microcompactedWriteBodies).toBeGreaterThan(0);
-    expect(result.messages).toHaveLength(msgs.length);
+    expect(result.messages.filter(m => m.role !== 'system')).toHaveLength(msgs.length);
   });
 
   it('emergency path clears the newest write body when that group alone is oversized', async () => {

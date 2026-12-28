@@ -47,6 +47,13 @@ import {
   type CompactionSchedule,
 } from '../shared/cacheWindow';
 import type { Message, LLMAdapter, ToolDefinition, TokenUsage } from '../shared/types';
+import {
+  TASK_STATE_PREFIX,
+  foldCompactionTaskState,
+  formatCompactionTaskState,
+  parseCompactionTaskState,
+  type TaskStateCounts,
+} from '../shared/compactionTaskState';
 
 // 估算唯一真源在 shared/tokenEstimate（引擎的超时救援与 GUI 预压缩闸门共用）；
 // 这里保留旧导出名，避免两层各自维护一份口径。
@@ -102,6 +109,9 @@ export interface ContextEngineConfig {
    *  成功传响应 usage，失败/超时传 undefined（只记调用次数）。宿主据此把
    *  压缩成本与 reflect / sideAnswer 分账，否则摘要调用会从账上消失。 */
   onSummaryUsage?: (usage?: TokenUsage) => void;
+  /** P2-1 结构化任务状态注入（默认开启）。`false` 关闭；budgetTokens 覆写
+   *  默认独立预算（默认 1200，不挤占 L2 摘要与 L3 回填）。 */
+  taskState?: false | { budgetTokens?: number };
 }
 
 export interface ContextCompactionOptions {
@@ -164,6 +174,8 @@ export interface ContextCompactionResult {
   netSavedTokens?: number;
   /** 本次 L2 摘要调用报告的总用量（无 usage 或未调用时缺省）。 */
   summaryUsage?: TokenUsage;
+  /** P2-1 本次注入的结构化任务状态条目计数与自身 token；未注入时缺省。 */
+  taskState?: TaskStateCounts;
 }
 
 interface MessageGroup {
@@ -654,53 +666,6 @@ export interface ContextRehydrationOptions {
   outlines?: false | { maxFiles?: number; maxCharsPerOutline?: number; maxTotalChars?: number };
 }
 
-const VERIFIED_COMMANDS_MAX = 8;
-
-/** 从转录里收集「真跑过且成功」的 shell 命令（最新在前、去重、限长）。配对靠
- *  toolCallId：assistant.toolCalls 里的 execute_command 与紧随的 tool 结果。
- *  `isStale` 给出时只收结果已出窗的那些——还在窗口里的命令模型自己能看见。
- *  失败命令不收：重跑那是合法重试。 */
-function collectVerifiedCommands(
-  messages: Message[],
-  isStale: ((message: Message) => boolean) | undefined,
-  max: number,
-): string[] {
-  const byCallId = new Map<string, string>();
-  for (const message of messages) {
-    if (message.role !== 'tool' || !message.toolCallId) continue;
-    byCallId.set(message.toolCallId, message.content ?? '');
-  }
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const message of messages) {
-    if (message.role !== 'assistant' || !message.toolCalls) continue;
-    for (const call of message.toolCalls) {
-      if (call.function.name !== 'execute_command') continue;
-      let command: string | undefined;
-      try {
-        const args = JSON.parse(call.function.arguments || '{}') as { command?: unknown; background?: unknown };
-        if (typeof args.command === 'string' && args.command.trim() && args.background !== true) command = args.command.trim();
-      } catch {
-        continue;
-      }
-      if (!command) continue;
-      const result = byCallId.get(call.id);
-      if (result === undefined) continue;
-      // 结果文本以 Error: 开头是失败；占位符（已被清掉）不算证据，不能报「跑过」。
-      if (result.startsWith('Error:')) continue;
-      if (result.startsWith(MICROCOMPACTED_PREFIX) && result.includes('result cleared after compaction')) continue;
-      const stale = isStale ? isStale({ role: 'tool', toolCallId: call.id, content: result } as Message) : true;
-      if (!stale) continue;
-      // 多行命令只在清单里保留首行 + 省略号：这张单子是“跑过什么”，不是正文。
-      const oneLine = command.split('\n')[0]!.slice(0, 160) + (command.split('\n').length > 1 ? ' …' : '');
-      if (seen.has(oneLine)) continue;
-      seen.add(oneLine);
-      out.push(oneLine);
-    }
-  }
-  return out.slice(-max).reverse();
-}
-
 /**
  * L3 — assemble the post-compaction state block: the files the conversation was
  * working from, plus the live plan/todos. Both halves are optional; a host with
@@ -769,16 +734,8 @@ export async function buildRehydrationMessage(
       }
     }
   }
-  // 已验证命令清单（2026-12-07）：压缩把上一批工具结果清掉后，模型常把「验证
-  // 过了」也一起忘掉，于是再跑一遍同一个 bun test / cargo check。结果已经不在
-  // 窗口里，但「跑过且通过」这条事实还很轻——一张命令行级的收执就够，不搬输出。
-  const verified = collectVerifiedCommands(messages, options.isStale, VERIFIED_COMMANDS_MAX);
-  if (verified.length > 0) {
-    parts.push(
-      `Already-run commands this session (results left the window — do not re-run them just to re-confirm; re-run only after the workspace changed):\n`
-        + verified.map((c) => `- \`${c}\``).join('\n'),
-    );
-  }
+  // 已验证/失败命令与错误摘录改由 P2-1 结构化任务状态块统一维护（见
+  // shared/compactionTaskState），这里不再重复一张收执。
   let restoredPlan = false;
   if (config.todos) {
     let todos: string | undefined;
@@ -847,6 +804,7 @@ export class ContextEngine {
       rehydration: config.rehydration,
       cacheWindowKey: config.cacheWindowKey,
       onSummaryUsage: config.onSummaryUsage,
+      taskState: config.taskState,
     };
   }
 
@@ -1080,15 +1038,20 @@ export class ContextEngine {
     options: ContextCompactionOptions = {},
   ): Promise<ContextCompactionResult> {
     const allSystemMessages = messages.filter(message => message.role === 'system');
+    const taskStateEnabled = this.config.taskState !== false;
     const baseSystemMessages = allSystemMessages.filter(
-      message => !this.isCompactionSummary(message) && !this.isRehydrationMessage(message),
+      message => !this.isCompactionSummary(message) && !this.isRehydrationMessage(message)
+        && !(taskStateEnabled && this.isTaskStateMessage(message)),
     );
     const priorSummaries = allSystemMessages.filter(message => this.isCompactionSummary(message));
     const priorSummary = priorSummaries.at(-1);
     const priorRehydration = allSystemMessages.filter(message => this.isRehydrationMessage(message)).at(-1);
+    const priorTaskStateMessage = allSystemMessages.filter(message => this.isTaskStateMessage(message)).at(-1);
+    const priorTaskState = priorTaskStateMessage ? parseCompactionTaskState(priorTaskStateMessage.content) : undefined;
     const systemMessages = [
       ...baseSystemMessages,
       ...(priorSummary ? [priorSummary] : []),
+      ...(priorTaskStateMessage ? [priorTaskStateMessage] : []),
       ...(priorRehydration ? [priorRehydration] : []),
     ];
     const toolTokens = this.scaleTokens(estimateToolDefinitionTokens(this.config.toolsProvider?.() ?? this.config.tools));
@@ -1253,11 +1216,31 @@ export class ContextEngine {
       if (earlyRehydration && configuredMax !== undefined && currentTokens + blockTokens > configuredMax) {
         earlyRehydration = undefined;
       }
-      const earlyTokens = currentTokens + (earlyRehydration ? blockTokens : 0);
+      // P2-1：L1 清空工具结果/写入正文同样可能丢掉任务事实（改过的文件、跑过
+      // 的命令、报错原文），这里和驱逐路径一样补一份确定性任务状态。
+      const earlyCompacted = microcompactedToolResults > 0 || microcompactedWriteBodies > 0;
+      const earlyTaskState = earlyCompacted && taskStateEnabled
+        ? formatCompactionTaskState(
+            foldCompactionTaskState(messages, priorTaskState),
+            this.taskStateBudgetTokens(),
+          )
+        : undefined;
+      const earlyTaskStateMessage: Message | undefined = earlyTaskState
+        ? { role: 'system', internal: true, content: earlyTaskState.content }
+        : undefined;
+      const earlyTokens = currentTokens
+        + (earlyRehydration ? blockTokens : 0)
+        + (earlyTaskStateMessage ? this.scaledEstimate([earlyTaskStateMessage]) : 0);
       return this.remember({
-        messages: earlyRehydration
-          ? [...baseSystemMessages, ...(priorSummary ? [priorSummary] : []), earlyRehydration.message, ...nonSystem]
-          : (microcompactedToolResults > 0 || microcompactedWriteBodies > 0) ? working : messages,
+        messages: earlyRehydration || earlyTaskStateMessage
+          ? [
+              ...baseSystemMessages,
+              ...(priorSummary ? [priorSummary] : []),
+              ...(earlyTaskStateMessage ? [earlyTaskStateMessage] : priorTaskStateMessage ? [priorTaskStateMessage] : []),
+              ...(earlyRehydration ? [earlyRehydration.message] : []),
+              ...nonSystem,
+            ]
+          : earlyCompacted ? working : messages,
         compacted: microcompactedToolResults > 0 || microcompactedWriteBodies > 0,
         summarized: false,
         summaryUnavailable: false,
@@ -1271,6 +1254,7 @@ export class ContextEngine {
         rehydratedFiles: earlyRehydration?.files ?? 0,
         restoredPlan: earlyRehydration?.restoredPlan ?? false,
         netSavedTokens: preTokens - earlyTokens,
+        ...(earlyTaskState ? { taskState: earlyTaskState.counts } : {}),
       });
     }
 
@@ -1484,9 +1468,22 @@ export class ContextEngine {
       }
     }
 
+    // P2-1 结构化任务状态：从本次输入（含被驱逐段）确定性折出，续接上一份
+    // 状态；独立预算，不依赖 L2 摘要是否成功。
+    const taskStateMessage = taskStateEnabled
+      ? (() => {
+          const formatted = formatCompactionTaskState(
+            foldCompactionTaskState(messages, priorTaskState),
+            this.taskStateBudgetTokens(),
+          );
+          return formatted ? { message: { role: 'system' as const, internal: true, content: formatted.content }, counts: formatted.counts } : undefined;
+        })()
+      : undefined;
     const ordered: Message[] = [...baseSystemMessages];
     if (summaryMessage) ordered.push(summaryMessage);
     else if (priorSummary) ordered.push(priorSummary);
+    if (taskStateMessage) ordered.push(taskStateMessage.message);
+    else if (priorTaskStateMessage) ordered.push(priorTaskStateMessage);
     if (rehydrationMessage) ordered.push(rehydrationMessage);
     else if (priorRehydration) ordered.push(priorRehydration);
     ordered.push(...retained);
@@ -1511,7 +1508,13 @@ export class ContextEngine {
       restoredPlan,
       netSavedTokens: preTokens - estimatedTokens,
       ...(summaryUsage ? { summaryUsage } : {}),
+      ...(taskStateMessage ? { taskState: taskStateMessage.counts } : {}),
     });
+  }
+
+  private taskStateBudgetTokens(): number | undefined {
+    if (this.config.taskState === false) return undefined;
+    return this.config.taskState?.budgetTokens;
   }
 
   /** Keep a caller-provided ContextEngine aligned with the resolved provider budget. */
@@ -1552,6 +1555,10 @@ export class ContextEngine {
 
   private isRehydrationMessage(message: Message): boolean {
     return message.role === 'system' && message.content.startsWith(REHYDRATION_PREFIX);
+  }
+
+  private isTaskStateMessage(message: Message): boolean {
+    return message.role === 'system' && message.content.startsWith(TASK_STATE_PREFIX);
   }
 
   private groupAtomicPairs(messages: Message[]): MessageGroup[] {
