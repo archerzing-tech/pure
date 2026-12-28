@@ -9,6 +9,7 @@ import {
   commandWritesOnlyVerificationScripts,
   createRepeatVerificationGuard,
   createVerificationReuseGuard,
+  MAX_VERIFICATION_SCRIPT_EDITS,
   hashVerificationInputs,
   isTemporaryPath,
   isVerificationScriptCommand,
@@ -92,7 +93,7 @@ describe('验证命令识别与重复验证守卫', () => {
     expect(isVerificationScriptCommand('git status')).toBe(false);
   });
 
-  it('同命令无代码改动跑到第三次起被拦，拒绝两次后放行一次', () => {
+  it('同命令无代码改动跑到第三次起被拦，连续拒绝达上限后 windDown 收尾（不再放行重跑）', () => {
     const guard = createRepeatVerificationGuard(() => false);
     const raw = args('node /tmp/verify_dungeon.js');
     // 前两次放行，执行后计数。
@@ -104,16 +105,16 @@ describe('验证命令识别与重复验证守卫', () => {
     // 第三次起拦下，并说明理由。
     const third = guard.judge('execute_command', raw);
     expect(third.refuse).toBe(true);
+    expect(third.windDown).toBeUndefined();
     expect(third.message).toContain('without any code change');
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    // 连续拒绝上限到了：放行一次，避免死循环；计数不再清零。
-    expect(guard.judge('execute_command', raw).refuse).toBe(false);
-    guard.observe('execute_command', raw);
-    expect(guard.runCount('node /tmp/verify_dungeon.js')).toBe(MAX_IDENTICAL_VERIFICATION_RUNS + 1);
-    // 同一代码状态只放行这一次：再想重跑仍被拒，直到产品文件真的改了。
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    // 第一次拒绝后仍计数拒绝；第二次拒绝达上限 → 要求收尾，不再放行。
+    const fourth = guard.judge('execute_command', raw);
+    expect(fourth.refuse).toBe(true);
+    expect(fourth.windDown).toBe(true);
+    const fifth = guard.judge('execute_command', raw);
+    expect(fifth.refuse).toBe(true);
+    expect(fifth.windDown).toBe(true);
+    // 产品文件真改了才重开额度。
     guard.invalidate();
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
   });
@@ -494,21 +495,55 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(repeat.judge('execute_command', ws('node --test')).refuse).toBe(false);
   });
 
-  it('坚持拒绝两次后放行一次；invalidate 清空；非验证命令不管', () => {
+  it('首次回放缓存输出，再要重跑则拒绝并累计到 windDown；invalidate 清空；非验证命令不管', () => {
     const guard = createVerificationReuseGuard(isProject);
     const raw = args('bun test');
-    guard.noteResult('execute_command', raw, true);
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    expect(guard.judge('execute_command', raw).refuse).toBe(false);
-    guard.noteResult('execute_command', raw, true);
-    // 放行后亲眼看过同一结果；同一输入指纹下再要重跑继续拒，不再轮回放行。
-    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    guard.noteResult('execute_command', raw, true, '42 tests passed');
+    // 首次命中：不真跑，回放上次通过输出。
+    const replay = guard.judge('execute_command', raw);
+    expect(replay.refuse).toBe(true);
+    expect(replay.replay).toBe('42 tests passed');
+    expect(replay.windDown).toBeUndefined();
+    expect(replay.message).toContain('Reused');
+    expect(replay.message).toContain('42 tests passed');
+    // 回放后仍要重跑：第一次拒绝、第二次达上限 windDown。
+    const firstRefusal = guard.judge('execute_command', raw);
+    expect(firstRefusal.refuse).toBe(true);
+    expect(firstRefusal.windDown).toBeUndefined();
+    expect(firstRefusal.replay).toBeUndefined();
+    const windDown = guard.judge('execute_command', raw);
+    expect(windDown.refuse).toBe(true);
+    expect(windDown.windDown).toBe(true);
+    // 产品文件真变了：放行。
     guard.noteWrite('write_file', JSON.stringify({ path: 'a.js', content: 'changed' }));
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
     guard.invalidate();
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
     expect(guard.judge('execute_command', args('ls -la')).refuse).toBe(false);
     expect(guard.judge('read_file', rawFile).refuse).toBe(false);
+  });
+
+  it('验证脚本改写单独限额：前 3 次放行，超过后拒绝并累计到 windDown', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    const writeScript = JSON.stringify({ path: 'game/verify.mjs', content: 'v1' });
+    for (let i = 0; i < MAX_VERIFICATION_SCRIPT_EDITS; i++) {
+      expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+      guard.noteScriptEdit();
+    }
+    const over = guard.judgeWrite('write_file', writeScript);
+    expect(over.refuse).toBe(true);
+    expect(over.message).toContain('verification script');
+    const windDown = guard.judgeWrite('write_file', writeScript);
+    expect(windDown.refuse).toBe(true);
+    expect(windDown.windDown).toBe(true);
+    // 产品文件不受脚本限额牵连；shell 重定向改写脚本也受管。
+    expect(guard.judgeWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'x' })).refuse).toBe(false);
+    expect(guard.judgeWrite('execute_command', args("cat > game/verify.mjs <<'EOF'\n1\nEOF")).refuse).toBe(true);
+    // 只改脚本不清产品指纹：已通过结论仍可复用。
+    guard.noteWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'A' }));
+    guard.noteResult('execute_command', args('node game/verify.mjs'), true, 'ok');
+    guard.noteScriptEdit();
+    expect(guard.hasPassed('node game/verify.mjs')).toBe(true);
+    expect(guard.judge('execute_command', args('node game/verify.mjs')).replay).toBe('ok');
   });
 });

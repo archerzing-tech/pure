@@ -758,6 +758,41 @@ const REASONING_EFFORT_VOCABULARIES: readonly { pattern: RegExp; levels: readonl
  * (undefined) means auto — the 2026+ name pattern decides, then medium. */
 export type ReasoningEffortSetting = 'off' | ReasoningEffortLevel;
 
+const REASONING_EFFORT_RANK: Record<ReasoningEffortLevel, number> = { low: 1, medium: 2, high: 3 };
+
+/** 只降不升：返回基础档与回合上限中较低的一档；任一侧 'off' 即关闭。
+ *  引擎的按轮思考上限走这里，绝不把用户显式选的低档/关闭抬高。 */
+export function capReasoningEffort(
+  base: ReasoningEffortSetting | undefined,
+  ceiling: ReasoningEffortSetting,
+): ReasoningEffortSetting {
+  if (base === 'off' || ceiling === 'off') return 'off';
+  if (base === undefined) return ceiling;
+  return REASONING_EFFORT_RANK[base] <= REASONING_EFFORT_RANK[ceiling] ? base : ceiling;
+}
+
+/** 把想要的档位适配到端点实测词表：命中原词表却不含该档时降到词表里
+ *  不高于该档的最高档（DeepSeek V4.1 只收 low/high，medium 要落 low）；
+ *  连低档都不收返回 undefined（不发这个参数）。 */
+export function fitReasoningEffortToVocabulary(
+  model: string | undefined | null,
+  desired: ReasoningEffortLevel,
+): ReasoningEffortLevel | undefined {
+  const vocab = REASONING_EFFORT_VOCABULARIES.find((v) => v.pattern.test(model ?? ''));
+  if (!vocab) return desired;
+  if (vocab.levels.includes(desired)) return desired;
+  const allowed = vocab.levels
+    .filter((level) => REASONING_EFFORT_RANK[level] <= REASONING_EFFORT_RANK[desired])
+    .sort((a, b) => REASONING_EFFORT_RANK[b] - REASONING_EFFORT_RANK[a]);
+  return allowed[0];
+}
+
+/** 思考档 → Anthropic thinking budget token（与 resolveAnthropicThinkingBudget
+ *  同一映射，供适配器按轮把预算只降不升）。 */
+export function thinkingBudgetForEffort(level: ReasoningEffortLevel): number {
+  return level === 'low' ? 4_096 : level === 'high' ? 16_384 : 8_192;
+}
+
 /** True when a model id matches a known 2026+ reasoning-capable family. The
  *  family list is part of the capability manifest, next to the budget tables
  *  it has to stay consistent with (providers.test.ts pins the agreement). */

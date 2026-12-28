@@ -1309,6 +1309,26 @@ export function createLLMAdapter(
   // Anthropic 扩展思考独立于 reasoning_effort：官方 Claude 3.7/4 系走原生
   // thinking 块，其他 anthropic 兼容端点不保证接受该字段（resolve 里按模型门控）。
   const thinkingBudget = resolveAnthropicThinkingBudget({ ...config, protocol }, opts.reasoningEffort);
+  // 引擎按轮思考上限的「只降不升」基础档：区分用户显式关闭/低档、命中名单
+  // 的自动档、以及未命中名单（基础 undefined，动态上限仍会尝试发
+  // reasoning_effort，端点拒收由 paramRejectionHeal 撤参、引擎回落字符兜底）。
+  const modelRowEffort = custom?.modelBudgets?.[model]?.reasoningEffort
+    ?? builtinOverride?.modelBudgets?.[model]?.reasoningEffort;
+  let reasoningBaseEffort: ReasoningEffortSetting | undefined;
+  if (modelRowEffort === 'off') reasoningBaseEffort = 'off';
+  else if (opts.reasoningEffort === 'off') reasoningBaseEffort = 'off';
+  else if (protocol === 'anthropic') {
+    reasoningBaseEffort = thinkingBudget !== undefined
+      ? (opts.reasoningEffort ?? modelRowEffort ?? 'medium')
+      : undefined;
+  } else if (reasoning.supported) {
+    reasoningBaseEffort = reasoning.effort;
+  } else if (opts.reasoningEffort) {
+    // 未命中名单但调用方显式点名档位（lightTurn 的 low、修复轮 high 等）。
+    reasoningBaseEffort = opts.reasoningEffort;
+  } else {
+    reasoningBaseEffort = undefined;
+  }
   // 规划思考调用（disableThinking）在支持的 provider 上显式关掉暗推理：
   // 可见叙述本身就是思考，暗推理只把第一个可见字推迟 90s+（见
   // planThinkingOffExtraBody 的实测注）。不支持的 provider 得 undefined，
@@ -1371,6 +1391,7 @@ export function createLLMAdapter(
       },
       proxyBypassProviders: config.proxy?.bypassProviders ?? [],
       extraBody,
+      reasoningBaseEffort,
       maxTokens,
       thinkingBudget,
     });
@@ -1383,6 +1404,7 @@ export function createLLMAdapter(
     apiKey: apiKey ?? '',
     model,
     extraBody,
+    reasoningBaseEffort,
     maxTokens,
   });
 }
@@ -2236,6 +2258,13 @@ export class ChatController {
         }
       },
       complete: (messages, tools, signal) => llm.complete(messages, tools, signal),
+      // 模型侧思考控制的可选方法必须转发，否则包一层就把动态上限吃掉了。
+      ...(llm.setReasoningCeiling
+        ? { setReasoningCeiling: (ceiling) => llm.setReasoningCeiling!(ceiling) }
+        : {}),
+      ...(llm.reasoningControlAvailable
+        ? { reasoningControlAvailable: () => llm.reasoningControlAvailable!() }
+        : {}),
     };
   }
   /** 规划专用适配器：本调用的唯一使命是当着用户把思考讲出来——GLM 的暗推理
@@ -9240,6 +9269,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 在其后（7710/7830），引用后赋值即随落定账一起进 turn_settled。
             if (event.payload.requestUsages?.length) {
               turnTiming.requests = [...(turnTiming.requests ?? []), ...event.payload.requestUsages].slice(-200);
+            }
+            if (event.payload.requestCompositions?.length) {
+              turnTiming.requestCompositions = [...(turnTiming.requestCompositions ?? []), ...event.payload.requestCompositions].slice(-200);
             }
             if (event.payload.usage) {
               turnTiming.usage = mergeTokenUsage(turnTiming.usage, event.payload.usage);

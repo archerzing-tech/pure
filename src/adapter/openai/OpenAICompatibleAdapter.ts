@@ -7,7 +7,8 @@ import OpenAI from 'openai';
 import type { LLMAdapter, Message, ToolDefinition, LLMChunk, LLMResponse, ToolCall, TokenUsage } from '../../shared/types';
 import { normalizeTokenUsage } from '../../shared/usage';
 import { buildChatParams } from './mapping';
-import { paramHealScope, planParamWithdrawal, recordParamWithdrawal, withdrawExtraBody } from '../../shared/paramRejectionHeal';
+import { paramHealScope, planParamWithdrawal, recordParamWithdrawal, withdrawExtraBody, withdrawnParams } from '../../shared/paramRejectionHeal';
+import { capReasoningEffort, fitReasoningEffortToVocabulary, type ReasoningEffortSetting } from '../../shared/providers';
 
 export interface OpenAICompatibleConfig {
   baseURL: string;
@@ -16,6 +17,8 @@ export interface OpenAICompatibleConfig {
   maxTokens?: number;
   temperature?: number;
   extraBody?: Record<string, unknown>;
+  /** 模型侧思考控制基础档（见 createLLMAdapter）。 */
+  reasoningBaseEffort?: ReasoningEffortSetting;
 }
 
 export class OpenAICompatibleAdapter implements LLMAdapter {
@@ -24,6 +27,9 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
   private maxTokens: number;
   private temperature: number;
   private extraBody?: Record<string, unknown>;
+  /** 模型侧思考控制：基础档与按轮上限（只降不升）。 */
+  private baseEffort: ReasoningEffortSetting | undefined;
+  private ceilingEffort: ReasoningEffortSetting | undefined;
   /** 参数拒绝自愈的记账格（baseURL+model，见 paramRejectionHeal）。 */
   private healScope: string;
   /** `stream_options.include_usage` 是否还带（2026-12-03）：端点 400 不认识
@@ -49,6 +55,34 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
     this.temperature = config.temperature ?? 0;
     this.extraBody = config.extraBody;
     this.healScope = paramHealScope(config.baseURL, config.model);
+    const fromBody = config.extraBody?.reasoning_effort;
+    this.baseEffort = config.reasoningBaseEffort
+      ?? (fromBody === 'off' || fromBody === 'low' || fromBody === 'medium' || fromBody === 'high' ? fromBody : undefined);
+  }
+
+  setReasoningCeiling(ceiling: ReasoningEffortSetting | undefined): void {
+    this.ceilingEffort = ceiling;
+  }
+
+  reasoningControlAvailable(): boolean {
+    if (withdrawnParams(this.healScope).has('reasoning_effort')) return false;
+    if (this.baseEffort === 'off') return true;
+    if (!this.ceilingEffort) return false;
+    const capped = capReasoningEffort(this.baseEffort, this.ceilingEffort);
+    return capped !== 'off' && fitReasoningEffortToVocabulary(this.model, capped) !== undefined;
+  }
+
+  /** 当前生效的 extraBody：撤参账过滤后的构造期 extraBody；本轮上限生效时
+   *  覆盖 reasoning_effort（只降不升，端点词表适配；'off' 用户关闸不加）。 */
+  private currentExtraBody(): Record<string, unknown> | undefined {
+    const base = withdrawExtraBody(this.extraBody, this.healScope);
+    if (!this.ceilingEffort || this.baseEffort === 'off') return base;
+    if (withdrawnParams(this.healScope).has('reasoning_effort')) return base;
+    const capped = capReasoningEffort(this.baseEffort, this.ceilingEffort);
+    if (capped === 'off') return base;
+    const wire = fitReasoningEffortToVocabulary(this.model, capped);
+    if (!wire) return base;
+    return { ...(base ?? {}), reasoning_effort: wire };
   }
 
   /** 发请求 + 参数拒绝自愈：端点 400 拒收 extraBody 里的某个键时，记账撤参
@@ -70,7 +104,14 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
         // 内置候选 stream_options：它是本适配器自己加的，不在 extraBody 里，
         // 但端点一旦报错就也要能撤（否则报告 usage 的诉求反而把请求打挂）。
         const param = attempt === 0
-          ? planParamWithdrawal(text, [...Object.keys(this.extraBody ?? {}), 'stream_options'])
+          ? planParamWithdrawal(text, [
+              ...new Set([
+                ...Object.keys(this.extraBody ?? {}),
+                ...Object.keys(this.currentExtraBody() ?? {}),
+                ...(this.ceilingEffort && this.baseEffort !== 'off' ? ['reasoning_effort'] : []),
+                'stream_options',
+              ]),
+            ])
           : null;
         if (!param) throw err;
         if (param === 'stream_options') this.streamUsage = false;
@@ -212,8 +253,8 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
       maxTokens: this.maxTokens,
       temperature: this.temperature,
       stream,
-      // 撤参闸读账本：被端点拒过的键不再出现在请求体里（paramRejectionHeal）。
-      extraBody: withdrawExtraBody(this.extraBody, this.healScope),
+      // 撤参闸读账本 + 本轮只降不升的思考上限（paramRejectionHeal）。
+      extraBody: this.currentExtraBody(),
       includeUsage: this.streamUsage,
     });
   }

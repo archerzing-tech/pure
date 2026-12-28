@@ -57,6 +57,35 @@ describe('PromptObservability', () => {
     expect(observability.records()).toHaveLength(2);
   });
 
+  it('每发请求 token 构成进 agent_run 记录（最近 200 发封顶）', () => {
+    const observability = new PromptObservability({}, new InMemoryPromptObservationStore());
+    const traceId = observability.startRun({ sessionId: 'session-comp' });
+    const composition: EngineEvent = {
+      type: 'RequestComposition',
+      timestamp: Date.now(),
+      payload: {
+        requestIndex: 1,
+        systemTokens: 500,
+        toolSchemaTokens: 700,
+        historyTokens: 120,
+        toolResultTokens: 300,
+        reasoningTokens: 40,
+        estimatedInputTokens: 1660,
+        toolCount: 12,
+        messageCount: 6,
+        usage: { promptTokens: 1500 },
+        outputReasoningChars: 400,
+        outputReasoningTokens: 120,
+      },
+    };
+    observability.recordEvent(traceId, composition);
+    observability.recordEvent(traceId, { ...composition, payload: { ...composition.payload, requestIndex: 2 } });
+    observability.finishRun(traceId);
+    const run = observability.records().find((r) => r.type === 'agent_run');
+    expect(run && run.type === 'agent_run' ? run.requestCompositions : undefined).toHaveLength(2);
+    expect(run && run.type === 'agent_run' ? run.requestCompositions?.[1]?.requestIndex : undefined).toBe(2);
+  });
+
   it('redacts verification summaries, commands, and output while retaining hashes and status', () => {
     const observability = new PromptObservability();
     const traceId = observability.startRun();

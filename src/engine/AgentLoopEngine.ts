@@ -3,7 +3,7 @@
 // Fixes: BudgetWarning events, completedSteps/lastState tracking, note injection for recoverable errors,
 //        VERIFY_FAILED → loop back to THINK with reflection note instead of completing.
 
-import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
+import type { AssistantThinkingBlock, Message, EngineContext, EngineEvent, EngineLlmPhase, RunInput, RunContinueInput, RequestTokenComposition, ToolCall, AgentStateType, FailureRecord, TokenUsage, VerificationSummary, ToolResult, LLMAdapter, LLMChunk, AsyncQueueLike, SubagentActivityEvent, DetachedBranchSettlement } from '../shared/types';
 import { recordFailureStatus, resetFailureStatus } from '../shared/failureStatus';
 import { callKey } from '../shared/commandKey';
 import { mergeTokenUsage } from '../shared/usage';
@@ -25,10 +25,10 @@ import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE, WHOLE_FILE_READ_NOTE } from '../shared/reuseNotes';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
-import { judgeWriteOutputBudget } from '../shared/writeTruncation';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
 import { createReasoningNudgeTracker } from '../shared/reasoningNudge';
-import { estimateMessageTokens } from '../shared/tokenEstimate';
+import { estimateMessageTokens, estimateMessageTokenBreakdown, estimateTextTokens } from '../shared/tokenEstimate';
+import { estimateToolDefinitionTokens } from '../shared/providers';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
 import { BudgetManager } from './BudgetManager';
@@ -654,6 +654,11 @@ export class AgentLoopEngine {
     // 每发请求的聚合 usage（含 cache 命中）：随 Completed 回宿主落 stats/events，
     // 用来校准冷压缩水位与逐步骤缓存行为（只保留最近 200 发，防止长任务无界增长）。
     const requestUsages: TokenUsage[] = [];
+    // 每发请求的 token 构成（system / 工具 schema / 历史 / 工具结果 / reasoning）：
+    // 和 requestUsages 同寿命随 Completed 回宿主落 stats，另经 RequestComposition
+    // 事件进 promptObservability 的 agent_run 记录。
+    const requestCompositions: RequestTokenComposition[] = [];
+    let requestIndex = 0;
     let verification: VerificationSummary = { status: 'not_run', evidence: [] };
     // Consecutive tool rounds made up entirely of web-research tools (see the
     // research-loop guard above). Reset by any non-research tool or answer.
@@ -1197,9 +1202,19 @@ export class AgentLoopEngine {
           // 载荷的物理函数——大窗口不代表预填充快，149 轮会话就是靠它学的。
           const requestStartedAt = Date.now();
           let firstTokenAt: number | undefined;
+          const thinkLlm = llmForPhase(ctx, 'THINK');
+          // 思考控制优先走模型侧（2026-12-28）：本轮给适配器设一个只降不升的
+          // reasoning_effort / thinking budget 上限；适配器未实现或端点撤参后
+          // 不可用时，才启用字符硬顶兜底（见下方 case 'reasoning'）。
+          if (typeof thinkLlm.setReasoningCeiling === 'function') {
+            thinkLlm.setReasoningCeiling(reasoningNudge.effortCeiling());
+          }
+          const modelSideReasoningActive = (): boolean =>
+            typeof thinkLlm.setReasoningCeiling === 'function'
+            && thinkLlm.reasoningControlAvailable?.() !== false;
           const thinkStream = this.withThinkActivity(
             streamLlmTurn({
-              llm: llmForPhase(ctx, 'THINK'),
+              llm: thinkLlm,
               messages,
               tools: toolsDefs,
               signal: ctx.signal,
@@ -1238,11 +1253,12 @@ export class AgentLoopEngine {
               case 'reasoning': {
                 reasoningText += chunk.content;
                 yield { type: 'ReasoningDelta', payload: { content: chunk.content, stateId: sid() }, timestamp: Date.now() };
-                // 思考硬顶（阶段 1）：这一轮的思考已经烧过正常编码轮的 6 倍
-                // 还没动手——停消费、salvage 已到手的 content/toolCalls（此刻
-                // toolCalls 通常为空），注入内部提示走既有 resume 缝让模型
-                // 直接动手。截断的不是答案，是无产出的自检循环。cap=0 关闸。
-                const cap = reasoningNudge.capChars();
+                // 思考控制：模型侧上限生效时只保留极端失控兜底（32K 字符），
+                // 正常靠 reasoning_effort 压低；模型侧不可用（适配器不支持或
+                // 端点撤参）才用分档字符硬顶兜底。cap=0 关闸。
+                const cap = modelSideReasoningActive()
+                  ? reasoningNudge.emergencyCapChars()
+                  : reasoningNudge.capChars();
                 if (cap > 0 && reasoningText.length >= cap && !sawToolCall) {
                   capTruncated = true;
                   await thinkStream.return?.(undefined);
@@ -1310,6 +1326,31 @@ export class AgentLoopEngine {
             } catch {
               // 观测是排期输入，不是回合的必经环节。
             }
+          }
+
+          // 每发请求的 token 构成观测：输入侧拆 system / 工具 schema / 历史 /
+          // 工具结果 / reasoning(thinking blocks)，并带上该发实际 usage 与本轮
+          // 思考输出量，用来定位常驻提示、工具清单与旧结果的固定成本。
+          if (!syntheticRound) {
+            requestIndex += 1;
+            const breakdown = estimateMessageTokenBreakdown(messages);
+            const toolSchemaTokens = estimateToolDefinitionTokens(toolsDefs);
+            const composition: RequestTokenComposition = {
+              requestIndex,
+              systemTokens: breakdown.systemTokens,
+              toolSchemaTokens,
+              historyTokens: breakdown.historyTokens,
+              toolResultTokens: breakdown.toolResultTokens,
+              reasoningTokens: breakdown.reasoningTokens,
+              estimatedInputTokens: breakdown.totalTokens + toolSchemaTokens,
+              toolCount: toolsDefs.length,
+              messageCount: messages.length,
+              ...(requestUsage ? { usage: { ...requestUsage } } : {}),
+              outputReasoningChars: reasoningText.length,
+              outputReasoningTokens: estimateTextTokens(reasoningText),
+            };
+            if (requestCompositions.length < 200) requestCompositions.push(composition);
+            yield { type: 'RequestComposition', payload: composition, timestamp: Date.now() };
           }
 
           // 漏在思考里的调用：正文空、真 tool_calls 也空，但 reasoning 里已经把
@@ -1789,7 +1830,9 @@ export class AgentLoopEngine {
         const locationRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const broadSearchRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const reuseRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
-        const writeBudgetRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
+        const reuseReplayCalls: Array<{ call: (typeof toolCalls)[number]; message: string; output: string }> = [];
+        // 守卫连续拒绝达上限：本批配平结束后发 handover 收尾（不放行重跑）。
+        let verifyWindDownReason = '';
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
           else if (turnTruncated && !parsesAsJson(call.function.arguments)) truncatedCalls.push(call);
@@ -1807,14 +1850,17 @@ export class AgentLoopEngine {
               const location = verifyHygiene ? judgeVerificationLocation(call.function.name, call.function.arguments, ctx.workspaceDir) : null;
               if (location?.refuse) locationRefusedCalls.push({ call, message: location.message });
               else {
-                // 输出上限预检：一次写入大到接近本次 output 上限，生成时更容易被
-                // 截在半截（20KB 写文件缺尾判例），先拒并让它用 append 分段。
-                const writeBudget = judgeWriteOutputBudget(call.function.name, call.function.arguments, ctx.maxOutputTokens);
-                if (writeBudget.refuse) writeBudgetRefusedCalls.push({ call, message: writeBudget.message });
-                else {
+                // 验证脚本改写限额：反复修测试/stub 不是改产品，超出次数直接拒。
+                const scriptEdit = verifyReuse?.judgeWrite(call.function.name, call.function.arguments);
+                if (scriptEdit?.refuse) {
+                  reuseRefusedCalls.push({ call, message: scriptEdit.message });
+                  if (scriptEdit.windDown) verifyWindDownReason = scriptEdit.message;
+                } else {
                   const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
-                  if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
-                  else executableCalls.push(call);
+                  if (repeat?.refuse) {
+                    repeatRefusedCalls.push({ call, message: repeat.message });
+                    if (repeat.windDown) verifyWindDownReason = repeat.message;
+                  } else executableCalls.push(call);
                 }
               }
             }
@@ -1908,7 +1954,13 @@ export class AgentLoopEngine {
           // 执行候选的验证命令，若上次已通过且写入指纹未变，就复用结论不重跑。
           const reuse = verifyReuse?.judge(call.function.name, call.function.arguments);
           if (reuse?.refuse) {
-            reuseRefusedCalls.push({ call, message: reuse.message });
+            if (reuse.replay !== undefined) {
+              // 首次命中：不真跑，回放上次通过的输出（合成 success 结果）。
+              reuseReplayCalls.push({ call, message: reuse.message, output: reuse.replay });
+            } else {
+              reuseRefusedCalls.push({ call, message: reuse.message });
+              if (reuse.windDown) verifyWindDownReason = reuse.message;
+            }
             continue;
           }
           runKey = key;
@@ -1990,8 +2042,28 @@ export class AgentLoopEngine {
         // 验证守卫已经给出确定性结论（别再重跑、改代码或收尾）；模型继续
         // 长篇自检只会白烧时间与 token，余下轮次收紧思考硬顶（本回合有效）。
         if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0 || broadSearchRefusedCalls.length > 0) reasoningNudge.tightenNextRound();
+        // 已通过复用：合成 success:true 结果回放缓存输出（不是拒绝，不进失败账 /
+        // 不换代 / 不计 repeat 次数；synthetic 标与去重复用同款）。
+        for (const { call, message, output } of reuseReplayCalls) {
+          const replayText = output && !message.includes(output) ? `${message}\n\n${output}` : message;
+          const replay: ExecutedToolResult = {
+            toolCallId: call.id,
+            toolName: call.function.name,
+            result: {
+              id: call.id,
+              toolName: call.function.name,
+              result: replayText,
+              success: true,
+              duration: 0,
+            },
+            duration: 0,
+            synthetic: true,
+          };
+          executedResults.push(replay);
+          yield { type: 'ToolResult', payload: replay, timestamp: Date.now() };
+        }
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
-        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...broadSearchRefusedCalls, ...reuseRefusedCalls, ...writeBudgetRefusedCalls]) {
+        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...broadSearchRefusedCalls, ...reuseRefusedCalls]) {
           const refusal: ExecutedToolResult = {
             toolCallId: call.id,
             toolName: call.function.name,
@@ -2336,10 +2408,10 @@ export class AgentLoopEngine {
           yield { type: 'ToolResult', payload, timestamp: Date.now() };
         }
         // Advance the consecutive-call cursor from the last REAL execution
-        // (second-pass retries included). 合成拒绝不进游标：它没碰世界，
-        // 把它当「最近一次执行」会让紧随的真实同参调用错失复用或错拿
-        // 失败锚。
-        const realExecs = executedResults.filter(tr => !tr.engineRefusal);
+        // (second-pass retries included). 合成拒绝/回放不进游标：它们没真
+        // 碰世界，进了游标会让下一次同参验证在去重处直接拿走回放结果，绕过
+        // 复用守卫的连续拒绝计数（无限回放）。
+        const realExecs = executedResults.filter(tr => !tr.engineRefusal && !tr.synthetic);
         const lastExec = realExecs[realExecs.length - 1];
         if (lastExec) {
           const callFor = toolCalls.find((c) => c.id === lastExec.toolCallId);
@@ -2472,18 +2544,20 @@ export class AgentLoopEngine {
             const name = call?.function.name ?? tr.toolName;
             const args = call?.function.arguments;
             if (name === 'write_file' || name === 'edit_file') {
-              // 只改校验脚本不改产品输入指纹：已通过结论继续有效，避免模型改完
-              // 测试脚本又重跑同一验证（「已通过复用」不再被脚本改动清掉）。
-              if (!isVerificationScriptWrite(name, args)) verifyReuse.noteWrite(name, args);
+              // 只改校验脚本不改产品输入指纹：已通过结论继续有效，改脚本次数
+              // 单独记账（超过上限后 judgeWrite 拒绝继续改测试自己）。
+              if (isVerificationScriptWrite(name, args)) verifyReuse.noteScriptEdit();
+              else verifyReuse.noteWrite(name, args);
               continue;
             }
             if (name === 'execute_command') {
               const command = commandFromArgs(args);
-              if (isGreenEvidenceCommand(command)) verifyReuse.noteResult(name, args, true);
+              if (isGreenEvidenceCommand(command)) verifyReuse.noteResult(name, args, true, textOfResult(tr));
               else if (isProjectVerificationCommand(command) || isVerificationScriptCommand(command)) verifyReuse.noteResult(name, args, false);
               // 只读 shell 与只改验证脚本的 shell 都不改产品输入指纹；此前任何
               // 非验证 shell 都清「已通过」，导致读一下文件后复用守卫失效。
-              else if (commandWritesFiles(command) && !commandWritesOnlyVerificationScripts(command)) verifyReuse.invalidate();
+              else if (commandWritesFiles(command) && commandWritesOnlyVerificationScripts(command)) verifyReuse.noteScriptEdit();
+              else if (commandWritesFiles(command)) verifyReuse.invalidate();
               continue;
             }
             if (!isReadOnlyTool(name)) verifyReuse.invalidate();
@@ -2587,6 +2661,14 @@ export class AgentLoopEngine {
         // 此前整回合只活在渲染进程内存，回合收尾才落盘，强杀=产物全灭、盘上
         // 只剩用户输入。浅拷贝数组（消息对象共享）：下游 persist 只读不改。
         yield { type: 'TurnCheckpoint', payload: { messages: [...messages] }, timestamp: Date.now() };
+
+        // 验证守卫连续拒绝达上限：模型仍坚持重跑同一验证/改同一测试脚本，
+        // 再送拒绝只会无限循环。放在 transcript 配对之后走 handover 收尾。
+        if (verifyWindDownReason) {
+          yield* emitHandover(verifyWindDownReason);
+          yield { type: 'Interrupted', payload: { reason: verifyWindDownReason, reasonCode: 'verification_guard_stop', lastState: 'ACT', completedSteps, messages, turnCount }, timestamp: Date.now() };
+          interrupted = true; break;
+        }
 
         // 拒绝兜底（4a）：累计 3 次重发被隔离调用——明确指令装听不见、机械
         // 拒绝也没能改变行为，剩余阶梯全失去意义，真话交还。放在 transcript
@@ -3039,7 +3121,7 @@ export class AgentLoopEngine {
 
     yield {
       type: 'Completed',
-      payload: { finalOutput, isComplete: !interrupted, interrupted, turnCount, messages, usage: turnUsage, ...(requestUsages.length > 0 ? { requestUsages: [...requestUsages] } : {}), verification },
+      payload: { finalOutput, isComplete: !interrupted, interrupted, turnCount, messages, usage: turnUsage, ...(requestUsages.length > 0 ? { requestUsages: [...requestUsages] } : {}), ...(requestCompositions.length > 0 ? { requestCompositions: [...requestCompositions] } : {}), verification },
       timestamp: Date.now(),
     };
   }

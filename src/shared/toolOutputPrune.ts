@@ -24,11 +24,13 @@ export const TOOL_PRUNE_TRIGGER_SHARE = 0.5;
  *  50 万 token 才动一次手——而 149 轮会话每发 11 万 token 的首块已经在服务端
  *  烧满 90s。头尾裁剪是零 LLM 成本的手脚，代价只是旧输出中段的细节，所以它
  *  必须有一个与窗口无关的上限：窗口多大，旧大输出都不该整轮重发。
- *  小窗口（≤12 万）仍走 50% 口径，行为不变。 */
-export const TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS = 60_000;
+ *  2026-12-28 4.15.1 复测：600K 窗口下 60K 水位要到多轮后才触发，前几轮
+ *  已把旧命令输出反复重发；降到 40K 让小窗口/大窗口都更早动手。
+ *  小窗口（≤8 万）仍走 50% 口径，行为不变。 */
+export const TOOL_PRUNE_ABSOLUTE_TRIGGER_TOKENS = 40_000;
 
 /** 单条工具输出超过这个字符数才是「大输出」，小结果不值得为摘录付标记成本。 */
-export const TOOL_PRUNE_MIN_CHARS = 4_000;
+export const TOOL_PRUNE_MIN_CHARS = 3_000;
 
 /** 保留下来的头部与尾部字符数。头给命令/路径，尾给结论/退出码。 */
 export const TOOL_PRUNE_HEAD_CHARS = 1_200;

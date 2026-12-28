@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'bun:test';
-import { createReasoningNudgeTracker, EXECUTION_REASONING_CAP_CHARS, PLANNING_REASONING_CAP_CHARS } from '../reasoningNudge';
+import { createReasoningNudgeTracker, EMERGENCY_REASONING_CAP_CHARS, EXECUTION_REASONING_CAP_CHARS, PLANNING_REASONING_CAP_CHARS } from '../reasoningNudge';
 
 describe('reasoningNudge', () => {
   it('低于阈值的思考不注水', () => {
@@ -82,6 +82,24 @@ describe('reasoningCapChars 硬顶', () => {
     delete process.env.PURE_REASONING_CAP_CHARS;
     nudge.beginRound();
     expect(nudge.capChars()).toBe(6_000);
+  });
+
+  it('模型侧思考上限：首轮 medium、之后 low；极端兜底线 32K，env 可覆盖/关闸', () => {
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    const nudge = createReasoningNudgeTracker();
+    nudge.beginRound();
+    expect(nudge.effortCeiling()).toBe('medium');
+    expect(nudge.emergencyCapChars()).toBe(EMERGENCY_REASONING_CAP_CHARS);
+    expect(EMERGENCY_REASONING_CAP_CHARS).toBeGreaterThan(PLANNING_REASONING_CAP_CHARS);
+    nudge.beginRound();
+    expect(nudge.effortCeiling()).toBe('low');
+    nudge.tightenNextRound();
+    nudge.beginRound();
+    expect(nudge.effortCeiling()).toBe('low');
+    process.env.PURE_REASONING_CAP_CHARS = '0';
+    expect(nudge.emergencyCapChars()).toBe(0);
+    process.env.PURE_REASONING_CAP_CHARS = '1234';
+    expect(nudge.emergencyCapChars()).toBe(1234);
   });
 
   it('两个 tracker 的收紧状态互不影响（子代理不压主会话，反之亦然）', () => {

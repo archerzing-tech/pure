@@ -135,3 +135,55 @@ export function estimateMessageTokens(messages: readonly Message[]): number {
   }
   return sum;
 }
+
+/** 单发请求的输入 token 构成（估算）：把「为什么这一发这么大」拆成
+ *  system / 历史 / 工具结果 / reasoning(thinking blocks) 四份，供观测与裁剪。 */
+export interface MessageTokenBreakdown {
+  systemTokens: number;
+  historyTokens: number;
+  toolResultTokens: number;
+  /** assistant.thinkingBlocks 里的思考正文（Anthropic 复用历史时随请求重发）。 */
+  reasoningTokens: number;
+  totalTokens: number;
+}
+
+export function estimateMessageTokenBreakdown(messages: readonly Message[]): MessageTokenBreakdown {
+  let systemTokens = 0;
+  let historyTokens = 0;
+  let toolResultTokens = 0;
+  let reasoningTokens = 0;
+  for (const message of messages) {
+    const textTokens = estimateTextTokens(message.content ?? '');
+    let imageTokens = 0;
+    if (message.images?.length) {
+      for (const image of message.images) imageTokens += estimateImageTokens(image);
+    }
+    if (message.role === 'system') {
+      systemTokens += textTokens + imageTokens;
+      continue;
+    }
+    if (message.role === 'tool') {
+      toolResultTokens += textTokens + imageTokens;
+      continue;
+    }
+    let toolCallTokens = 0;
+    if (message.toolCalls) {
+      for (const call of message.toolCalls) {
+        toolCallTokens += estimateTextTokens(call.function.name) + estimateTextTokens(call.function.arguments);
+      }
+    }
+    historyTokens += textTokens + imageTokens + toolCallTokens;
+    if (message.thinkingBlocks?.length) {
+      for (const block of message.thinkingBlocks) {
+        if (block.thinking) reasoningTokens += estimateTextTokens(block.thinking);
+      }
+    }
+  }
+  return {
+    systemTokens,
+    historyTokens,
+    toolResultTokens,
+    reasoningTokens,
+    totalTokens: systemTokens + historyTokens + toolResultTokens + reasoningTokens,
+  };
+}

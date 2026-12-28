@@ -3243,30 +3243,6 @@ describe('AgentLoopEngine', () => {
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('tests/e2e_dungeon.js');
   });
 
-  it('refuses an oversized write_file before execution and asks for append chunks (2026-12-28)', async () => {
-    const engine = new AgentLoopEngine();
-    const adapter = countingToolAdapter([WRITE_FILE_TOOL]);
-    const args = JSON.stringify({ path: 'game/index.html', content: '中'.repeat(400) });
-    const ctx = baseCtx({
-      llm: parallelRoundsLLM([
-        [{ toolName: 'write_file', toolArgs: args }],
-      ], 'done'),
-      tools: adapter,
-      toolsDefs: [WRITE_FILE_TOOL],
-      maxOutputTokens: 300,
-    });
-
-    const events = await collect(engine.run(
-      { sessionId: 's-write-cap', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
-      ctx,
-    ));
-
-    expect(adapter.executions).toHaveLength(0);
-    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
-    expect(refusals).toHaveLength(1);
-    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('append:true');
-  });
-
   it('refuses re-running a verification that already passed on the same written inputs (2026-12-24 audit)', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
@@ -3289,11 +3265,16 @@ describe('AgentLoopEngine', () => {
       ctx,
     ));
 
-    // write + verify + write 真执行；第二次 verify 被复用判据拦下。
+    // write + verify + write 真执行；第二次 verify 不重跑，回放上次通过的输出。
     expect(adapter.executions).toHaveLength(3);
+    const replayed = events.filter((e) => e.type === 'ToolResult' && (e.payload as { synthetic?: boolean }).synthetic === true
+      && String((e.payload as { result: { result: string } }).result.result).includes('Reused'));
+    expect(replayed).toHaveLength(1);
+    expect((replayed[0]!.payload as { result: { success: boolean } }).result.success).toBe(true);
+    expect(String((replayed[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+    expect(String((replayed[0]!.payload as { result: { result: string } }).result.result)).toContain('executed execute_command');
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
-    expect(refusals).toHaveLength(1);
-    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+    expect(refusals).toHaveLength(0);
   });
 
   it('改校验脚本只作废引用该脚本的读缓存，不重置已通过结论与产品读缓存 (2026-12-27 audit)', async () => {
@@ -3330,11 +3311,15 @@ describe('AgentLoopEngine', () => {
     // 校验脚本改后重读真执行（不拿旧输出冒充新结果）；产品读缓存仍命中。
     expect(readVerifyRuns).toBe(2);
     expect(readProductRuns).toBe(1);
-    // 只改校验脚本不算产品改动：已通过结论继续有效，第二次验证被复用守卫拦下。
+    // 只改校验脚本不算产品改动：已通过结论继续有效，第二次验证不真跑、回放缓存输出。
     expect(verifyRuns).toBe(1);
+    const replayed = events.filter((e) => e.type === 'ToolResult' && (e.payload as { synthetic?: boolean }).synthetic === true
+      && String((e.payload as { result: { result: string } }).result.result).includes('Reused'));
+    expect(replayed).toHaveLength(1);
+    expect((replayed[0]!.payload as { result: { success: boolean } }).result.success).toBe(true);
+    expect(String((replayed[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
-    expect(refusals).toHaveLength(1);
-    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+    expect(refusals).toHaveLength(0);
   });
 
   it('跨回合命令账本按被改写校验脚本定向作废，不因改 verify.mjs 复用旧输出', async () => {
@@ -3443,6 +3428,132 @@ describe('AgentLoopEngine', () => {
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('verification script');
   });
 
+  it('每发 THINK 请求发出 RequestComposition（拆 system/工具 schema/历史/工具结果/reasoning）并随 Completed 落盘', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([READ_FILE_TOOL]);
+    let round = 0;
+    const llm: LLMAdapter = {
+      stream: () => {
+        return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+          round += 1;
+          if (round === 1) {
+            const args = JSON.stringify({ path: 'a.txt' });
+            const tc: ToolCall = { id: 'call_comp', index: 0, function: { name: 'read_file', arguments: args } };
+            yield { type: 'tool_call_delta', index: 0, name: 'read_file', arguments: args };
+            yield { type: 'tool_call', index: 0, id: tc.id, name: 'read_file', arguments: args };
+            yield { type: 'usage', usage: { promptTokens: 500, completionTokens: 10 } };
+            yield { type: 'done', content: '', toolCalls: [tc] };
+            return;
+          }
+          yield { type: 'reasoning', content: 'r'.repeat(200) };
+          yield { type: 'content', content: 'done' };
+          yield { type: 'usage', usage: { promptTokens: 700, completionTokens: 20 } };
+          yield { type: 'done', content: 'done', toolCalls: [] };
+        })();
+      },
+      complete: async () => ({ content: 'x', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-req-composition', systemPrompt: 'SYSTEM PROMPT', userPrompt: 'USER ASK', budget: STD_BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [READ_FILE_TOOL] }),
+    ));
+    const comps = events.filter((e) => e.type === 'RequestComposition').map((e) => e.payload);
+    expect(comps).toHaveLength(2);
+    expect(comps[0]!.requestIndex).toBe(1);
+    expect(comps[0]!.systemTokens).toBeGreaterThan(0);
+    expect(comps[0]!.toolSchemaTokens).toBeGreaterThan(0);
+    expect(comps[0]!.toolCount).toBe(1);
+    expect(comps[0]!.usage?.promptTokens).toBe(500);
+    expect(comps[1]!.requestIndex).toBe(2);
+    expect(comps[1]!.toolResultTokens).toBeGreaterThan(0);
+    expect(comps[1]!.outputReasoningChars).toBe(200);
+    expect(comps[1]!.outputReasoningTokens).toBeGreaterThan(0);
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed?.payload.requestCompositions).toHaveLength(2);
+    expect(completed?.payload.requestUsages).toHaveLength(2);
+  });
+
+  it('模型侧思考控制优先：适配器实现 setReasoningCeiling 时按轮下发 medium/low，长思考不触发字符截断', async () => {
+    const origCap = process.env.PURE_REASONING_CAP_CHARS;
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    try {
+      const engine = new AgentLoopEngine();
+      const adapter = countingToolAdapter([READ_FILE_TOOL]);
+      const ceilings: Array<string | undefined> = [];
+      let available = true;
+      let round = 0;
+      const llm: LLMAdapter = {
+        stream: () => {
+          const r = round++;
+          return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+            if (r === 0) {
+              const args = JSON.stringify({ path: 'a.txt' });
+              const tc: ToolCall = { id: 'call_read', index: 0, function: { name: 'read_file', arguments: args } };
+              yield { type: 'tool_call_delta', index: 0, name: 'read_file', arguments: args };
+              yield { type: 'tool_call', index: 0, id: tc.id, name: 'read_file', arguments: args };
+              yield { type: 'done', content: '', toolCalls: [tc] };
+              return;
+            }
+            // 第二轮执行轮：8K 思考超过回退硬顶 6K，但模型侧控制生效时不该被截断。
+            yield { type: 'reasoning', content: 'r'.repeat(8_000) };
+            yield { type: 'content', content: 'Done with model-side ceiling.' };
+            yield { type: 'done', content: 'Done with model-side ceiling.', toolCalls: [] };
+          })();
+        },
+        complete: async () => ({ content: 'x', toolCalls: [] }),
+        setReasoningCeiling: (ceiling) => { ceilings.push(ceiling); },
+        reasoningControlAvailable: () => available,
+      };
+      const events = await collect(engine.run(
+        { sessionId: 's-model-reasoning', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+        baseCtx({ llm, tools: adapter, toolsDefs: [READ_FILE_TOOL] }),
+      ));
+      expect(ceilings).toEqual(['medium', 'low']);
+      expect(events.some((e) => e.type === 'StreamResuming')).toBe(false);
+      expect(events.find((e) => e.type === 'Completed')?.payload.finalOutput).toBe('Done with model-side ceiling.');
+    } finally {
+      if (origCap === undefined) delete process.env.PURE_REASONING_CAP_CHARS;
+      else process.env.PURE_REASONING_CAP_CHARS = origCap;
+    }
+  });
+
+  it('模型侧不可用（端点撤参/适配器不支持）时回落到字符硬顶兜底', async () => {
+    const origCap = process.env.PURE_REASONING_CAP_CHARS;
+    delete process.env.PURE_REASONING_CAP_CHARS;
+    try {
+      const engine = new AgentLoopEngine();
+      let round = 0;
+      const llm: LLMAdapter = {
+        stream: () => {
+          const r = round++;
+          return (async function* (): AsyncGenerator<LLMChunk, void, void> {
+            if (r === 0) {
+              yield { type: 'reasoning', content: 'r'.repeat(6_000) };
+              yield { type: 'reasoning', content: 'r'.repeat(6_000) };
+              yield { type: 'content', content: 'SHOULD-NOT-REACH' };
+              yield { type: 'done', content: 'SHOULD-NOT-REACH', toolCalls: [] };
+              return;
+            }
+            yield { type: 'content', content: 'Recovered after fallback cap.' };
+            yield { type: 'done', content: 'Recovered after fallback cap.', toolCalls: [] };
+          })();
+        },
+        complete: async () => ({ content: 'x', toolCalls: [] }),
+        setReasoningCeiling: () => {},
+        reasoningControlAvailable: () => false,
+      };
+      const events = await collect(engine.run(
+        { sessionId: 's-model-reasoning-fallback', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+        baseCtx({ llm }),
+      ));
+      expect(events.some((e) => e.type === 'StreamResuming')).toBe(true);
+      expect(events.find((e) => e.type === 'Completed')?.payload.finalOutput).toBe('Recovered after fallback cap.');
+    } finally {
+      if (origCap === undefined) delete process.env.PURE_REASONING_CAP_CHARS;
+      else process.env.PURE_REASONING_CAP_CHARS = origCap;
+    }
+  });
+
   it('验证守卫拒绝后只收紧下一轮思考硬顶（6K），不跨回合、不跨 run (2026-12-25 retest)', async () => {
     const origCap = process.env.PURE_REASONING_CAP_CHARS;
     delete process.env.PURE_REASONING_CAP_CHARS;
@@ -3527,6 +3638,131 @@ describe('AgentLoopEngine', () => {
     } finally {
       if (origCap === undefined) delete process.env.PURE_REASONING_CAP_CHARS;
       else process.env.PURE_REASONING_CAP_CHARS = origCap;
+    }
+  });
+
+  it('重复验证连续拒绝达上限：发 handover 并 Interrupted 收尾（windDown），不再放行重跑', async () => {
+    const engine = new AgentLoopEngine();
+    const base = countingToolAdapter([EXECUTE_COMMAND_TOOL]);
+    let executionCount = 0;
+    const adapter: ToolAdapter = {
+      ...base,
+      execute: async (tc) => {
+        executionCount += 1;
+        const r = await base.execute(tc);
+        return { ...r, success: false, result: undefined, error: 'verification failed' };
+      },
+    };
+    const verify = JSON.stringify({ command: 'node game/verify.mjs' });
+    const llm: LLMAdapter = {
+      stream: (_messages, tools) => (async function* (): AsyncGenerator<LLMChunk, void, void> {
+        if (tools.length === 0) {
+          yield { type: 'content', content: 'Handover summary.' };
+          yield { type: 'done', content: 'Handover summary.', toolCalls: [] };
+          return;
+        }
+        const tc: ToolCall = { id: `call_${Math.random().toString(36).slice(2, 7)}`, index: 0, function: { name: 'execute_command', arguments: verify } };
+        yield { type: 'tool_call_delta', index: 0, name: 'execute_command', arguments: verify };
+        yield { type: 'tool_call', index: 0, id: tc.id, name: 'execute_command', arguments: verify };
+        yield { type: 'done', content: '', toolCalls: [tc] };
+      })(),
+      complete: async () => ({ content: 'x', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-repeat-winddown', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [EXECUTE_COMMAND_TOOL] }),
+    ));
+    expect(executionCount).toBe(2);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(2);
+    const interrupted = events.find((e) => e.type === 'Interrupted');
+    expect(interrupted).toBeDefined();
+    if (interrupted && interrupted.type === 'Interrupted') {
+      expect(interrupted.payload.reasonCode).toBe('verification_guard_stop');
+      expect(interrupted.payload.messages?.some((m) => m.role === 'assistant' && m.content === 'Handover summary.')).toBe(true);
+    }
+    const completed = events.find((e) => e.type === 'Completed');
+    expect(completed?.payload.interrupted).toBe(true);
+  });
+
+  it('已通过复用：首次回放缓存输出，再要重跑连续拒绝两次后 windDown 收尾', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
+    const writeSame = JSON.stringify({ path: 'game/index.html', content: 'A' });
+    const verify = JSON.stringify({ command: 'node tests/e2e.js' });
+    const calls: Array<{ toolName: string; toolArgs: string }> = [
+      { toolName: 'write_file', toolArgs: writeSame },
+      { toolName: 'execute_command', toolArgs: verify },
+      { toolName: 'write_file', toolArgs: writeSame },
+      { toolName: 'execute_command', toolArgs: verify },
+      { toolName: 'execute_command', toolArgs: verify },
+      { toolName: 'execute_command', toolArgs: verify },
+    ];
+    let index = 0;
+    const llm: LLMAdapter = {
+      stream: (_messages, tools) => (async function* (): AsyncGenerator<LLMChunk, void, void> {
+        if (tools.length === 0) {
+          yield { type: 'content', content: 'Handover summary.' };
+          yield { type: 'done', content: 'Handover summary.', toolCalls: [] };
+          return;
+        }
+        const next = calls[Math.min(index++, calls.length - 1)]!;
+        const tc: ToolCall = { id: `call_${index}`, index: 0, function: { name: next.toolName, arguments: next.toolArgs } };
+        yield { type: 'tool_call_delta', index: 0, name: next.toolName, arguments: next.toolArgs };
+        yield { type: 'tool_call', index: 0, id: tc.id, name: next.toolName, arguments: next.toolArgs };
+        yield { type: 'done', content: '', toolCalls: [tc] };
+      })(),
+      complete: async () => ({ content: 'x', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-reuse-winddown', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL] }),
+    ));
+    // write + verify + 同内容重写真执行；第二次 verify 回放；之后两次拒绝达上限收尾。
+    expect(adapter.executions).toHaveLength(3);
+    const replay = events.filter((e) => e.type === 'ToolResult' && (e.payload as { synthetic?: boolean }).synthetic === true
+      && String((e.payload as { result: { result: string } }).result.result).includes('Reused'));
+    expect(replay).toHaveLength(1);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(2);
+    const interrupted = events.find((e) => e.type === 'Interrupted');
+    expect(interrupted).toBeDefined();
+    if (interrupted && interrupted.type === 'Interrupted') {
+      expect(interrupted.payload.reasonCode).toBe('verification_guard_stop');
+    }
+  });
+
+  it('验证脚本改写单独限额：超过 3 次后拒绝继续改脚本，连续拒绝两次后 windDown 收尾', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([WRITE_FILE_TOOL]);
+    let n = 0;
+    const llm: LLMAdapter = {
+      stream: (_messages, tools) => (async function* (): AsyncGenerator<LLMChunk, void, void> {
+        if (tools.length === 0) {
+          yield { type: 'content', content: 'Handover summary.' };
+          yield { type: 'done', content: 'Handover summary.', toolCalls: [] };
+          return;
+        }
+        const args = JSON.stringify({ path: 'game/verify.mjs', content: `v${++n}` });
+        const tc: ToolCall = { id: `call_${n}`, index: 0, function: { name: 'write_file', arguments: args } };
+        yield { type: 'tool_call_delta', index: 0, name: 'write_file', arguments: args };
+        yield { type: 'tool_call', index: 0, id: tc.id, name: 'write_file', arguments: args };
+        yield { type: 'done', content: '', toolCalls: [tc] };
+      })(),
+      complete: async () => ({ content: 'x', toolCalls: [] }),
+    };
+    const events = await collect(engine.run(
+      { sessionId: 's-script-edit-limit', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      baseCtx({ llm, tools: adapter, toolsDefs: [WRITE_FILE_TOOL] }),
+    ));
+    expect(adapter.executions).toHaveLength(3);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(2);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('verification script');
+    const interrupted = events.find((e) => e.type === 'Interrupted');
+    expect(interrupted).toBeDefined();
+    if (interrupted && interrupted.type === 'Interrupted') {
+      expect(interrupted.payload.reasonCode).toBe('verification_guard_stop');
     }
   });
 

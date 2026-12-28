@@ -22,8 +22,12 @@ export function verificationHygieneEnabled(): boolean {
 
 /** 同一验证命令在无代码改动时最多真跑几次（第 3 次起开始拦）。 */
 export const MAX_IDENTICAL_VERIFICATION_RUNS = 2;
-/** 连续拒绝上限：模型坚持时放行一次，避免死循环。 */
-const MAX_REFUSALS_BEFORE_RELEASE = 2;
+/** 连续拒绝上限：到这个数后不再放行重跑（放行只会再烧一轮且结果不会变），
+ *  引擎改为发 handover 并结束本回合（windDown）。 */
+export const MAX_REFUSALS_BEFORE_RELEASE = 2;
+/** 验证脚本本身被改写的次数上限：只改测试/stub 不改变产品行为，前几次允许
+ *  修正脚本自身的错，超过后拒绝继续改脚本——要求改产品代码或收尾。 */
+export const MAX_VERIFICATION_SCRIPT_EDITS = 3;
 
 /** 临时目录：/tmp、/private/tmp、/var/folders、/var/tmp，以及 Windows 的 Temp。 */
 export function isTemporaryPath(path: string): boolean {
@@ -65,6 +69,9 @@ export function hashVerificationInputs(files: ReadonlyArray<{ path: string; cont
 export interface VerificationOutcome {
   fingerprint: string;
   passed: boolean;
+  /** 通过那次验证的输出正文：命中复用时回放给模型，免得它为了「看一眼结果」
+   *  再真跑一遍。 */
+  output?: string;
 }
 
 /** 输入没变且上次通过：直接用上次结论，不重跑（失败的不复用——要改完再验）。 */
@@ -569,6 +576,10 @@ export function commandWritesOnlyVerificationScripts(command: string): boolean {
 export interface RepeatVerificationDecision {
   refuse: boolean;
   message: string;
+  /** 已通过复用：不真执行，把缓存输出原样回放（success:true 合成结果）。 */
+  replay?: string;
+  /** 连续拒绝达上限：引擎应发 handover 并立刻收尾，不再给下一次重试机会。 */
+  windDown?: boolean;
 }
 
 function toolBaseName(toolName: string): string {
@@ -801,12 +812,20 @@ export function judgeVerificationLocation(
 }
 
 export interface VerificationReuseGuard {
-  /** 执行前判定：同一条验证命令上次已通过且写入输入未变 → 复用上次结论，不重跑。 */
+  /** 执行前判定：同一条验证命令上次已通过且写入输入未变 → 首次回放缓存输出，
+   *  后续重试累计连续拒绝，达上限时 `windDown:true`。 */
   judge(toolName: string, rawArgs: string | undefined): RepeatVerificationDecision;
+  /** 执行前判定：验证脚本本身已被改写超过上限 → 拒绝继续改脚本，达连续拒绝
+   *  上限时 `windDown:true`。 */
+  judgeWrite(toolName: string, rawArgs: string | undefined): RepeatVerificationDecision;
   /** 成功写入/编辑：更新输入指纹（按文件路径记最后一次写入的参数原文）。 */
   noteWrite(toolName: string, rawArgs: string | undefined): void;
-  /** 执行后记账：可信地通过的验证命令记下「已通过」+ 当时输入指纹；失败则清掉已通过。 */
-  noteResult(toolName: string, rawArgs: string | undefined, passed: boolean): void;
+  /** 成功改写验证脚本（write_file/edit_file 或 shell 重定向）：单独计数，
+   *  不动产品输入指纹与已通过结论。 */
+  noteScriptEdit(): void;
+  /** 执行后记账：可信地通过的验证命令记下「已通过」+ 当时输入指纹 + 输出正文；
+   *  失败则清掉已通过。 */
+  noteResult(toolName: string, rawArgs: string | undefined, passed: boolean, output?: string): void;
   /** 其它可能改树的操作（shell 非验证命令/写类工具）：作废所有「已通过」结论。 */
   invalidate(): void;
   /** 某条验证命令是否记着「已通过」（测试/观测用）。 */
@@ -817,9 +836,10 @@ export interface VerificationReuseGuard {
  * 回合级「验证通过结论复用」：把 hashVerificationInputs / shouldReuseVerification
  * 接到生产（2026-12-24 复测新增问题 2）。输入指纹 = 本回合成功写入/编辑过的
  * 文件（路径 + 最后一次写入的参数原文）。同一条验证命令上次已通过、指纹未变
- * → 直接复用结论并拒绝重跑；模型坚持拒绝达到上限后放行一次，防死循环。
- * 实例随一次 run 存活（与重复验证守卫同款回合级口径）；跨回合命令复用由
- * 宿主 sessionReuse 账本负责。
+ * → 首次请求不真跑，直接回放缓存的成功输出；模型仍坚持要跑就连续拒绝，达上限
+ * 后 windDown 由引擎 handover 收尾（不再「放行一次」重烧整轮重跑）。
+ * 验证脚本改写单独限额：修 stub 不是改产品，改超过次数拒绝继续写脚本。
+ * 实例随一次 run 存活；跨回合命令复用由宿主 sessionReuse 账本负责。
  */
 export function createVerificationReuseGuard(
   isProjectVerification: (command: string) => boolean,
@@ -827,9 +847,11 @@ export function createVerificationReuseGuard(
   const writes = new Map<string, string>();
   const passed = new Map<string, VerificationOutcome>();
   const refusals = new Map<string, number>();
-  // 每个「命令 + 输入指纹」只放行一次：放行后模型若又反复要跑同一验证，
-  // 继续拒绝而不是每两次拒绝再放一次的无限循环。
-  const released = new Map<string, string>();
+  // 每个「命令 + 输入指纹」只回放一次：回放后模型再要跑同一验证就转为拒绝，
+  // 累计到上限就 windDown 收尾。
+  const replayed = new Map<string, string>();
+  let scriptEdits = 0;
+  let scriptRefusals = 0;
 
   const fingerprint = (): string =>
     hashVerificationInputs([...writes.entries()].map(([path, content]) => ({ path, content })));
@@ -848,6 +870,44 @@ export function createVerificationReuseGuard(
     }
   };
 
+  const scriptWrite = (toolName: string, rawArgs: string | undefined): boolean => {
+    const base = toolBaseName(toolName);
+    if (!rawArgs) return false;
+    if (base === 'write_file' || base === 'edit_file') {
+      try {
+        const parsed = JSON.parse(rawArgs) as { path?: unknown };
+        return typeof parsed.path === 'string' && isVerificationScriptPath(parsed.path);
+      } catch {
+        return false;
+      }
+    }
+    if (base === 'execute_command') {
+      try {
+        const parsed = JSON.parse(rawArgs) as { command?: unknown };
+        return typeof parsed.command === 'string' && commandWritesOnlyVerificationScripts(parsed.command);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const refuseScriptEdit = (): RepeatVerificationDecision => {
+    if (scriptRefusals + 1 >= MAX_REFUSALS_BEFORE_RELEASE) {
+      scriptRefusals = MAX_REFUSALS_BEFORE_RELEASE;
+      return {
+        refuse: true,
+        windDown: true,
+        message: `Refused: the verification script was already edited ${scriptEdits} times this turn and the repeated script edits have been declined ${MAX_REFUSALS_BEFORE_RELEASE} times. The script is not the product — stop editing the test/stub and hand the turn over with what the product currently does, or change the product files instead.`,
+      };
+    }
+    scriptRefusals += 1;
+    return {
+      refuse: true,
+      message: `Refused: the verification script was already edited ${scriptEdits} times this turn (limit ${MAX_VERIFICATION_SCRIPT_EDITS}). Repeated script rewrites do not change product behavior — fix the product code or simplify the check in one pass instead of iterating on the test stub, then stop and hand the work over.`,
+    };
+  };
+
   return {
     judge(toolName, rawArgs) {
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
@@ -856,26 +916,36 @@ export function createVerificationReuseGuard(
       const fp = fingerprint();
       if (!previous || !shouldReuseVerification(previous, fp)) return { refuse: false, message: '' };
       const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
-      if (released.get(command) === fp) {
-        // 放行一次已经亲眼看过同一结果；这版代码再要跑就明确拒绝，只认产品改动。
+      if (replayed.get(command) !== fp) {
+        // 首次命中：不重跑，把上次通过的输出原样回放（模型仍能「看到结果」）。
+        replayed.set(command, fp);
+        refusals.delete(command);
+        const output = previous.output ?? '';
         return {
           refuse: true,
-          message: `Refused: \`${shown}\` already ran once on this exact code — same input, same result. Do not re-run it again; change the product files first, or stop calling tools and report what you have.`,
+          replay: output,
+          message: `Reused: \`${shown}\` already passed on this exact code and no product files changed since — it was NOT run again (same input, same result). This is the cached output from that passing run:\n\n${output || '(no output captured)'}`,
         };
       }
       const refused = refusals.get(command) ?? 0;
-      if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
-        // 模型坚持要跑：放行一次，让它亲眼看到同一结果，避免拒绝死锁；但
-        // 保留「已通过」与放行标记，防止下一次又轮回一遍。
-        released.set(command, fp);
-        refusals.delete(command);
-        return { refuse: false, message: '' };
+      if (refused + 1 >= MAX_REFUSALS_BEFORE_RELEASE) {
+        refusals.set(command, MAX_REFUSALS_BEFORE_RELEASE);
+        return {
+          refuse: true,
+          windDown: true,
+          message: `Refused: \`${shown}\` already passed on this exact code and its cached passing output was already replayed — refusing to re-run it again (same input, same result). Handing the turn back now.`,
+        };
       }
       refusals.set(command, refused + 1);
       return {
         refuse: true,
-        message: `Refused: \`${shown}\` already passed on this exact code and no files were written or edited since — it will produce the same result. Reuse that passing result. If something still needs fixing, save the change to the workspace first; otherwise stop calling tools and hand the work over with what you have.`,
+        message: `Refused: \`${shown}\` already passed on this exact code and no product files were written or edited since — it will produce the same result, and its cached passing output was already replayed above. Do not call it again; change the product files first, or stop calling tools and report what you have.`,
       };
+    },
+    judgeWrite(toolName, rawArgs) {
+      if (!scriptWrite(toolName, rawArgs)) return { refuse: false, message: '' };
+      if (scriptEdits < MAX_VERIFICATION_SCRIPT_EDITS) return { refuse: false, message: '' };
+      return refuseScriptEdit();
     },
     noteWrite(toolName, rawArgs) {
       const key = writeKey(toolName, rawArgs);
@@ -883,21 +953,31 @@ export function createVerificationReuseGuard(
       writes.set(key.path, key.content);
       refusals.clear();
     },
-    noteResult(toolName, rawArgs, passedEvidence) {
+    noteScriptEdit() {
+      scriptEdits += 1;
+    },
+    noteResult(toolName, rawArgs, passedEvidence, output) {
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
       if (!command) return;
       if (passedEvidence) {
-        passed.set(command, { fingerprint: fingerprint(), passed: true });
+        passed.set(command, {
+          fingerprint: fingerprint(),
+          passed: true,
+          ...(output !== undefined ? { output } : {}),
+        });
         refusals.delete(command);
+        replayed.delete(command);
       } else {
         passed.delete(command);
+        refusals.delete(command);
+        replayed.delete(command);
       }
     },
     invalidate() {
       passed.clear();
       writes.clear();
       refusals.clear();
-      released.clear();
+      replayed.clear();
     },
     hasPassed(command) {
       const invocations = verificationInvocationSignatures(command, '', () => false);
@@ -930,10 +1010,6 @@ export function createRepeatVerificationGuard(
 ): RepeatVerificationGuard {
   const runs = new Map<string, number>();
   const refusals = new Map<string, number>();
-  // 同一签名组合在本次代码状态下只放行一次；放行后计数不再归零，模型再坚持
-  // 也只会被拒（除非产品文件真的变了，invalidate 清空）。旧实现放行时清零计数，
-  // 相当于每拒绝两次就再送一整轮可重跑额度——真机单轮因此真跑了 4–5 次。
-  const released = new Set<string>();
 
   const guardedInvocations = (toolName: string, rawArgs: string | undefined): string[] =>
     verificationInvocationsOf(toolName, rawArgs, isProjectVerification);
@@ -960,18 +1036,15 @@ export function createRepeatVerificationGuard(
       }
       if (!over) return { refuse: false, message: '' };
       const shown = over.sig.length > 160 ? `${over.sig.slice(0, 157)}…` : over.sig;
-      if (released.has(key)) {
+      const refused = refusals.get(key) ?? 0;
+      if (refused + 1 >= MAX_REFUSALS_BEFORE_RELEASE) {
+        // 连续拒绝达上限：不再「放行一次」重烧整轮，engine 发 handover 收尾。
+        refusals.set(key, MAX_REFUSALS_BEFORE_RELEASE);
         return {
           refuse: true,
-          message: `Refused: \`${shown}\` already ran ${Math.max(over.count, maxRuns)} times this turn without any product file change, and its one extra run was already allowed — repeating it cannot produce a different result. Change the product files first, or stop calling tools and report what you have.`,
+          windDown: true,
+          message: `Refused: \`${shown}\` already ran ${over.count} times this turn without any product file change and the repeated-run directive was declined ${MAX_REFUSALS_BEFORE_RELEASE} times — repeating it cannot produce a different result. Handing the turn back now.`,
         };
-      }
-      const refused = refusals.get(key) ?? 0;
-      if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
-        // 放行一次并记住：计数不清零，之后同一代码状态不再给额外重跑额度。
-        released.add(key);
-        refusals.set(key, 0);
-        return { refuse: false, message: '' };
       }
       refusals.set(key, refused + 1);
       const batchNote = over.batch > 1
@@ -990,7 +1063,6 @@ export function createRepeatVerificationGuard(
     invalidate() {
       runs.clear();
       refusals.clear();
-      released.clear();
     },
     runCount(command) {
       const signatures = verificationInvocationSignatures(command, '', isProjectVerification);

@@ -110,6 +110,79 @@ describe('OpenAICompatibleAdapter param-rejection heal', () => {
     expect((calls[2] as Record<string, unknown>).reasoning_effort).toBeUndefined();
   });
 
+  it('模型侧按轮思考上限只降不升：未命中名单也发 low，显式关闭不加回，端点拒收后回落', async () => {
+    const mk = (model: string, baseURL: string, opts: { extraBody?: Record<string, unknown>; reasoningBaseEffort?: 'off' | 'low' | 'medium' | 'high' } = {}) => {
+      const adapter = new OpenAICompatibleAdapter({ baseURL, apiKey: 'sk', model, ...opts });
+      const calls: Array<Record<string, unknown>> = [];
+      let rejectNext = false;
+      (adapter as unknown as { client: unknown }).client = {
+        chat: {
+          completions: {
+            create: async (params: unknown) => {
+              calls.push(params as Record<string, unknown>);
+              if (rejectNext) {
+                rejectNext = false;
+                throw new Error('400 Bad Request: unknown parameter reasoning_effort');
+              }
+              return (async function* () {
+                yield { choices: [{ delta: { content: 'ok' } }] };
+              })();
+            },
+          },
+        },
+      };
+      return { adapter, calls, rejectNext: () => { rejectNext = true; } };
+    };
+    const drain = async (adapter: OpenAICompatibleAdapter) => {
+      for await (const _ of adapter.stream(MSGS, TOOLS)) { void _; }
+    };
+
+    // 未命中名单（WorkBuddy hy4.1-flash-free 判例）：动态上限仍发 low。
+    const unlisted = mk('hy4.1-flash-free', 'https://bridge-unlisted.local/v1');
+    expect(unlisted.adapter.reasoningControlAvailable?.()).toBe(false);
+    unlisted.adapter.setReasoningCeiling?.('low');
+    expect(unlisted.adapter.reasoningControlAvailable?.()).toBe(true);
+    await drain(unlisted.adapter);
+    expect(unlisted.calls[0]!.reasoning_effort).toBe('low');
+
+    // 基础 high + 上限 low → low；上限 medium 不会把基础 low 抬高。
+    const highBase = mk('model-high', 'https://bridge-high.local/v1', { reasoningBaseEffort: 'high' });
+    highBase.adapter.setReasoningCeiling?.('medium');
+    await drain(highBase.adapter);
+    expect(highBase.calls[0]!.reasoning_effort).toBe('medium');
+    highBase.adapter.setReasoningCeiling?.('low');
+    await drain(highBase.adapter);
+    expect(highBase.calls[1]!.reasoning_effort).toBe('low');
+    const lowBase = mk('model-low', 'https://bridge-low.local/v1', { reasoningBaseEffort: 'low' });
+    lowBase.adapter.setReasoningCeiling?.('high');
+    await drain(lowBase.adapter);
+    expect(lowBase.calls[0]!.reasoning_effort).toBe('low');
+
+    // 用户显式 off：动态上限不加回。
+    const off = mk('model-off', 'https://bridge-off.local/v1', { reasoningBaseEffort: 'off' });
+    off.adapter.setReasoningCeiling?.('low');
+    await drain(off.adapter);
+    expect(off.calls[0]!.reasoning_effort).toBeUndefined();
+
+    // DeepSeek V4.1 词表只有 low/high：medium 上限要落 low，不发非法的 medium。
+    const ds = mk('deepseek-v4.1', 'https://bridge-ds.local/v1', { reasoningBaseEffort: 'high' });
+    ds.adapter.setReasoningCeiling?.('medium');
+    await drain(ds.adapter);
+    expect(ds.calls[0]!.reasoning_effort).toBe('low');
+
+    // 端点 400 拒收 reasoning_effort：撤参原地重试且之后模型侧控制不可用。
+    const rejecting = mk('hy4.1-reject', 'https://bridge-reject.local/v1');
+    rejecting.adapter.setReasoningCeiling?.('low');
+    rejecting.rejectNext();
+    await drain(rejecting.adapter);
+    expect(rejecting.calls.length).toBe(2);
+    expect(rejecting.calls[0]!.reasoning_effort).toBe('low');
+    expect(rejecting.calls[1]!.reasoning_effort).toBeUndefined();
+    expect(rejecting.adapter.reasoningControlAvailable?.()).toBe(false);
+    await drain(rejecting.adapter);
+    expect(rejecting.calls[2]!.reasoning_effort).toBeUndefined();
+  });
+
   it('非参数类 400（网络/凭证）不触发撤参重试', async () => {
     const adapter = new OpenAICompatibleAdapter({
       baseURL: 'https://api.deepseek.com/v1', apiKey: 'sk', model: 'm',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { countCjkChars, estimateImageTokens, estimateMessageTokens, estimateTextTokens } from '../tokenEstimate';
+import { countCjkChars, estimateImageTokens, estimateMessageTokenBreakdown, estimateMessageTokens, estimateTextTokens } from '../tokenEstimate';
+import type { Message } from '../types';
 
 describe('CJK-aware token estimation', () => {
   it('counts pure CJK text at ~1 token per char, not length/4', () => {
@@ -90,5 +91,27 @@ describe('estimateMessageTokens (full wire payload)', () => {
       { role: 'user', content: '看看这张截图', images: [image] },
     ]);
     expect(tokens).toBe(estimateTextTokens('看看这张截图') + estimateImageTokens(image));
+  });
+
+  it('breakdown splits system / history / tool results / reasoning and sums to the full estimate', () => {
+    const messages: Message[] = [
+      { role: 'system', content: 'system prompt text here' },
+      { role: 'user', content: 'user asks something' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c1', index: 0, function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }],
+      },
+      { role: 'tool', content: 'file body '.repeat(40), toolName: 'read_file', toolCallId: 'c1' },
+      { role: 'assistant', content: 'thinking done', thinkingBlocks: [{ type: 'thinking', thinking: 'some internal reasoning' }] },
+    ];
+    const b = estimateMessageTokenBreakdown(messages);
+    expect(b.systemTokens).toBe(estimateTextTokens('system prompt text here'));
+    expect(b.toolResultTokens).toBe(estimateTextTokens('file body '.repeat(40)));
+    expect(b.reasoningTokens).toBe(estimateTextTokens('some internal reasoning'));
+    expect(b.historyTokens).toBeGreaterThan(0);
+    expect(b.totalTokens).toBe(b.systemTokens + b.historyTokens + b.toolResultTokens + b.reasoningTokens);
+    // 与总量口径一致：thinking 块在 assistant 历史里也计入 estimateMessageTokens？总量只数正文/参数/图片，历史正文不因 thinking 块重复。
+    expect(b.historyTokens).toBeLessThanOrEqual(estimateMessageTokens(messages));
   });
 });

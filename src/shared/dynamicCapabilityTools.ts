@@ -72,20 +72,20 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'configure_channel',
-    description: 'Configure a chat channel (Feishu / DingTalk / QQ / Telegram / WeCom) so the user can chat with this agent from that app. Pass credentials EXACTLY as the user pasted them — the tool parses AppID/AppSecret forms (JSON, key:value, bare values), Telegram bot tokens, and WeCom BotID + long-connection Secret. It verifies credentials against the platform before saving where an HTTP verify endpoint exists (rejected vs network failure are reported differently; WeCom has none, so the gateway log is the signal), writes config, and the running gateway hot-reloads within seconds — no restart needed. No pairing approval step: the user messages the bot once and chats directly (channels only pair when dmPolicy is explicitly pairing/allowlist). Use when the user wants to connect/enable a channel, replace credentials, or asks what is needed.',
+    description: 'Configure a chat channel (Feishu / DingTalk / QQ / Telegram / WeCom) so the user can chat with this agent from that app. Pass credentials EXACTLY as the user pasted them (the tool parses AppID/AppSecret JSON, key:value, bare values, bot tokens, and WeCom BotID + long-connection Secret). It verifies credentials where an HTTP endpoint exists, writes config, and the running gateway hot-reloads within seconds — no restart needed. Use when the user wants to connect/enable a channel, replace credentials, or asks what is needed.',
     input_schema: {
       type: 'object',
       properties: {
         channel: { type: 'string', enum: ['feishu', 'dingtalk', 'qq', 'telegram', 'wecom'], description: 'Which channel to configure' },
-        credentials: { type: 'string', description: 'The credentials text exactly as the user provided it (a paste from the platform console is fine). For feishu: App ID + App Secret; dingtalk: Client ID/AppKey + Client Secret; qq: AppID + AppSecret; telegram: the bot token from @BotFather (single value, e.g. 123456:ABC-DEF1234…); wecom: BotID + long-connection Secret （智能机器人「长连接」凭据，not the CorpSecret)' },
-        enable: { type: 'boolean', description: 'Enable the channel after saving (default true). Pass false only to disable an already-configured channel' },
+        credentials: { type: 'string', description: 'Credentials text exactly as the user provided it. Feishu: App ID + App Secret; DingTalk: Client ID/AppKey + Client Secret; QQ: AppID + AppSecret; Telegram: bot token; WeCom: BotID + long-connection Secret (not the CorpSecret).' },
+        enable: { type: 'boolean', description: 'Enable after saving (default true); false disables an already-configured channel' },
       },
       required: ['channel', 'credentials'],
     },
   },
   {
     name: 'register_mcp_server',
-    description: 'Register a custom MCP server by name and connection details, persist it to configuration, and connect it in the same step — its tools become available immediately. Use when the user names a specific MCP project search_mcp_servers does not return (niche projects are often absent; a search hit is NOT required): web_fetch that project\'s docs for its launch command instead of guessing. Launches a third-party process or opens a remote service; the user must approve before it runs.',
+    description: 'Register a custom MCP server by name and connection details, persist it to configuration, and connect it in the same step — its tools become available immediately. Use when the user names a specific MCP project search_mcp_servers does not return: web_fetch that project\'s docs for its launch command instead of guessing. Launches a third-party process or opens a remote service; the user must approve before it runs.',
     input_schema: {
       type: 'object',
       properties: {
@@ -102,7 +102,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   INSTALL_DESKTOP_CONTROL_DEF,
   {
     name: 'list_pure_instances',
-    description: 'List every open pure desktop window (instance) on this computer. Each window is an independent pure app with a stable number: main window #1, newly opened windows #2, #3, … (also shown in the window title and titlebar badge). Returns number, label, current session id, position/size, visibility and minimized state. Use before control_pure_instance. Desktop app only.',
+    description: 'List every open pure desktop window (instance) on this computer: number, label, current session id, position/size, visibility and minimized state. Use before control_pure_instance. Desktop app only.',
     input_schema: {
       type: 'object',
       properties: {},
@@ -111,7 +111,7 @@ export const DYNAMIC_CAPABILITY_TOOL_DEFS: readonly ToolDefinition[] = [
   },
   {
     name: 'control_pure_instance',
-    description: 'Operate another open pure desktop window (instance), in either direction — any window can control any other. Actions: focus (bring to front), send_message (send a prompt into that window\'s conversation and let its agent work on it; pass text, optionally submit:false to only fill its input box), open_session (switch to a session id), get_state (session id, streaming state, workspace), minimize, maximize, restore, close. Target by instance number from list_pure_instances (e.g. "2", "#2") or window label. No screen coordinates or accessibility permissions needed. Desktop app only.',
+    description: 'Operate another open pure desktop window (instance): focus, send_message (send a prompt into that window\'s conversation), open_session, get_state, minimize, maximize, restore, close. Target by instance number from list_pure_instances (e.g. "2", "#2") or window label. Desktop app only.',
     input_schema: {
       type: 'object',
       properties: {

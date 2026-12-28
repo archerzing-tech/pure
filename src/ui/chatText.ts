@@ -120,6 +120,10 @@ export function sanitizeInterruptedReason(raw: string, reasonCode?: string): str
     const base = t('chat.interrupted.timeBudget', '本次运行的时间预算已用尽——不是模型或网络故障。已完成的文件与工具结果都还在，继续时从检查点续跑或重新发送即可');
     return raw ? `${base}\n${raw}` : base;
   }
+  if (reasonCode === 'verification_guard_stop') {
+    const base = t('chat.interrupted.verificationGuard', 'Stopped: the verification guard declined the repeated check or test-script edit — ending this turn so you can review the result or change direction');
+    return raw ? `${base}\n${raw}` : base;
+  }
   if (reasonCode === 'failure_policy_stop') {
     const cause = extractFailureCause(raw);
     const base = t('chat.interrupted.repeatedFailures', 'Stopped after repeated failed attempts — please check the task or try a different approach');

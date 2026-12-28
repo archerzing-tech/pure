@@ -6,6 +6,7 @@ import type { UserHooksConfig } from './userHooks';
 import type { UserHookRunner } from './userHookRunner';
 import type { CompactionSchedule } from './cacheWindow';
 import type { ModelNote } from './modelVoice';
+import type { ReasoningEffortSetting } from './providers';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -216,6 +217,23 @@ export interface TokenUsage {
   cacheMissTokens?: number;
 }
 
+/** 单发请求 token 构成（输入估算 + 实际用量 + 思考输出估算）。 */
+export interface RequestTokenComposition {
+  /** 本 run 第几发 THINK 请求（从 1 起）。 */
+  requestIndex: number;
+  systemTokens: number;
+  toolSchemaTokens: number;
+  historyTokens: number;
+  toolResultTokens: number;
+  reasoningTokens: number;
+  estimatedInputTokens: number;
+  toolCount: number;
+  messageCount: number;
+  usage?: TokenUsage;
+  outputReasoningChars?: number;
+  outputReasoningTokens?: number;
+}
+
 export interface LLMResponse {
   content: string;
   toolCalls?: ToolCall[];
@@ -230,6 +248,13 @@ export interface LLMAdapter {
     signal?: AbortSignal,
   ): AsyncGenerator<LLMChunk, void, void>;
   complete(messages: Message[], tools: ToolDefinition[], signal?: AbortSignal): Promise<LLMResponse>;
+  /** 模型侧思考控制（2026-12-28）：引擎按回合阶段给本轮思考设一个只降不升
+   *  的上限（reasoning_effort / anthropic thinking budget）。未实现此方法的
+   *  适配器由引擎回落到字符硬顶兜底。 */
+  setReasoningCeiling?(ceiling: ReasoningEffortSetting | undefined): void;
+  /** 模型侧思考控制当前是否真的在生效：适配器未实现、用户显式关闭、
+   *  或端点曾拒收 reasoning_effort 并撤参后返回 false（引擎据此启用字符兜底）。 */
+  reasoningControlAvailable?(): boolean;
 }
 
 import type { WorkspaceSnapshotPort } from './workspaceSnapshot';
@@ -595,10 +620,6 @@ export interface EngineContext {
   /** 工作区根（可选）：验证脚本落点判定用——工作区本身落在临时目录时（判例的
    *  `/private/tmp/we`），工作区内的验证脚本仍算可复现，不算临时脚本。 */
   workspaceDir?: string;
-  /** 单次回复的输出 token 上限（resolvePromptBudget().outputReserveTokens）：
-   *  写入前预检用——一次 write_file 的估算输出顶到上限的安全份额时先拒绝并
-   *  要求分段，避免参数生成到一半被输出上限截断、磁盘留下缺尾文件。 */
-  maxOutputTokens?: number;
   /** 本轮装配时已经跟着请求文本并入 system prompt 的下层约定源（与
    *  workspaceConventions 同一个 source 口径）。引擎把它们从注入里剔掉：
    *  同一份规则一轮只付一次 token，靠两条口子各说一遍等于白花钱。
@@ -981,6 +1002,8 @@ export type EngineEvent =
   // as ContextCompactRetry: a silent window this long must speak for itself.
   // Observability + UI label only; the continuation is unchanged.
   | { type: 'StreamResuming'; payload: { attempt: number; max: number; reason: 'stall' | 'timeout' }; timestamp: number }
+  /** 每发 THINK 请求的输入 token 构成估算 + 该发实际 usage / 思考输出量。 */
+  | { type: 'RequestComposition'; payload: RequestTokenComposition; timestamp: number }
   // Live subagent interior activity (parallel multi-agent): forwarded from the
   // orchestrator's progress sink through ctx.subagentEvents while the engine
   // awaits the tool batch, namespaced by the delegation toolCallId. Between a
@@ -988,5 +1011,5 @@ export type EngineEvent =
   // what the subagent is actually doing instead of a silent spinner.
   | { type: 'SubagentActivity'; payload: SubagentActivityEvent; timestamp: number }
   | { type: 'Error'; payload: { code: string; message: string; stateType: AgentStateType; recoverable: boolean; recoveryAction?: 'retry' | 'reflect' | 'skip' | 'terminate' }; timestamp: number }
-  | { type: 'Completed'; payload: { finalOutput?: string; isComplete: boolean; interrupted: boolean; turnCount: number; messages?: Message[]; usage?: TokenUsage; /** 每发请求的原始 usage（按请求聚合，含 cache 命中），供逐步骤缓存归因。 */ requestUsages?: TokenUsage[]; verification?: VerificationSummary }; timestamp: number }
+  | { type: 'Completed'; payload: { finalOutput?: string; isComplete: boolean; interrupted: boolean; turnCount: number; messages?: Message[]; usage?: TokenUsage; /** 每发请求的原始 usage（按请求聚合，含 cache 命中），供逐步骤缓存归因。 */ requestUsages?: TokenUsage[]; /** 每发请求的输入 token 构成估算（最近 200 发）。 */ requestCompositions?: RequestTokenComposition[]; verification?: VerificationSummary }; timestamp: number }
   | { type: 'Interrupted'; payload: { reason: string; /** 结构化中断码（'stream_timeout_first_token' / 'stream_timeout_midstream' / 'stream_timeout'（旧兜底）/ 'failure_policy_stop'…）：UI 分类的第一依据，prose 正则仅遗留回退 */ reasonCode?: string; lastState?: AgentStateType; completedSteps: string[]; messages?: Message[]; turnCount?: number }; timestamp: number };

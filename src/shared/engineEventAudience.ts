@@ -31,6 +31,8 @@ const EVENT_AUDIENCE: Record<EngineEvent['type'], EventAudience> = {
   ContextCompactRetry: 'internal',
   TransportStatus: 'user',
   StreamResuming: 'user',
+  // 每发请求的 token 构成：只进遥测/观测，不给用户界面添内容事件。
+  RequestComposition: 'internal',
   SubagentActivity: 'user',
   Error: 'user',
   Completed: 'user',

@@ -649,6 +649,24 @@ describe('PromptAssembler', () => {
     expect(injection).toContain('<session_memory>');
   });
 
+  it('compacts long machine lessons to one-line summaries, dedupes, and caps at 4 (2026-12-28)', () => {
+    const long = `Reflected lesson — Symptom: ${'很长的事故描述 '.repeat(60)}`;
+    const { injection } = assembler.composeMemoryPrompt({
+      template: 'Base',
+      memory: {
+        preferences: [],
+        errorPatterns: [],
+        machineLessons: [long, long, ...Array.from({ length: 6 }, (_, i) => `machine lesson ${i} ${'x'.repeat(400)}`)],
+      },
+    });
+    const lessonLines = injection.split('\n').filter((line) => line.startsWith('- '));
+    expect(lessonLines).toHaveLength(4);
+    for (const line of lessonLines) {
+      expect(line.length).toBeLessThanOrEqual(243);
+    }
+    expect(injection).toContain('- machine lesson 0');
+  });
+
   it('injects a runtime adaptive strategy even when no long-term memory is available', () => {
     const { systemPrompt, injection } = assembler.composeMemoryPrompt({
       template: 'Base',

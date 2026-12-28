@@ -29,9 +29,18 @@ export const EXECUTION_REASONING_CAP_CHARS = 6_000;
  *  时间（单步 31s）。此时把下一轮思考收紧到 4k 字符，逼它动手或收手。 */
 const GUARD_TIGHTENED_CAP_CHARS = 4_000;
 
+/** 模型侧思考控制生效时的极端失控兜底：正常靠 reasoning_effort / thinking
+ *  budget 压低思考，这个字符线只防端点完全无视参数、长烧不止的极端情况。 */
+export const EMERGENCY_REASONING_CAP_CHARS = 32_000;
+
 export interface ReasoningNudgeTracker {
-  /** 本轮 THINK 的 reasoning 硬顶（PURE_REASONING_CAP_CHARS 优先；0 = 关）。 */
+  /** 本轮 THINK 的 reasoning 硬顶（PURE_REASONING_CAP_CHARS 优先；0 = 关）。
+   *  仅当模型侧思考控制不可用时由引擎使用。 */
   capChars(): number;
+  /** 模型侧控制生效时的极端兜底线（env 覆盖同 capChars；默认 32K）。 */
+  emergencyCapChars(): number;
+  /** 本轮交给模型侧的思考上限（只降不升）：首轮规划 medium，之后 low。 */
+  effortCeiling(): 'low' | 'medium';
   /** 验证守卫拒绝后调用：只收紧下一轮 THINK，不再压住余下整回合。 */
   tightenNextRound(): void;
   /** 每轮 THINK 开始时调用（推进轮次，上一轮的临时收紧失效）。 */
@@ -70,6 +79,14 @@ export function createReasoningNudgeTracker(): ReasoningNudgeTracker {
       if (fromEnv !== undefined) return fromEnv;
       if (tightenedRound === round) return GUARD_TIGHTENED_CAP_CHARS;
       return round <= 1 ? PLANNING_REASONING_CAP_CHARS : EXECUTION_REASONING_CAP_CHARS;
+    },
+    emergencyCapChars(): number {
+      const fromEnv = envCapChars();
+      if (fromEnv !== undefined) return fromEnv;
+      return EMERGENCY_REASONING_CAP_CHARS;
+    },
+    effortCeiling(): 'low' | 'medium' {
+      return round <= 1 ? 'medium' : 'low';
     },
     tightenNextRound(): void {
       tightenedRound = round + 1;

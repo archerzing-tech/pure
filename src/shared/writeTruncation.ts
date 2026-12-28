@@ -7,7 +7,9 @@
 // 配对结果里立刻决定 append 缺失尾部还是重写。
 //
 // 判据宁缺勿滥：误报会让模型忽略这条通道（与 pageBaselineCheck 同口径）。
-// 另有生成前的输出预算闸 judgeWriteOutputBudget：按输出 token 上限拦截过大写入。
+// 生成前不拦截，只按本轮输出预算动态告知 write_file 的字符上限（见
+// writeFileOutputLimitDescription）：截断的根因是参数生成流撞上 max_tokens，
+// 预算小的模型看静态的 ~24,000 会照着写然后被砍半。
 // 只覆盖三类确定性高的形状：
 //   · HTML 文档/脚本/样式标签没有闭合；
 //   · .json 解析失败；
@@ -196,35 +198,44 @@ export function detectTruncatedWrite(path: string, content: string): WriteTrunca
 }
 
 
-/** 单次写入调用最多占输出上限的比例：剩余空间要留给推理内容与调用外壳，
- *  超过就当预检拒绝，避免生成到一半被输出上限砍断（20KB 写文件缺尾判例）。 */
+/** 单次写入正文的安全份额：剩余输出空间要留给推理内容与调用外壳，
+ *  超过就容易在生成参数流时被 max_tokens 砍断（20KB 写文件缺尾判例）。 */
 export const WRITE_OUTPUT_BUDGET_SHARE = 0.6;
 
-export interface WriteOutputBudgetDecision {
-  refuse: boolean;
-  message: string;
+/** 混合英文/代码每输出 token 折算的字符数（偏保守：tokenEstimate 实测代码
+ *  ~3.3 chars/token、HTML 约 2.7，取 3.0 留余量）。CJK 近似 1 字符/token。 */
+const WRITE_MIXED_CHARS_PER_TOKEN = 3.0;
+const WRITE_CJK_CHARS_PER_TOKEN = 1.0;
+
+export interface WriteFileOutputLimit {
+  /** 本轮单次 write_file 的保守字符上限（英文/代码混合文本）。 */
+  limitChars: number;
+  /** 同一预算下中文正文的保守字符上限。 */
+  cjkChars: number;
 }
 
-/**
- * 写入前的输出预算闸：`toolName` 是 write_file/edit_file 且参数 JSON 的估算
- * 输出 token 超过模型单次输出上限的安全份额时，拒绝执行并给出拆段方案。
- * 为什么在引擎执行前拦：上游按 max_tokens 截断的是参数生成流，客户端拿到
- * 半截 JSON 只能抢救前缀；与其截断后补救，不如让模型改发 append:true 分段。
- */
-export function judgeWriteOutputBudget(
-  toolName: string,
-  rawArgs: string | undefined,
-  maxOutputTokens: number | undefined,
-): WriteOutputBudgetDecision {
-  if (!rawArgs || !maxOutputTokens || maxOutputTokens <= 0) return { refuse: false, message: '' };
-  const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
-  if (base !== 'write_file' && base !== 'edit_file') return { refuse: false, message: '' };
-  const estimated = estimateTextTokens(rawArgs);
-  const limit = Math.max(1, Math.floor(maxOutputTokens * WRITE_OUTPUT_BUDGET_SHARE));
-  if (estimated <= limit) return { refuse: false, message: '' };
-  const rawBase = base;
+/** 按本轮输出预算算 write_file 的生成前字符上限。输出预算未知时返回 null
+ *  （保留工具定义里的静态缺省措辞）。 */
+export function writeFileOutputLimit(outputReserveTokens: number | undefined): WriteFileOutputLimit | null {
+  if (!outputReserveTokens || !Number.isFinite(outputReserveTokens) || outputReserveTokens <= 0) return null;
+  const safeTokens = Math.max(1, Math.floor(outputReserveTokens * WRITE_OUTPUT_BUDGET_SHARE));
   return {
-    refuse: true,
-    message: `Refused before execution: this ${rawBase} call is ~${estimated} output tokens (safe limit for one call: ~${limit} of the ${maxOutputTokens}-token output cap). Generating that much in one response can be cut off mid-file and leave a truncated tail on disk. Split the file into smaller chunks: send the first chunk now with ${rawBase}, then add each remaining chunk with write_file append:true (several checks in one file is fine, one chunk per call), or for an existing file use edit_file for only the changed region.`,
+    limitChars: Math.max(1, Math.floor(safeTokens * WRITE_MIXED_CHARS_PER_TOKEN)),
+    cjkChars: Math.max(1, Math.floor(safeTokens * WRITE_CJK_CHARS_PER_TOKEN)),
   };
+}
+
+const DEFAULT_WRITE_LIMIT_PHRASE = '~24,000 characters';
+
+/** 把 write_file 静态描述里的 character 上限替换成本轮输出预算对应的值。
+ *  描述的其余纪律全保留（不靠改提示词分层来适配模型）。 */
+export function writeFileOutputLimitDescription(description: string, outputReserveTokens: number | undefined): string {
+  const limit = writeFileOutputLimit(outputReserveTokens);
+  if (!limit) return description;
+  const grouped = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const phrase = `~${grouped(limit.limitChars)} characters of English/code (~${grouped(limit.cjkChars)} CJK characters)`;
+  // 命中静态锚点就直接换；若描述被定制过没有锚点，则不硬塞。
+  return description.includes(DEFAULT_WRITE_LIMIT_PHRASE)
+    ? description.split(DEFAULT_WRITE_LIMIT_PHRASE).join(phrase)
+    : description;
 }

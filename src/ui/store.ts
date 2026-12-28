@@ -8,7 +8,7 @@
 // in-memory cache keeps reads synchronous; localStorage (`pure_stats:<id>`)
 // is only the fallback for plain Vite dev.
 
-import type { Message, MessageAttachment, MessageImage, TokenUsage, GeneratedImage } from '../shared/types';
+import type { Message, MessageAttachment, MessageImage, TokenUsage, GeneratedImage, RequestTokenComposition } from '../shared/types';
 import type { IntentAssessment, Plan } from '../coding-agent/types';
 import type { QueuedTask } from '../coding-agent/roundClosePlane';
 import type { PlanProgressSnapshot } from './planProgress';
@@ -955,6 +955,9 @@ export interface TurnTiming {
   /** 本回合每一发请求的原始 usage（最近 200 发），逐步骤看 prompt 体积与
    *  cache 命中随压缩的变化；只在引擎 Completed 带了 requestUsages 时写。 */
   requests?: TokenUsage[];
+  /** 每发请求的 token 构成（最近 200 发）：system / 工具 schema / 历史 /
+   *  工具结果 / reasoning，定位常驻成本与裁剪效果。 */
+  requestCompositions?: RequestTokenComposition[];
   /** 本回合按触发原因分的压缩次数（与 sessionStats.compactionReasons 同键）。 */
   compactionReasons?: Record<string, number>;
 }

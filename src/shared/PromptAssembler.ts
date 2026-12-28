@@ -653,6 +653,36 @@ function fragment(id: string, content: string, priority: number, required = fals
  * 条目上判定奇偶：拖到整段拼完再补，A 条的半截开栏会被 B 条的半截开栏
  * 「假配对」成偶数而漏补。
  */
+/** 机器级教训常驻注入面（2026-12-28 4.15.1 首轮 3.1K 字符判例）：反思器写的
+ *  完整模板 lesson 每条 400–600 字符（Symptom/Root cause/Prevention/Recovery/
+ *  Evidence 五段 + 一堆证据 id），五条常驻 2.8K 字符每轮重付。常驻面只留
+ *  「症状 + 处置」的一句摘要（240 字符），去重后最多 4 条。 */
+const MACHINE_LESSON_MAX_CHARS = 240;
+const MACHINE_LESSONS_MAX_COUNT = 4;
+
+function compactMachineLesson(raw: string): string {
+  const flat = raw.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  const clipped = flat.length > MACHINE_LESSON_MAX_CHARS
+    ? `${flat.slice(0, MACHINE_LESSON_MAX_CHARS - 1)}…`
+    : flat;
+  return closeDanglingFence(clipped);
+}
+
+function compactMachineLessons(values?: string[]): string[] | undefined {
+  if (!values) return values;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const lesson = compactMachineLesson(raw);
+    if (!lesson || seen.has(lesson)) continue;
+    seen.add(lesson);
+    out.push(lesson);
+    if (out.length >= MACHINE_LESSONS_MAX_COUNT) break;
+  }
+  return out;
+}
+
 function hygieneMemoryEntries(memory?: PromptMemoryContext): PromptMemoryContext | undefined {
   if (!memory) return memory;
   const each = (values?: string[]) => values?.map(closeDanglingFence);
@@ -665,7 +695,7 @@ function hygieneMemoryEntries(memory?: PromptMemoryContext): PromptMemoryContext
     procedures: each(memory.procedures),
     projectConventions: each(memory.projectConventions),
     toolPreferences: each(memory.toolPreferences),
-    machineLessons: each(memory.machineLessons),
+    machineLessons: compactMachineLessons(memory.machineLessons),
     ...(memory.adaptiveStrategy ? { adaptiveStrategy: closeDanglingFence(memory.adaptiveStrategy) } : {}),
   };
 }

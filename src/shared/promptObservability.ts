@@ -1,4 +1,4 @@
-import type { EngineEvent, TokenUsage, ToolResult, VerificationSummary } from './types';
+import type { EngineEvent, RequestTokenComposition, TokenUsage, ToolResult, VerificationSummary } from './types';
 import { isGreenEvidenceCommand } from './stopAtGreen';
 import type { AdaptiveStrategy } from './adaptiveControl';
 
@@ -114,6 +114,8 @@ export interface MemoryInjectionObservation {
   injected?: boolean;
 }
 
+export interface RequestCompositionObservation extends RequestTokenComposition {}
+
 export interface AgentRunObservation {
   type: 'agent_run';
   traceId: string;
@@ -148,6 +150,9 @@ export interface AgentRunObservation {
    *  evolution switch is on; absent otherwise, so the off-state record is
    *  byte-identical to the pre-attribution format. */
   memoryInjection?: MemoryInjectionObservation;
+  /** 每发请求的 token 构成（最近 200 发）：system / 工具 schema / 历史 /
+   *  工具结果 / reasoning 分账，用来定位常驻提示与工具清单的固定成本。 */
+  requestCompositions?: RequestCompositionObservation[];
 }
 
 /** T1 — one role delegation observed with its identity (`ag-xxxxxxxx`),
@@ -534,6 +539,12 @@ export class PromptObservability {
         }
         break;
       }
+      case 'RequestComposition':
+        record.requestCompositions ??= [];
+        if (record.requestCompositions.length < 200) {
+          record.requestCompositions.push({ ...event.payload });
+        }
+        break;
       case 'Completed':
         record.usage = event.payload.usage;
         record.cache = observeCache(event.payload.usage);

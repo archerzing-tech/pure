@@ -91,6 +91,55 @@ describe('RustLLMAdapter', () => {
     expect(args.args.baseUrl).toBe('https://api.deepseek.com');
   });
 
+  it('模型侧按轮思考上限写入 extraBody；端点拒收 reasoning_effort 时撤参且报告不可用', async () => {
+    const { deps, lastArgs } = makeDeps({ result: { text: 'ok', toolCalls: [] } });
+    const adapter = new RustLLMAdapter({
+      provider: 'workbuddy',
+      model: 'hy4.1-flash-free',
+      baseURL: 'https://rust-bridge.local/v1',
+    }, deps);
+    adapter.setReasoningCeiling?.('low');
+    expect(adapter.reasoningControlAvailable?.()).toBe(true);
+    for await (const _ of adapter.stream(MSGS, [])) { /* drain */ }
+    expect(lastArgs().args.extraBody).toEqual({ reasoning_effort: 'low' });
+
+    // 显式 off 不发送任何推理参数。
+    const offDeps = makeDeps({ result: { text: 'ok', toolCalls: [] } });
+    const off = new RustLLMAdapter({
+      provider: 'workbuddy',
+      model: 'hy4.1-off',
+      baseURL: 'https://rust-bridge-off.local/v1',
+      reasoningBaseEffort: 'off',
+    }, offDeps.deps);
+    off.setReasoningCeiling?.('low');
+    for await (const _ of off.stream(MSGS, [])) { /* drain */ }
+    expect(offDeps.lastArgs().args.extraBody).toBeUndefined();
+    expect(off.reasoningControlAvailable?.()).toBe(true);
+
+    // 端点 400 拒收 reasoning_effort：撤参原地重试一次，之后不可用。
+    let attempts = 0;
+    let lastRetryArgs: any = null;
+    const rejectingDeps: RustLLMDeps = {
+      invoke: async (_cmd: string, args: any) => {
+        attempts += 1;
+        lastRetryArgs = args;
+        if (attempts === 1) throw new Error('400 Bad Request: unknown parameter reasoning_effort');
+        return { text: 'ok', toolCalls: [] };
+      },
+      Channel: MockChannel as unknown as RustLLMDeps['Channel'],
+    };
+    const rejecting = new RustLLMAdapter({
+      provider: 'workbuddy',
+      model: 'hy4.1-reject',
+      baseURL: 'https://rust-bridge-reject.local/v1',
+    }, rejectingDeps);
+    rejecting.setReasoningCeiling?.('low');
+    for await (const _ of rejecting.stream(MSGS, [])) { /* drain */ }
+    expect(attempts).toBe(2);
+    expect(lastRetryArgs.args.extraBody).toBeUndefined();
+    expect(rejecting.reasoningControlAvailable?.()).toBe(false);
+  });
+
   it('passes journalSessionId to chat_stream for crash salvage', async () => {
     const { deps, lastArgs } = makeDeps({ result: { text: 'ok', toolCalls: [] } });
     const adapter = new RustLLMAdapter({

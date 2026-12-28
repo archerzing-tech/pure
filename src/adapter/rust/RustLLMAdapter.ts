@@ -20,7 +20,8 @@ import type {
 import { mergeTokenUsage, normalizeTokenUsage } from '../../shared/usage';
 import { buildChatParams, stripAllThinking, stripHistoricalThinking } from '../openai/mapping';
 import { isTauriRuntime } from '../../shared/tauri';
-import { paramHealScope, planParamWithdrawal, recordParamWithdrawal, withdrawExtraBody } from '../../shared/paramRejectionHeal';
+import { paramHealScope, planParamWithdrawal, recordParamWithdrawal, withdrawExtraBody, withdrawnParams } from '../../shared/paramRejectionHeal';
+import { capReasoningEffort, fitReasoningEffortToVocabulary, thinkingBudgetForEffort, type ReasoningEffortSetting } from '../../shared/providers';
 
 export interface RustLLMConfig {
   provider: string;
@@ -30,6 +31,9 @@ export interface RustLLMConfig {
   /** P1-c：崩溃打捞 journal 的会话 id（GUI 每回合传当前会话）。 */
   journalSessionId?: string;
   extraBody?: Record<string, unknown>;
+  /** 模型侧思考控制基础档（见 createLLMAdapter）：undefined = 未指定，
+   *  动态上限仍会尝试发 reasoning_effort（未命中名单的模型由端点自愈兜底）。 */
+  reasoningBaseEffort?: ReasoningEffortSetting;
   /** Anthropic 扩展思考预算；仅 claude-3.7/4 系 + anthropic 协议由宿主设置。
    *  工具循环里 Rust 会把最近一条 assistant 的 thinking 块原样回传。 */
   thinkingBudget?: number;
@@ -99,10 +103,57 @@ function isNetworkClassError(err: Error): boolean {
 export class RustLLMAdapter implements LLMAdapter {
   private config: RustLLMConfig;
   private deps?: RustLLMDeps;
+  private healScope: string;
+  private baseEffort: ReasoningEffortSetting | undefined;
+  private ceilingEffort: ReasoningEffortSetting | undefined;
 
   constructor(config: RustLLMConfig, deps?: RustLLMDeps) {
     this.config = config;
     this.deps = deps;
+    this.healScope = paramHealScope(config.baseURL, config.model);
+    const fromBody = config.extraBody?.reasoning_effort;
+    this.baseEffort = config.reasoningBaseEffort
+      ?? (fromBody === 'off' || fromBody === 'low' || fromBody === 'medium' || fromBody === 'high' ? fromBody : undefined);
+  }
+
+  setReasoningCeiling(ceiling: ReasoningEffortSetting | undefined): void {
+    this.ceilingEffort = ceiling;
+  }
+
+  reasoningControlAvailable(): boolean {
+    if (withdrawnParams(this.healScope).has('reasoning_effort')) return false;
+    if (this.baseEffort === 'off') return true;
+    const protocol = this.config.protocol ?? 'openai';
+    if (protocol === 'anthropic') {
+      if (!this.config.thinkingBudget) return false;
+      return capReasoningEffort(this.baseEffort, this.ceilingEffort ?? 'high') !== 'off';
+    }
+    if (!this.ceilingEffort) return false;
+    const capped = capReasoningEffort(this.baseEffort, this.ceilingEffort);
+    return capped !== 'off' && fitReasoningEffortToVocabulary(this.config.model, capped) !== undefined;
+  }
+
+  /** 当前生效的 extraBody：构造期 extraBody（已按撤参账过滤）叠加本轮
+   *  只降不升的 reasoning_effort 上限；anthropic 协议不塞未知顶层字段。 */
+  private currentExtraBody(): Record<string, unknown> | undefined {
+    const base = withdrawExtraBody(this.config.extraBody, this.healScope);
+    if (!this.ceilingEffort || this.baseEffort === 'off') return base;
+    if ((this.config.protocol ?? 'openai') === 'anthropic') return base;
+    if (withdrawnParams(this.healScope).has('reasoning_effort')) return base;
+    const capped = capReasoningEffort(this.baseEffort, this.ceilingEffort);
+    if (capped === 'off') return base;
+    const wire = fitReasoningEffortToVocabulary(this.config.model, capped);
+    if (!wire) return base;
+    return { ...(base ?? {}), reasoning_effort: wire };
+  }
+
+  /** 本轮 anthropic thinking budget：同样只降不升（预算未启用时不新开）。 */
+  private currentThinkingBudget(): number | undefined {
+    if (!this.config.thinkingBudget) return undefined;
+    if (!this.ceilingEffort || this.baseEffort === 'off') return this.config.thinkingBudget;
+    const capped = capReasoningEffort(this.baseEffort, this.ceilingEffort);
+    if (capped === 'off') return undefined;
+    return Math.min(this.config.thinkingBudget, thinkingBudgetForEffort(capped));
   }
 
   private async getDeps(): Promise<RustLLMDeps> {
@@ -129,22 +180,28 @@ export class RustLLMAdapter implements LLMAdapter {
     tools: ToolDefinition[],
     signal?: AbortSignal,
   ): AsyncGenerator<LLMChunk, void, void> {
-    const scope = paramHealScope(this.config.baseURL, this.config.model);
     for (let attempt = 0; ; attempt++) {
       let sawPayload = false;
+      const extraBody = this.currentExtraBody();
       try {
-        for await (const chunk of this.streamCore(messages, tools, signal, withdrawExtraBody(this.config.extraBody, scope))) {
+        const thinkingBudget = this.currentThinkingBudget();
+        for await (const chunk of this.streamCore(messages, tools, signal, extraBody, thinkingBudget)) {
           if (chunk.type !== 'status') sawPayload = true;
           yield chunk;
         }
         return;
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);
+        const candidateKeys = [...new Set([
+          ...Object.keys(this.config.extraBody ?? {}),
+          ...Object.keys(extraBody ?? {}),
+          ...(this.ceilingEffort && this.baseEffort !== 'off' ? ['reasoning_effort'] : []),
+        ])];
         const param = attempt === 0 && !signal?.aborted && !sawPayload
-          ? planParamWithdrawal(text, Object.keys(this.config.extraBody ?? {}))
+          ? planParamWithdrawal(text, candidateKeys)
           : null;
         if (!param) throw err;
-        recordParamWithdrawal(scope, param);
+        recordParamWithdrawal(this.healScope, param);
       }
     }
   }
@@ -154,6 +211,7 @@ export class RustLLMAdapter implements LLMAdapter {
     tools: ToolDefinition[],
     signal: AbortSignal | undefined,
     extraBody: Record<string, unknown> | undefined,
+    thinkingBudgetCap: number | undefined,
   ): AsyncGenerator<LLMChunk, void, void> {
     const deps = await this.getDeps();
     const protocol = this.config.protocol ?? 'openai';
@@ -163,9 +221,9 @@ export class RustLLMAdapter implements LLMAdapter {
       (m) => m.role === 'assistant' && m.toolCalls?.length,
     );
     const thinkingBudget = protocol === 'anthropic'
-      && this.config.thinkingBudget
+      && thinkingBudgetCap
       && (!lastToolAssistant || lastToolAssistant.thinkingBlocks?.length)
-      ? this.config.thinkingBudget
+      ? thinkingBudgetCap
       : undefined;
     const wireMessages = protocol === 'anthropic'
       ? (thinkingBudget ? stripHistoricalThinking(messages) : stripAllThinking(messages))

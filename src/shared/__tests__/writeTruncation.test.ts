@@ -2,7 +2,7 @@
 // 截断启发式：只在确定性的缺尾形状上报，正常文件不误报。
 
 import { describe, expect, it } from 'bun:test';
-import { detectTruncatedWrite, judgeWriteOutputBudget, WRITE_OUTPUT_BUDGET_SHARE } from '../writeTruncation';
+import { detectTruncatedWrite, writeFileOutputLimit, writeFileOutputLimitDescription, WRITE_OUTPUT_BUDGET_SHARE } from '../writeTruncation';
 
 describe('detectTruncatedWrite', () => {
   it('HTML 完整文档/脚本/样式闭合时不报，缺闭合时分别报', () => {
@@ -50,26 +50,27 @@ describe('detectTruncatedWrite', () => {
   });
 });
 
-describe('judgeWriteOutputBudget', () => {
-  it('非写工具、无输出上限或体量在安全份额内放行', () => {
-    const smallWrite = JSON.stringify({ path: 'a.html', content: 'hello world' });
-    expect(judgeWriteOutputBudget('write_file', smallWrite, 32_768).refuse).toBe(false);
-    expect(judgeWriteOutputBudget('write_file', smallWrite, undefined).refuse).toBe(false);
-    expect(judgeWriteOutputBudget('read_file', JSON.stringify({ path: 'a.html', content: 'x'.repeat(50_000) }), 8_192).refuse).toBe(false);
-    // 阈值边界：刚好等于上限份额内不拒。
-    const limit = Math.floor(8_192 * WRITE_OUTPUT_BUDGET_SHARE);
-    expect(limit).toBeGreaterThan(0);
-    expect(judgeWriteOutputBudget('write_file', JSON.stringify({ path: 'a.js', content: 'a'.repeat(600) }), 8_192).refuse).toBe(false);
+describe('writeFileOutputLimit（生成前动态输出预算）', () => {
+  it('无输出预算返回 null；预算越小上限越保守，且中文上限低于英文/代码', () => {
+    expect(writeFileOutputLimit(undefined)).toBeNull();
+    expect(writeFileOutputLimit(0)).toBeNull();
+    expect(writeFileOutputLimit(-1)).toBeNull();
+    const low = writeFileOutputLimit(8_192)!;
+    const high = writeFileOutputLimit(32_768)!;
+    expect(low.limitChars).toBe(Math.floor(Math.floor(8_192 * WRITE_OUTPUT_BUDGET_SHARE) * 3));
+    expect(low.cjkChars).toBe(Math.floor(8_192 * WRITE_OUTPUT_BUDGET_SHARE));
+    expect(high.limitChars).toBeGreaterThan(low.limitChars);
+    expect(low.cjkChars).toBeLessThan(low.limitChars);
   });
 
-  it('大中文写入在 8192 输出上限下被拒并给出 append 分段方案，在 32768 下放行', () => {
-    const raw = JSON.stringify({ path: 'game/index.html', content: '中'.repeat(10_000) });
-    const low = judgeWriteOutputBudget('write_file', raw, 8_192);
-    expect(low.refuse).toBe(true);
-    expect(low.message).toContain('append:true');
-    expect(low.message).toContain('8192');
-    expect(judgeWriteOutputBudget('write_file', raw, 32_768).refuse).toBe(false);
-    // edit_file 同样受管（整段替换也会在生成时被截断）。
-    expect(judgeWriteOutputBudget('edit_file', JSON.stringify({ path: 'a.js', oldString: 'a', newString: '中'.repeat(10_000) }), 8_192).refuse).toBe(true);
+  it('描述替换只改字符上限，保留其余写入纪律措辞', () => {
+    const base = 'Size discipline: split only past (~24,000 characters) — the default is one write per file.';
+    const low = writeFileOutputLimitDescription(base, 8_192);
+    expect(low).not.toContain('~24,000 characters');
+    expect(low).toContain('~14,745 characters of English/code (~4,915 CJK characters)');
+    expect(low).toContain('the default is one write per file');
+    // 未给预算或没有静态锚点时原样返回。
+    expect(writeFileOutputLimitDescription(base, undefined)).toBe(base);
+    expect(writeFileOutputLimitDescription('custom description', 8_192)).toBe('custom description');
   });
 });

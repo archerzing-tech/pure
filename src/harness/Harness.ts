@@ -30,6 +30,7 @@ import type {
 } from '../shared/types';
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
 import { stripUserTurnContext } from '../shared/promptLayers';
+import { writeFileOutputLimitDescription } from '../shared/writeTruncation';
 import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, type ContextMode } from '../shared/contextMode';
 
 /**
@@ -575,7 +576,22 @@ export class Harness {
   private currentToolsDefs(): ToolDefinition[] {
     // 轻聊档不向模型披露任何工具 schema（固定成本里最大的一块）。
     if (this.contextMode === 'chat') return [];
-    return this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
+    const defs = this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
+    // 生成前动态输出预算：write_file 的字符上限跟着本轮 outputReserveTokens
+    // 走（预算小的模型照静态 24k 写会被截在半截）。不改原数组/原定义，避免
+    // 污染 ToolsRegistry 或共享的 BUILT_IN_TOOL_DEFS。
+    const outputReserveTokens = resolvePromptBudget(this.config.promptBudget).outputReserveTokens;
+    let patched: ToolDefinition[] | null = null;
+    for (let i = 0; i < defs.length; i++) {
+      const def = defs[i]!;
+      const base = def.name.includes('__') ? def.name.slice(def.name.lastIndexOf('__') + 2) : def.name;
+      if (base !== 'write_file') continue;
+      const description = writeFileOutputLimitDescription(def.description, outputReserveTokens);
+      if (description === def.description) continue;
+      if (!patched) patched = [...defs];
+      patched[i] = { ...def, description };
+    }
+    return patched ?? defs;
   }
 
   /** 本轮用户原话（未装配上下文块），供引擎侧落定核查判形。 */
@@ -603,9 +619,6 @@ export class Harness {
       // 下层约定：引擎把本批读过的文件路径交给宿主，宿主回该目录链的规则。
       workspaceConventions: this.config.workspaceConventions,
       workspaceDir: this.config.projectPath || undefined,
-      maxOutputTokens: this.config.promptBudget
-        ? resolvePromptBudget(this.config.promptBudget).outputReserveTokens
-        : undefined,
       conventionsPreloaded: this.config.conventionsPreloaded,
       conventionsDelivered: this.config.conventionsDelivered,
       // 跨回合命令复用：宿主账本（灰度开关已在宿主侧过滤）。

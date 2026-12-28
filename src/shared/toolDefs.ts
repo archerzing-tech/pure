@@ -24,15 +24,15 @@ export const MERGE_BRANCH_TOOL_NAME = 'merge_branch';
 export const BUILT_IN_TOOL_DEFS = [
   {
     name: 'read_file',
-    description: 'Read a file from the workspace: text/code (UTF-8/UTF-16/GBK/GB18030), PDF (Chinese-capable), DOCX/XLSX/PPTX/ODT, RTF; images (png/jpg/gif/webp/bmp, up to 5MB) come back as a visible image attachment so you can actually see them — screenshots, photos, charts; binary/scanned files return an actionable error instead of mojibake. Never paste a whole file into the conversation — read the relevant range and reference the path. Lines come back with a `N→` line-number prefix (display only — never copy the prefix into edit_file oldString/newString; there it is stripped only when every line carries one). Optionally specify startLine and endLine for a range; very large files return the head plus a footer stating the total line count — continue from the suggested startLine or pinpoint with code_searcher. Explicit ranges are bounded too: over ~32k characters a range returns its first lines plus a continue footer, and lines longer than 2000 characters come back clipped with a length marker — request narrower ranges instead of re-reading wide ones. Pointing path at a directory lists its first-level contents with exact paths echoed back, so you can immediately re-read a specific file. Pass outline:true to get a SYMBOL OUTLINE of a source file instead of its content: one line per declaration (function, class, method, type) with its line number, which is the cheap way to understand a large file before choosing a range. Outline covers the whole file and ignores startLine/endLine. The returned content is authoritative for the range it covers: do not re-open the same file with shell wc/grep/tail just to confirm its size, line count, or section headings — request another range or an outline instead.',
+    description: 'Read a file from the workspace: text/code (UTF-8/UTF-16/GBK/GB18030), PDF (Chinese-capable), DOCX/XLSX/PPTX/ODT, RTF; images (png/jpg/gif/webp/bmp, up to 5MB) return a visible image attachment; binary/scanned files return an actionable error. Never paste a whole file into the conversation — read the relevant range and reference the path. Lines carry a `N→` line-number display prefix (never copy it into edit_file oldString/newString). Optionally pass startLine/endLine; very large files and ranges over ~32k characters return the head plus a continue footer, and lines over 2000 chars are clipped — request narrower ranges instead of re-reading wide ones. Pointing path at a directory lists its first-level contents with exact paths. Pass outline:true for a SYMBOL OUTLINE (one line per declaration with its line number; covers the whole file and ignores startLine/endLine) — the cheap way to inspect a large source file before choosing a range. The returned content is authoritative: do not re-open the same file with shell wc/grep/tail; request another range or an outline instead.',
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path — relative paths resolve from the workspace root; absolute paths anywhere on disk work too (e.g. C:/tmp/a.docx, ~/Documents/notes.txt). The workspace is only the default base for relative paths, not a confinement boundary.' },
+        path: { type: 'string', description: 'File path — relative paths resolve from the workspace root; absolute paths anywhere on disk work too (e.g. C:/tmp/a.docx, ~/Documents/notes.txt).' },
         startLine: { type: 'number', description: 'First line to read (1-indexed, optional)' },
         endLine: { type: 'number', description: 'Last line to read (1-indexed, optional)' },
-        outline: { type: 'boolean', description: 'Return a symbol outline (declarations + line numbers) instead of the file body. Best for large source files: see the structure first, then read the range that matters. Ignores startLine/endLine.' },
-        lineNumbers: { type: 'boolean', description: 'Prefix each body line with `N→` (default true). Turn off only when you need byte-exact content such as a license header or a generated file.' },
+        outline: { type: 'boolean', description: 'Return a symbol outline (declarations + line numbers) instead of the body; ignores startLine/endLine.' },
+        lineNumbers: { type: 'boolean', description: 'Prefix each body line with `N→` (default true); turn off only for byte-exact content.' },
       },
       required: ['path'],
     },
@@ -53,7 +53,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'edit_file',
-    description: 'Replace an exact string in a file. Read the current file first; if the target is not found, re-read it and use shorter exact context instead of repeating the same edit. Line-ending differences are handled safely; approximate or fuzzy replacement is never used. A `N→` line-number prefix copied from read_file is stripped when the whole block carries it. The result echoes a numbered window around the change — use it to confirm placement instead of re-reading the file. For changing a large file this beats write_file by default — emit the delta, not the whole file again. Batch independent edits: when a change spans several files or non-overlapping regions of one file, emit one edit_file call per spot in the SAME assistant message — do not spend one round trip per edit. Overlapping edits to the same text go in sequence.',
+    description: 'Replace an exact string in a file. Read the file first; if the target is not found, re-read and use shorter exact context instead of repeating the edit. Line endings are handled safely; fuzzy replacement is never used. A `N→` prefix copied from read_file is stripped when the whole block carries it. The result echoes a numbered window around the change — confirm placement from it instead of re-reading. For changes to a large file this beats write_file — emit the delta, not the whole file. Batch independent edits (several files or non-overlapping regions) as one edit_file call per spot in the SAME assistant message; overlapping edits to the same text go in sequence.',
     input_schema: {
       type: 'object',
       properties: {
@@ -85,15 +85,15 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'find_files',
-    description: 'Locate files by topic when you do not know which file holds it — documents, dumps, notes, and non-code material (e.g. "学历", "发票"). Filename matches rank first, then content hits are counted across files and only the top candidates come back with snippet lines; works inside PDF/DOCX/XLSX/PPTX/ODT/RTF and GBK text. NOT for code or symbol lookup: use code_searcher for that (it returns exact line/column hits). Dependency directories (node_modules, venv, target, …) are skipped unless path/filePattern names one explicitly.',
+    description: 'Locate files by topic when you do not know which file holds it — documents, dumps, notes, non-code material (e.g. "学历", "发票"). Filename matches rank first, then content hits; top candidates return snippet lines. Works inside PDF/DOCX/XLSX/PPTX/ODT/RTF and GBK text. NOT for code or symbol lookup: use code_searcher. Dependency dirs (node_modules, venv, target, …) are skipped unless named explicitly.',
     input_schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'The topic or keyword to find, e.g. "学历", "education", "毕业证". Fewer distinctive words work better than a long phrase.' },
-        path: { type: 'string', description: 'Directory to search in (relative to workspace), or a single file to search directly. Default: workspace root' },
-        filePattern: { type: 'string', description: 'Glob to filter files, e.g. "*.{ts,js}", "*.{docx,pdf}", "*.txt". Default: all files' },
+        query: { type: 'string', description: 'Topic or keyword to find; fewer distinctive words work better than a long phrase.' },
+        path: { type: 'string', description: 'Directory or single file to search (relative to workspace; default root)' },
+        filePattern: { type: 'string', description: 'Glob filter, e.g. "*.{ts,js}", "*.{docx,pdf}"' },
         maxResults: { type: 'number', description: 'Top candidate files to return (default 10, max 30)' },
-        caseSensitive: { type: 'boolean', description: 'Match case exactly. Default: false' },
+        caseSensitive: { type: 'boolean', description: 'Match case exactly (default false)' },
       },
       required: ['query'],
     },
@@ -113,14 +113,14 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'execute_command',
-    description: 'Execute a shell command in the workspace. Returns stdout, stderr, and exit code. The shell is POSIX sh on macOS/Linux and Windows PowerShell on Windows: there `curl` is an alias for Invoke-WebRequest (use curl.exe or Invoke-RestMethod) and bash-only syntax (here-doc heredocs, `VAR=x cmd` prefixes, `$?`) does not parse — keep Windows commands to simple PowerShell-safe one-liners. For anything longer than a one-liner (multi-line JS, here-docs, chained pipes), write a temporary `.mjs`/`.ps1` with write_file and run `node <file>` / `powershell -ExecutionPolicy Bypass -File <file>` — do not inline it into the shell. Plain calls must be non-interactive and finite; background:true starts a long-lived process (dev/static server, watcher) detached and returns {pid, logFile} immediately — registered tasks are listed/stopped with the task_list/task_kill tools (activate via discover_tools). Guard: a single self-contained .html opens via its file:// path; anything needing a server (dev-server script, fetch(), ES modules, CORS) MUST go through http://localhost — never fake a preview with file://. Token discipline: prefer quiet flags (-q, --oneline, head/tail); when a command prints a lot, redirect to a temp file and grep the relevant part. A pipeline reports the last stage: when you pipe build/test output through tail/grep/head, keep the real exit status (`set -o pipefail`, `${PIPESTATUS[0]}`) or say the check was inconclusive — a masked 0 is not a pass. After write_file/edit_file do NOT re-read the whole file to verify — the tool result is authoritative; use diff_files or a ranged read when a targeted check is genuinely needed.',
+    description: 'Execute a shell command in the workspace; returns stdout, stderr, and exit code. Shell is POSIX sh on macOS/Linux and Windows PowerShell on Windows (there `curl` aliases Invoke-WebRequest — use curl.exe or Invoke-RestMethod; bash heredocs, `VAR=x` prefixes and `$?` do not parse — keep Windows commands to simple one-liners). For anything longer than a one-liner (multi-line JS, heredocs, chained pipes), write a temporary `.mjs`/`.ps1` with write_file and run it. Plain calls must be non-interactive and finite; background:true starts a long-lived process (dev/static server, watcher) detached and returns {pid, logFile} — list/stop registered tasks with task_list/task_kill (activate via discover_tools). Guard: a single self-contained .html opens via its file:// path; anything needing a server (dev-server script, fetch(), ES modules, CORS) MUST go through http://localhost — never fake a preview with file://. Token discipline: prefer quiet flags (-q, --oneline, head/tail); redirect noisy output to a temp file and grep the relevant part. Keep the real exit status when piping through tail/grep/head (`set -o pipefail`, `${PIPESTATUS[0]}`) or say the check was inconclusive — a masked 0 is not a pass. After write_file/edit_file do NOT re-read the whole file to verify — the tool result is authoritative; use diff_files or a ranged read only for a targeted check.',
     input_schema: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Shell command to execute' },
-        cwd: { type: 'string', description: 'Working directory (absolute path, or relative to workspace). Default: workspace root' },
+        cwd: { type: 'string', description: 'Working directory (absolute path, or relative to workspace; default root)' },
         timeoutMs: { type: 'number', description: 'Kill the command after this many ms (default 120000, max 600000)' },
-        background: { type: 'boolean', description: 'Run detached without waiting for exit — required for dev/static servers, watchers, and any command that never exits. Verify afterwards with a bounded probe (curl the port), then report the URL.' },
+        background: { type: 'boolean', description: 'Run detached without waiting for exit — required for dev/static servers, watchers, or any command that never exits. Verify afterwards with a bounded probe (curl the port), then report the URL.' },
       },
       required: ['command'],
     },
@@ -202,7 +202,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'code_searcher',
-    description: 'The single content-search entry for code and configuration: ripgrep-style regex over source files. Use it before reading files when you need to find a symbol, string, or definition, and read the hit window with read_file startLine/endLine from the returned line number instead of reading the whole file. Returns structured file paths, 1-indexed lines, columns, snippets, truncation state, and diagnostics; respects gitignore. Narrow with globs (e.g. ["*.ts", "!*.test.ts"]) when tests or generated files would drown the hits.',
+    description: 'The single content-search entry for code and configuration: ripgrep-style regex over source files. Use it to find a symbol, string, or definition before reading files, then read only the hit window with read_file startLine/endLine instead of the whole file. Returns structured file paths, 1-indexed lines, columns, snippets, truncation state, and diagnostics; respects gitignore. Narrow with globs (e.g. ["*.ts", "!*.test.ts"]) when noise drowns the hits.',
     input_schema: {
       type: 'object',
       properties: {
@@ -231,7 +231,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'web_fetch',
-    description: 'Fetch and extract readable text from a text/HTML/JSON/PDF page — follows meta-refresh redirects and falls back across Jina Reader / Wayback Machine / Firecrawl when the direct fetch is blocked or binary. Pages longer than ~8k characters are auto-condensed to key points before entering your context (the reply notes this and the original size); pass raw:true to bypass condensation when you need exact verbatim text (pair with maxChars to bound length). If it still returns nothing usable, do NOT retry the same URL — use web_search instead or pick a different page; for a factual lookup no built-in tool can serve, find a no-key API via the public-API directories (github.com/public-apis/public-apis, github.com/n0shake/Public-APIs) and fetch its documented endpoint — never invent data.',
+    description: 'Fetch and extract readable text from a text/HTML/JSON/PDF page — follows meta-refresh redirects and falls back across Jina Reader / Wayback Machine / Firecrawl when blocked or binary. Pages over ~8k characters auto-condense to key points (reply notes the original size); pass raw:true with maxChars for exact verbatim text. If nothing usable returns, do NOT retry the same URL — use web_search or pick another page; for a factual lookup no built-in tool serves, find a no-key API via the public-apis directory (github.com/public-apis/public-apis) and fetch its endpoint — never invent data.',
     input_schema: {
       type: 'object',
       properties: {
@@ -244,7 +244,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'discover_tools',
-    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table only carries the everyday loop (file read/write/edit incl. outline, list_files/glob_files/find_files/code_searcher, execute_command, web_search/web_fetch, download_file); the long tail (git family, deep research, document writers, network diagnostics, package sources, browser automation & screenshots) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Search it when the job sounds like one of those (e.g. "git commit", "docx", "diagnose network") or mentions an MCP tool name. Returns each match\'s full schema; matches are immediately callable and stay available for the rest of the session.',
+    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table carries the everyday loop; the long tail (git family, deep research, document writers, network diagnostics, package sources, browser automation & screenshots) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Use it when the job matches one of those (e.g. "git commit", "docx", "diagnose network") or mentions an MCP tool name. Returns each match\'s full schema; matches are immediately callable for the rest of the session.',
     input_schema: {
       type: 'object',
       properties: {
@@ -256,7 +256,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'presentation_guide',
-    description: 'Pull the per-form guide for any presentation form you can deliver inside the reply (mermaid/puml diagrams, chart data visuals, map, svg & paint illustrations, generate_image & image, math, table, fold, and routing - the decision path for when several forms could fit). The resident visual pointer only names the fence tags; each card holds the full contract: when the form fits, when it does NOT (form-fit judgments and mutual exclusions like map-is-never-SVG), the exact input syntax, and what the user sees when rendering fails. Call it with no form for the catalog index, with a form id or family name for the full card(s) - start with the routing card when a request mentions where the visual will live (docs/slides/README) or several forms could fit, pull a specific card before emitting chart/map/paint blocks whose syntax is not already in context, or when a previous block failed to render and you need the correct format.',
+    description: 'Pull the per-form guide for a presentation form deliverable in the reply (mermaid/puml diagrams, chart data visuals, map, svg & paint illustrations, generate_image & image, math, table, fold, and routing). Each card holds the full contract: when the form fits or does not (including mutual exclusions like map-is-never-SVG), exact input syntax, and render-failure behavior. Call with no form for the catalog index, or a form id / family name for the card(s) — start with routing when the visual location (docs/slides/README) or form is unclear, pull a specific card before emitting chart/map/paint blocks whose syntax is not in context, or when a previous block failed to render.',
     input_schema: {
       type: 'object',
       properties: {
@@ -294,16 +294,16 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'download_file',
-    description: '下载网络资源（文件/压缩包/模型权重/数据集/安装包/图片/视频）到本机：支持大文件、断点续传、多线程加速；自动携带同源 Referer 与浏览器 UA 过防盗链。用户说「下载 xxx」或给出 http(s) 链接时使用。url 必填；destination 可为绝对路径或 "downloads"（默认用户下载目录）/"workspace"（当前项目目录）；filename 可指定；connections 并行线程数（默认 4）；resume 断点续传（默认 true）。失败依次换用 原生多线程 → curl → aria2c → wget 重试；完成后返回本机完整文件路径。',
+    description: '下载网络资源（文件/压缩包/模型权重/数据集/安装包/图片/视频）到本机：支持大文件、断点续传、多线程加速；自动携带同源 Referer 与浏览器 UA 过防盗链。用户说「下载 xxx」或给出 http(s) 链接时使用。失败依次换用 原生多线程 → curl → aria2c → wget 重试；完成后返回本机完整文件路径。',
     input_schema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: '资源 URL（以 http:// 或 https:// 开头）' },
-        destination: { type: 'string', description: '保存目录：绝对路径，或 "downloads"（默认用户下载文件夹）/ "workspace"（当前项目目录）；留空则保存到用户下载目录' },
+        url: { type: 'string', description: '资源 URL（http:// 或 https:// 开头）' },
+        destination: { type: 'string', description: '保存目录：绝对路径，或 "downloads"（默认下载目录）/ "workspace"（当前项目）' },
         filename: { type: 'string', description: '可选文件名，默认从 URL 推断' },
-        connections: { type: 'number', description: '并行下载线程数（默认 4，仅当服务器支持 Range 时启用分块加速；设为 1 则单线程）' },
-        resume: { type: 'boolean', description: '是否支持断点续传（默认 true）' },
-        proxy: { type: 'string', description: '可选代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080），仅外部地址经此代理；内网/私有地址自动直连。留空则沿用 HTTPS_PROXY/HTTP_PROXY 等环境变量' },
+        connections: { type: 'number', description: '并行线程数（默认 4；1 = 单线程）' },
+        resume: { type: 'boolean', description: '断点续传（默认 true）' },
+        proxy: { type: 'string', description: '可选代理地址（http/https/socks5）；留空沿用环境变量，内网地址自动直连' },
       },
       required: ['url'],
     },
@@ -364,7 +364,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'git_commit',
-    description: 'Stage changes and create a git commit in the workspace repository (must already be a git repo). Pass paths to stage specific files, or omit paths to stage every change. Write the message as a concise summary line of WHY the change matters (no AI-attribution trailers). Pre-commit review (automatic — your call, never wait to be asked): before the FIRST commit of a non-trivial change, delegate a one-shot review to code_reviewer (when that tool exists) with the pending scope, and read its strict last line VERDICT: PASS / FAIL — fix every blocking finding before committing; PASS, reviewer unavailable, or a trivial change (docs, comments, formatting, version bumps) commits right away. Review once per task, not once per commit, and cite the verdict in one natural line when reporting. Never force-push or amend published history.',
+    description: 'Stage changes and create a git commit in the workspace repository (must already be a git repo). Pass paths to stage specific files, or omit paths to stage every change. Write the message as a concise summary line of WHY the change matters (no AI-attribution trailers). Pre-commit review (automatic — your call, never wait to be asked): before the FIRST commit of a non-trivial change, delegate a one-shot review to code_reviewer (when that tool exists) with the pending scope, read its VERDICT: PASS / FAIL, and fix every blocking finding before committing; PASS, reviewer unavailable, or trivial changes commit right away. Review once per task and cite the verdict when reporting. Never force-push or amend published history.',
     input_schema: {
       type: 'object',
       properties: {
