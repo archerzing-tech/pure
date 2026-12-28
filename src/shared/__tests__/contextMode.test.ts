@@ -26,6 +26,14 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
       '帮我写一首诗',
       // 英文实时词加词边界：know 里的 now 不能把普通闲聊误升成任务档。
       'do you know?',
+      // 带「今天/现在/最近」+ 疑问词但主体是对话/情绪的问句，不是实时事实查询。
+      '你今天开心吗',
+      '今天过得怎么样',
+      '现在在做什么',
+      '最近有什么好看的电影吗',
+      '你现在心情怎么样',
+      '今天心情不好',
+      '最近在学吉他',
     ]) {
       expect(resolveContextMode({ userText: text }).mode).toBe('chat');
     }
@@ -61,6 +69,15 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
       '现在外面热吗',
       '最新的模型是哪个',
       '现在几点',
+      // 2026-12-28 审查补漏：日期/星期问法不带领域词，但同样属于实时事实查询。
+      '今天星期几',
+      '今天几号',
+      '明天礼拜几',
+      '现在几号',
+      '今天周几',
+      '今天是农历几月几',
+      'date today',
+      "what's the date today",
     ]) {
       expect(resolveContextMode({ userText: text }).mode).toBe('work');
     }

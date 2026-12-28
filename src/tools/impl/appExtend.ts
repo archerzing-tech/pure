@@ -146,30 +146,35 @@ async function loadSnapshot(runtime: ToolRuntime, host: Host, args: Record<strin
   };
 }
 
-async function writeRollbackScript(runtime: ToolRuntime, host: Host, record: SnapshotRecord, signal?: AbortSignal): Promise<string | null> {
-  const unixScript = `#!/bin/sh
-# Restore the working copy from the original app. Never modifies the original.
-set -e
-SRC=${shellQuote(record.source)}
-DST=${shellQuote(record.copyPath)}
-if [ ! -e "$SRC" ]; then echo "source missing: $SRC" >&2; exit 2; fi
-rm -rf "$DST"
-mkdir -p "$(dirname "$DST")"
-cp -Rp "$SRC" "$DST"
-echo "restored: $DST"
-`;
-  // PowerShell 双引号字符串里 \\ 不转义且会展开 $，Windows 路径必须用单引号字面量。
-  const psScript = `# Restore the working copy from the original app. Never modifies the original.
-$src = ${psQuote(record.source)}
-$dst = ${psQuote(record.copyPath)}
+export function buildRollbackScript(mode: Host['mode'], source: string, copyPath: string): string {
+  if (mode === 'windows') {
+    // PowerShell 双引号字符串里 \\ 不转义且会展开 $，Windows 路径必须用单引号字面量。
+    return `# Restore the working copy from the original app. Never modifies the original.
+$src = ${psQuote(source)}
+$dst = ${psQuote(copyPath)}
 if (-not (Test-Path -LiteralPath $src)) { Write-Error "source missing: $src"; exit 2 }
 if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
 Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
 Write-Output "restored: $dst"
 `;
+  }
+  return `#!/bin/sh
+# Restore the working copy from the original app. Never modifies the original.
+set -e
+SRC=${shellQuote(source)}
+DST=${shellQuote(copyPath)}
+if [ ! -e "$SRC" ]; then echo "source missing: $SRC" >&2; exit 2; fi
+rm -rf "$DST"
+mkdir -p "$(dirname "$DST")"
+cp -Rp "$SRC" "$DST"
+echo "restored: $DST"
+`;
+}
+
+async function writeRollbackScript(runtime: ToolRuntime, host: Host, record: SnapshotRecord, signal?: AbortSignal): Promise<string | null> {
   const fileName = host.mode === 'windows' ? `verify/rollback-${record.id}.ps1` : `verify/rollback-${record.id}.sh`;
-  const content = host.mode === 'windows' ? psScript : unixScript;
+  const content = buildRollbackScript(host.mode, record.source, record.copyPath);
   const path = await writeAppMapFile(runtime, record.slug, fileName, content);
   void signal;
   return path;

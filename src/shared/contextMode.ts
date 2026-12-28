@@ -86,7 +86,23 @@ const CONTINUATION_RE = /^(?:继续|接着|往下|然后呢|下一步|continue|g
  * 任务档成本（注释开头的不对称原则），也不把实时问题交给无工具的轻聊档。
  */
 const LIVE_DEICTIC_RE = /(?:今天|今日|明天|后天|昨天|今晚|现在|目前|当前|此刻|最新|最近|实时|本周|这周|下周|今年|\b(?:today|tonight|tomorrow|yesterday|now|current|currently|latest|recent|recently)\b)/i;
-const QUESTION_FORM_RE = /(?:[?？]|吗|呢|如何|怎么样|怎样|什么|多少|几度|几点|哪[里儿个]|谁|什么时候|是否|有没有|是不是|\b(?:what|how|when|where|which|is|are|will|does|do)\b)/i;
+const QUESTION_FORM_RE = new RegExp(
+  [
+    // 日期/星期/时间问法（2026-12-28 审查发现：「今天星期几」「现在几号」等
+    // 不带任何领域词，原词表漏掉后会落回轻聊档而答不出当天日期）。
+    '(?:[?？]|吗|呢|如何|怎么样|怎样|什么|多少|几度|几点|几号|几月|几日|几时|几分|几周|星期几|周几|礼拜几|哪[里儿个天年]|谁|什么时候|是否|有没有|是不是|日期|农历)',
+    '\\b(?:what|how|when|where|which|is|are|will|does|do)\\b',
+    '(?:\\bwhat(?:\'s|\\s+is)?\\s+(?:the\\s+)?(?:date|day|time)\\b|\\bwhat\\s+day\\s+is\\s+(?:it|today)\\b|\\btoday\'?s\\s+date\\b|\\bdate\\s+today\\b)',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * 个人/寒暄类问句：同样带「今天/现在/最近」+ 疑问词，但问的是对话或情绪，
+ * 不是外部实时事实。兜底只该拦住后者，不然一句「你今天开心吗」也要背上
+ * 完整工具 schema 与工作区上下文。
+ */
+const PERSONAL_CHAT_RE = /(?:(?:你|您)(?:今天|今日|今晚|现在|目前|最近|这两天)?(?:过得|心情|状态|感觉|累|忙|开心|高兴|难过|好吗|还好吗|怎么样|怎样|在(?:做|干|忙)(?:什么|啥|嘛)?)|过得(?:怎么样|怎样|如何|好吗)|在(?:做|干|忙)(?:什么|啥|嘛)|最近(?:有什么|有啥)(?:好看|好玩|好听|值得|推荐)[^，。！？?!]{0,12})/;
 
 /** 代码块 / URL / 路径形态：短句也能装下真工作。 */
 const CODE_BLOCK_RE = /```/;
@@ -110,7 +126,7 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
   if (text.length > 200) return { mode: 'work', reason: 'long-form' };
   if (WORK_CUE_RE.test(text)) return { mode: 'work', reason: 'work-cue' };
-  if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text)) {
+  if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text) && !PERSONAL_CHAT_RE.test(text)) {
     return { mode: 'work', reason: 'live-question' };
   }
   return { mode: 'chat', reason: 'light-chat' };

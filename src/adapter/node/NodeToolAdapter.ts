@@ -155,6 +155,20 @@ function collectStreamText(stream: Readable | null): Promise<string> {
   });
 }
 
+/** Artifact 落盘路径段：`appmap` 允许 `<slug>/file` 嵌套，其余只保留单段。
+ * 过滤 `.` / `..`，避免净化后仍拼出 base 目录之外的路径（与 Rust
+ * save_artifact 的逐段净化同规则）。 */
+export function artifactRelativeSegments(kind: ArtifactKind, basename: string): string[] {
+  if (kind === 'appmap') {
+    return basename
+      .split(/[\\/]+/)
+      .map((seg) => seg.replace(/[^a-zA-Z0-9._-]+/g, '-'))
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  }
+  const safe = basename.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return safe.length > 0 && safe !== '.' && safe !== '..' ? [safe] : [];
+}
+
 type AppIntelToolName = 'app_probe' | 'binary_query' | 'desktop_ui_map' | 'app_runtime_probe' | 'app_copy' | 'app_verify' | 'app_rollback';
 
 const DEFAULT_MAX_LIST_RESULTS = 2000;
@@ -3334,14 +3348,13 @@ export class NodeToolAdapter implements ToolAdapter {
   /** ToolRuntime primitive: artifacts persist under ~/.pure/cache/<kind>/ on
    * both hosts (same tree the generated-image cache uses). */
   async writeArtifact(kind: ArtifactKind, basename: string, bytes: Uint8Array): Promise<string> {
+    const segments = artifactRelativeSegments(kind, basename);
+    if (segments.length === 0) {
+      throw new Error(kind === 'appmap' ? 'writeArtifact(appmap): basename must not be empty' : 'writeArtifact: basename must not be empty');
+    }
     if (kind === 'appmap') {
       // AppMap 目录在 ~/.pure/appmap/ 下；basename 允许 `<slug>/manifest.json` 这类相对嵌套。
       const root = join(homedir(), '.pure', 'appmap');
-      const segments = basename
-        .split(/[\\/]+/)
-        .map((seg) => seg.replace(/[^a-zA-Z0-9._-]+/g, '-'))
-        .filter(Boolean);
-      if (segments.length === 0) throw new Error('writeArtifact(appmap): basename must not be empty');
       const path = join(root, ...segments);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, bytes);
@@ -3349,7 +3362,7 @@ export class NodeToolAdapter implements ToolAdapter {
     }
     const dir = join(homedir(), '.pure', 'cache', kind === 'screenshot' ? 'screenshots' : kind);
     mkdirSync(dir, { recursive: true });
-    const path = join(dir, basename.replace(/[^a-zA-Z0-9._-]+/g, '-'));
+    const path = join(dir, segments[0]!);
     writeFileSync(path, bytes);
     return path;
   }

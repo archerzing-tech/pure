@@ -1,14 +1,14 @@
 # WorkBuddy Hy4 Flash 免费模型接线（本机固化）
 
-> 状态：已落地并固化（2026-12-24，锚 `323f2bc`）；适用 macOS + 本机已登录的 WorkBuddy 5.13.2。实现与文档冲突时以脚本为准。
+> 状态：已落地并固化（2026-12-24，锚 `323f2bc`；2026-12-28 补 hy4.1 多模型与安装脚本合并）；适用 macOS + 本机已登录的 WorkBuddy 5.13.2。实现与文档冲突时以脚本为准。
 
 ## 组成
 
 | 路径 | 职责 |
 |---|---|
-| `scripts/workbuddy-hy4-bridge.mjs` | OpenAI 兼容本地桥（`127.0.0.1:18491/v1`），把 `hy4-flash-free` 映射到 WorkBuddy 的 `hy4flash-free`，直连上游真流式转发 |
+| `scripts/workbuddy-hy4-bridge.mjs` | OpenAI 兼容本地桥（`127.0.0.1:18491/v1`），按别名表把 `hy4-flash-free` → `hy4flash-free`、`hy4.1-flash-free` → `hy4.1-flash` 映射到 WorkBuddy 上游，直连真流式转发；`/v1/models` 列出两个公开模型 |
 | `scripts/workbuddy-hy4-bridge.sh` | 启动器：在 launchd 最小 PATH 下解析 nvm/系统 node |
-| `scripts/install-workbuddy-hy4-bridge.sh` | 幂等安装：写 LaunchAgent + 注册并选中 `~/.pure/config.json` 的自定义 provider |
+| `scripts/install-workbuddy-hy4-bridge.sh` | 幂等安装：写 LaunchAgent + 注册并选中 `~/.pure/config.json` 的自定义 provider（注册 `hy4-flash-free` 与 `hy4.1-flash-free`，保留已有自定义模型/名称/预算与默认模型） |
 | `~/Library/LaunchAgents/com.pure.workbuddy-hy4-bridge.plist` | 登录自启（`RunAtLoad`）+ 崩溃拉起（`KeepAlive`），日志 `~/.pure/workbuddy-bridge.log` |
 
 ## 为什么直连上游而非 WBIPC
@@ -37,9 +37,10 @@
 # 重新安装 / 修复（幂等，--no-activate 只注册不改当前选中模型）
 scripts/install-workbuddy-hy4-bridge.sh
 
-# 查看状态与日志
+# 查看状态与日志（/health 同时返回兼容字段 model 与完整列表 models）
 launchctl print "gui/$(id -u)/com.pure.workbuddy-hy4-bridge"
 curl -s http://127.0.0.1:18491/health
+curl -s http://127.0.0.1:18491/v1/models
 tail -20 ~/.pure/workbuddy-bridge.log
 
 # 临时停用（配置仍保留）

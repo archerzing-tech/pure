@@ -5645,6 +5645,36 @@ async fn launch_chrome(chrome_path: String, args: Vec<String>) -> Result<Option<
     }
 }
 
+fn sanitize_artifact_segment(seg: &str) -> String {
+    seg.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
+        .collect()
+}
+
+/// 逐段净化 artifact 相对路径；`.` / `..` 必须丢掉，否则 join 后会逃出
+/// ~/.pure/{appmap,cache} 基目录（与 Node 侧 artifactRelativeSegments 同规则）。
+fn artifact_path_segments(basename: &str) -> Result<Vec<String>, String> {
+    let segments: Vec<String> = basename
+        .split(|c| c == '/' || c == '\\')
+        .filter(|s| !s.is_empty())
+        .map(sanitize_artifact_segment)
+        .filter(|s| !s.is_empty() && s != "." && s != "..")
+        .collect();
+    if segments.is_empty() {
+        return Err("save_artifact: basename must not be empty".into());
+    }
+    Ok(segments)
+}
+
+fn decode_artifact_bytes(kind: &str, data_base64: &str) -> Result<Vec<u8>, String> {
+    // appmap 允许空内容占位：Java 反编译先要落一个空 .java 路径交给 jadx 覆盖，
+    // 若像图片那样拒绝空负载，GUI 会报 could not allocate a probe output path。
+    if data_base64.trim().is_empty() && kind == "appmap" {
+        return Ok(Vec::new());
+    }
+    decode_paste_image(data_base64)
+}
+
 /// Persist tool artifacts (screenshots) under ~/.pure/cache/<kind>/ — the
 /// directory rule mirrors writeArtifact on the CLI side
 /// (NodeToolAdapter.writeArtifact).
@@ -5657,20 +5687,8 @@ async fn save_artifact(kind: String, basename: String, data_base64: String) -> R
     if kind != "screenshot" && kind != "card" && kind != "appmap" {
         return Err(format!("save_artifact: unsupported kind {}", kind));
     }
-    let sanitize_segment = |seg: &str| -> String {
-        seg.chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
-            .collect()
-    };
-    let segments: Vec<String> = basename
-        .split(|c| c == '/' || c == '\\')
-        .filter(|s| !s.is_empty())
-        .map(sanitize_segment)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if segments.is_empty() {
-        return Err("save_artifact: basename must not be empty".into());
-    }
+    let segments = artifact_path_segments(&basename)?;
+    let bytes = decode_artifact_bytes(&kind, &data_base64)?;
     run_blocking(move || {
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
@@ -5687,17 +5705,38 @@ async fn save_artifact(kind: String, basename: String, data_base64: String) -> R
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("save_artifact: mkdir: {}", e))?;
         }
-        // appmap 允许空内容占位：Java 反编译先要落一个空 .java 路径交给 jadx 覆盖，
-        // 若像图片那样拒绝空负载，GUI 会报 could not allocate a probe output path。
-        let bytes = if data_base64.trim().is_empty() && kind == "appmap" {
-            Vec::new()
-        } else {
-            decode_paste_image(&data_base64)?
-        };
         fs::write(&path, &bytes).map_err(|e| format!("save_artifact: {}", e))?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
+}
+
+#[cfg(test)]
+mod save_artifact_tests {
+    use super::*;
+
+    #[test]
+    fn strips_dot_segments_from_artifact_basename() {
+        assert_eq!(artifact_path_segments("../outside.txt").unwrap(), vec!["outside.txt"]);
+        assert_eq!(artifact_path_segments("slug/./a/../b.json").unwrap(), vec!["slug", "a", "b.json"]);
+        assert_eq!(artifact_path_segments("slug\\a b.json").unwrap(), vec!["slug", "a-b.json"]);
+        assert!(artifact_path_segments(".").is_err());
+        assert!(artifact_path_segments("../..").is_err());
+        assert!(artifact_path_segments("").is_err());
+    }
+
+    #[test]
+    fn appmap_accepts_empty_placeholder_payload() {
+        assert_eq!(decode_artifact_bytes("appmap", "").unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_artifact_bytes("appmap", "  \n").unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_artifact_bytes("appmap", "AQID").unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn image_and_card_artifacts_still_reject_empty_payload() {
+        assert!(decode_artifact_bytes("screenshot", "").is_err());
+        assert!(decode_artifact_bytes("card", "   ").is_err());
+    }
 }
 
 /// 灭掉调用方窗口的原生 resize 热区(Windows 专属,其他平台 no-op)。

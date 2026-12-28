@@ -7,6 +7,7 @@
 // writeArtifact），CLI 与 GUI 共用同一份探测逻辑；平台判断靠工具可用性探测而非 process.platform。
 
 import type { ArgvRunResult, ToolRuntime } from '../runtime';
+import { POWERSHELL_ENCODING_LINES } from '../../shared/powershellEncoding';
 
 export type AppForm =
   | 'electron'
@@ -342,9 +343,14 @@ function psQuote(s: string): string {
   return `'${s.replace(/'/g, "''")}'`;
 }
 
+/** 与 NodeToolAdapter / Rust 侧同口径：Windows CreateProcess 命令行上限 32767
+ * 字符，-EncodedCommand 的 base64 长度超过它时进程根本起不来。 */
+const POWERSHELL_CMDLINE_MAX = 32000;
+
 /** Windows PowerShell 的 -Command 会把后续参数拼进脚本文本，而不是绑定到 $args
  * （还会让含空格/引号的路径直接破坏脚本或注入命令）。脚本与参数改为 UTF-16LE
- * 编码后的 -EncodedCommand，参数用单引号字面量作为脚本块实参传入。 */
+ * 编码后的 -EncodedCommand，参数用单引号字面量作为脚本块实参传入。前导复用
+ * 共享编码行，避免 zh-CN Windows 上 PowerShell 输出中文路径/报错按 GBK 乱码。 */
 function encodePowerShell(script: string): string {
   let binary = '';
   for (let i = 0; i < script.length; i += 1) {
@@ -356,8 +362,17 @@ function encodePowerShell(script: string): string {
 
 export async function runPowerShell(runtime: ToolRuntime, host: Host, script: string, args: string[], timeoutMs = 8000, signal?: AbortSignal): Promise<ArgvRunResult> {
   if (!host.powershell) return { exitCode: -1, stdout: '', stderr: 'no PowerShell available' };
-  const fullScript = args.length > 0 ? `& {\n${script}\n} ${args.map(psQuote).join(' ')}` : script;
-  return runCmd(runtime, [host.powershell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShell(fullScript)], timeoutMs, signal);
+  const preamble = `${POWERSHELL_ENCODING_LINES.join('\n')}\n$ProgressPreference='SilentlyContinue'`;
+  const body = args.length > 0 ? `& {\n${script}\n} ${args.map(psQuote).join(' ')}` : script;
+  const encoded = encodePowerShell(`${preamble}\n${body}`);
+  if (encoded.length > POWERSHELL_CMDLINE_MAX) {
+    return {
+      exitCode: -1,
+      stdout: '',
+      stderr: `PowerShell command too long for -EncodedCommand (${encoded.length} > ${POWERSHELL_CMDLINE_MAX}); shorten the command/arguments or split the check`,
+    };
+  }
+  return runCmd(runtime, [host.powershell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], timeoutMs, signal);
 }
 
 export async function resolveTargetPath(runtime: ToolRuntime, host: Host, raw: string, signal?: AbortSignal): Promise<string | null> {

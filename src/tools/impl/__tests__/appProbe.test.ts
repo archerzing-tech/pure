@@ -114,6 +114,26 @@ describe('runPowerShell argument transport', () => {
     const decoded = Buffer.from(sent[4] ?? '', 'base64').toString('utf16le');
     expect(decoded).toContain(script);
     expect(decoded).toContain("'C:\\Program Files\\O''Brien\\app.exe'");
+    // 共享编码前导：zh-CN Windows 下 PowerShell 输出中文路径/报错不按 GBK 乱码。
+    expect(decoded).toContain('[Console]::OutputEncoding');
+    expect(decoded).toContain("$PSDefaultParameterValues['Get-Content:Encoding']");
+    expect(decoded).toContain("$ProgressPreference='SilentlyContinue'");
+  });
+
+  it('returns a clear error instead of spawning an overlong -EncodedCommand', async () => {
+    let called = false;
+    const runtime: ToolRuntime = {
+      ...fakeRuntime(),
+      runArgv: async () => {
+        called = true;
+        return { exitCode: 0, stdout: 'ok', stderr: '' };
+      },
+    };
+    const host = { powershell: 'powershell.exe', mode: 'windows', sh: null } as unknown as Parameters<typeof runPowerShell>[1];
+    const r = await runPowerShell(runtime, host, 'Write-Output $args[0]', ['x'.repeat(13_000)], 4000);
+    expect(r.exitCode).toBe(-1);
+    expect(r.stderr).toContain('too long');
+    expect(called).toBe(false);
   });
 });
 

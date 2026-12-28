@@ -281,7 +281,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
     try {
       const s = readSession();
-      sendJson(res, 200, { ok: true, provider: 'workbuddy', models: PUBLIC_MODELS, uid: s.uid, origin: s.origin });
+      // model 保留旧单模型字段，兼容已有外部健康检查；models 是新列表。
+      sendJson(res, 200, { ok: true, provider: 'workbuddy', model: PUBLIC_MODELS[0], models: PUBLIC_MODELS, uid: s.uid, origin: s.origin });
     } catch (err) {
       sendJson(res, 503, { ok: false, error: err.message });
     }

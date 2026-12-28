@@ -1,5 +1,5 @@
 #!/bin/sh
-# 幂等固化 WorkBuddy Hy4 Flash 免费模型给 Pure 使用：
+# 幂等固化 WorkBuddy Hy4 / Hy4.1 Flash 免费模型给 Pure 使用：
 #   1. 安装 launchd LaunchAgent（登录自启 + KeepAlive，开机/重启应用无需重接）
 #   2. 在 ~/.pure/config.json 注册并选中自定义 provider（保留其余设置）
 # 用法：scripts/install-workbuddy-hy4-bridge.sh [--no-activate]
@@ -76,29 +76,50 @@ const file = process.argv[2];
 const activate = process.env.ACTIVATE === '1';
 const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
 const cfg = before ? JSON.parse(before) : {};
-const entry = {
-  apiKey: '',
-  baseURL: 'http://127.0.0.1:18491/v1',
+const knownModels = [
+  { id: 'hy4-flash-free', name: 'Hy4 Flash (免费)' },
+  { id: 'hy4.1-flash-free', name: 'Hy4.1 Flash (免费)' },
+];
+const knownIds = knownModels.map((m) => m.id);
+const budget = {
   contextWindowTokens: 600000,
-  defaultModel: 'hy4-flash-free',
-  hasApiKey: false,
-  id: 'WorkBuddy',
-  imageGen: false,
-  keyRequired: false,
-  modelBudgets: {
-    'hy4-flash-free': {
-      contextWindowTokens: 600000,
-      outputReserveTokens: 32768,
-      safetyMarginTokens: 2048,
-    },
-  },
-  modelNames: { 'hy4-flash-free': 'Hy4 Flash (免费)' },
-  models: ['hy4-flash-free'],
-  name: 'WorkBuddy Hy4 Flash (免费)',
   outputReserveTokens: 32768,
   safetyMarginTokens: 2048,
 };
 const customs = Array.isArray(cfg.customProviders) ? cfg.customProviders : [];
+const prev = customs.find((p) => p && p.id === 'WorkBuddy') || {};
+const prevModels = Array.isArray(prev.models)
+  ? prev.models.filter((m) => typeof m === 'string' && m.trim())
+  : [];
+const models = [...new Set([...knownIds, ...prevModels])];
+const modelNames = {
+  ...Object.fromEntries(knownModels.map((m) => [m.id, m.name])),
+  ...(prev.modelNames && typeof prev.modelNames === 'object' ? prev.modelNames : {}),
+};
+const modelBudgets = {
+  ...Object.fromEntries(knownIds.map((id) => [id, { ...budget }])),
+  ...(prev.modelBudgets && typeof prev.modelBudgets === 'object' ? prev.modelBudgets : {}),
+};
+const defaultModel = typeof prev.defaultModel === 'string' && models.includes(prev.defaultModel)
+  ? prev.defaultModel
+  : 'hy4.1-flash-free';
+const entry = {
+  ...prev,
+  apiKey: prev.apiKey || '',
+  baseURL: 'http://127.0.0.1:18491/v1',
+  contextWindowTokens: 600000,
+  defaultModel,
+  hasApiKey: false,
+  id: 'WorkBuddy',
+  imageGen: false,
+  keyRequired: false,
+  modelBudgets,
+  modelNames,
+  models,
+  name: typeof prev.name === 'string' && prev.name.trim() ? prev.name : 'WorkBuddy Hy4 Flash (免费)',
+  outputReserveTokens: 32768,
+  safetyMarginTokens: 2048,
+};
 const nextCustoms = [...customs.filter((p) => p && p.id !== entry.id), entry];
 const changed = !before || JSON.stringify(customs) !== JSON.stringify(nextCustoms)
   || (activate && (cfg.provider !== entry.id || cfg.model !== entry.defaultModel));
