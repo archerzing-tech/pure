@@ -5687,7 +5687,13 @@ async fn save_artifact(kind: String, basename: String, data_base64: String) -> R
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("save_artifact: mkdir: {}", e))?;
         }
-        let bytes = decode_paste_image(&data_base64)?;
+        // appmap 允许空内容占位：Java 反编译先要落一个空 .java 路径交给 jadx 覆盖，
+        // 若像图片那样拒绝空负载，GUI 会报 could not allocate a probe output path。
+        let bytes = if data_base64.trim().is_empty() && kind == "appmap" {
+            Vec::new()
+        } else {
+            decode_paste_image(&data_base64)?
+        };
         fs::write(&path, &bytes).map_err(|e| format!("save_artifact: {}", e))?;
         Ok(path.to_string_lossy().into_owned())
     })
