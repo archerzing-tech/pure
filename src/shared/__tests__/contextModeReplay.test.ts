@@ -5,7 +5,7 @@
 // 这里加，不删既有样本。
 
 import { describe, expect, it } from 'bun:test';
-import { resolveContextMode, type ContextMode, type ContextModeInput } from '../contextMode';
+import { WORK_CUE_RULES, matchWorkCueRule, resolveContextMode, type ContextMode, type ContextModeInput } from '../contextMode';
 
 interface ReplayCase {
   id: string;
@@ -52,6 +52,8 @@ const REPLAY_CASES: readonly ReplayCase[] = [
   { id: 'WORK_see_error', text: '帮我看看这个报错', expected: 'work', reason: 'work-cue', note: '口语化查看 + 工程对象' },
   { id: 'WORK_en_run_tests', text: 'run the tests', expected: 'work', reason: 'work-cue', note: '英文工作动词' },
   { id: 'WORK_en_fix_bug', text: 'fix the login bug', expected: 'work', reason: 'work-cue', note: '英文缺陷修复' },
+  { id: 'WORK_topic_page', text: '这个页面打不开', expected: 'work', reason: 'work-cue', note: '产品对象线索（无显式动词）走兜底任务档' },
+  { id: 'WORK_diagram_svg', text: '用 mermaid 画个时序图', expected: 'work', reason: 'work-cue', note: '图表形态线索' },
 
   // ── 实时事实查询：2026-12-28 用户反馈"没有联网能力"样本 ──
   { id: 'LIVE_weather_cn', text: '我想知道今天的天气如何', expected: 'work', reason: 'work-cue', note: '天气词 + 今天' },
@@ -108,5 +110,49 @@ describe('上下文档位误判回放集（P1-1）', () => {
       expect(ids.has(sample.id)).toBe(false);
       ids.add(sample.id);
     }
+  });
+});
+
+// P1-3 纪律：正则词表只是兜底，按误判成本分层；新增词/分支必须绑定回放样本。
+describe('上下文判据分层契约（P1-3）', () => {
+  it('每条词表规则都绑定至少一条真实命中且判 work 的回放样本', () => {
+    const byId = new Map(REPLAY_CASES.map((sample) => [sample.id, sample]));
+    for (const rule of WORK_CUE_RULES) {
+      expect(rule.replay.length, rule.id).toBeGreaterThan(0);
+      // 规则必须无全局标志，避免 test() 的 lastIndex 在复用间漂移。
+      expect(rule.pattern.global, rule.id).toBe(false);
+      const samples = rule.replay.map((id) => {
+        const sample = byId.get(id);
+        expect(sample, `${rule.id} → ${id}`).toBeDefined();
+        return sample!;
+      });
+      expect(
+        samples.some((sample) => rule.pattern.test(sample.text)),
+        `${rule.id} 没有任何绑定样本真正命中该规则`,
+      ).toBe(true);
+      for (const sample of samples) {
+        const decision = resolveContextMode({ userText: sample.text, ...sample.context });
+        expect(decision.mode, `${rule.id} → ${sample.id}`).toBe('work');
+      }
+    }
+  });
+
+  it('所有 work-cue 回放样本至少命中一条词表规则（reason 不会凭空出现）', () => {
+    for (const sample of REPLAY_CASES) {
+      const decision = resolveContextMode({ userText: sample.text, ...sample.context });
+      if (decision.reason !== 'work-cue') continue;
+      expect(
+        WORK_CUE_RULES.some((rule) => rule.pattern.test(sample.text)),
+        `${sample.id} 未命中任何词表规则`,
+      ).toBe(true);
+    }
+  });
+
+  it('按误判成本分层：显式动作优先于领域对象，实时领域词先于实时追问兜底', () => {
+    expect(matchWorkCueRule('帮我修复界面按钮')?.tier).toBe('action');
+    expect(matchWorkCueRule('这个页面打不开')?.tier).toBe('domain');
+    expect(matchWorkCueRule('明天会下雨吗')?.tier).toBe('live-domain');
+    expect(matchWorkCueRule('今天适合穿什么')).toBeUndefined();
+    expect(resolveContextMode({ userText: '今天适合穿什么' })).toEqual({ mode: 'work', reason: 'live-question' });
   });
 });
