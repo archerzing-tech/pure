@@ -403,6 +403,13 @@ export class CodingAgent {
     // omitted → summarizeEvicted was dead code and the summary path never
     // triggered). Built by the shared default harness factory.
     const contextEngine = plumbing.contextEngine;
+    // P2-3：recall_history 调同一引擎的已驱逐历史/摘要只读归档（CLI 与 GUI
+    // 都经这里装配，无需各自接一遍）。
+    if (contextEngine) {
+      this.toolRegistry.setHistoryRecall({
+        recall: (query, options) => contextEngine.recallEvictedHistory(query, options),
+      });
+    }
 
     const promptCompiler = config.promptAssembler ?? new PromptAssembler(config.observability);
 

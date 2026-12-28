@@ -735,6 +735,13 @@ async function createHarness(args: CliArgs, overrides: HarnessOverrides = {}): P
     },
   });
 
+  // P2-3：recall_history 调同一引擎的已驱逐历史/摘要只读归档。
+  if (tools instanceof ToolRegistry) {
+    tools.setHistoryRecall({
+      recall: (query, options) => plumbing.contextEngine.recallEvictedHistory(query, options),
+    });
+  }
+
   // 起飞闸的角色集：与下面注册进 orchestrator/tools 的子代理名单同源（gate
   // 只按角色名认委派批次）。子代理面关着时恒空 = gate 恒放行。
   const cliSubagentNames = new Set<string>();

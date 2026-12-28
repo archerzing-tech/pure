@@ -255,6 +255,18 @@ export const BUILT_IN_TOOL_DEFS = [
     },
   },
   {
+    name: 'recall_history',
+    description: 'Read-only search over conversation content removed from the context window by compaction: evicted messages, cleared tool outputs, and earlier summaries. Use when you need an exact detail (a path, command output, error, or earlier decision) that is no longer visible, instead of re-running commands or re-reading files. Query is space-separated keywords matched case-insensitively; omit query to list the most recent entries. Does not change the conversation.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Space-separated keywords to match (all must appear); omit to list recent archived entries' },
+        role: { type: 'string', enum: ['user', 'assistant', 'tool', 'summary'], description: 'Optional filter by entry kind: user / assistant / tool / summary' },
+        limit: { type: 'integer', description: 'Maximum matches (default 8, max 20)' },
+      },
+    },
+  },
+  {
     name: 'presentation_guide',
     description: 'Pull the per-form guide for a presentation form deliverable in the reply (mermaid/puml diagrams, chart data visuals, map, svg & paint illustrations, generate_image & image, math, table, fold, and routing). Each card holds the full contract: when the form fits or does not (including mutual exclusions like map-is-never-SVG), exact input syntax, and render-failure behavior. Call with no form for the catalog index, or a form id / family name for the card(s) — start with routing when the visual location (docs/slides/README) or form is unclear, pull a specific card before emitting chart/map/paint blocks whose syntax is not in context, or when a previous block failed to render.',
     input_schema: {
@@ -614,6 +626,9 @@ export const PUBLIC_TOOL_NAMES = new Set([
   // 语义卡索引工具——展现是 push 型输出语法不是工具，所以它跟 discover_tools
   // 一样常驻可见、注册表自持执行。
   'presentation_guide',
+  // P2-3：已驱逐历史只读回取，注册表自持执行；常驻才能让模型在细节丢失时
+  // 知道有这条通道，而不是凭印象重跑命令。
+  'recall_history',
   // B-P3a-3：模型显式合并支账的写工具。不进 CORE——只有 overlay 开过、
   // 真有支账的会话才需要它，常驻会让没有支的工作流白付一个写工具的预算。
   MERGE_BRANCH_TOOL_NAME,
@@ -645,7 +660,7 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
   // 「看当前状态」。deferred 化后每次收尾都要先 discover_tools 激活一次，白付
   // 一轮；三者 schema 很小，常驻代价低于这轮成本。git_log/git_branch 仍是长尾。
   'git_status', 'git_diff', 'git_commit',
-  'discover_tools', 'presentation_guide', 'generate_image',
+  'discover_tools', 'presentation_guide', 'recall_history', 'generate_image',
 ]);
 
 /**
@@ -725,6 +740,8 @@ const TOOL_METADATA_TABLE = {
   // presentation_guide is registry-owned too (the card catalog lives in
   // shared/presentationLibrary.ts): pure read, never reaches the delegates.
   presentation_guide: { sideEffects: false, isWrite: false },
+  // P2-3 recall_history 同样由注册表自持执行，只读内存归档，纯读。
+  recall_history: { sideEffects: false, isWrite: false },
   web_public_api: { sideEffects: false, isWrite: false },
   web_scrape: { sideEffects: false, isWrite: false },
   glob_files: { sideEffects: false, isWrite: false },

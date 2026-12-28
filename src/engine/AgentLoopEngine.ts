@@ -123,7 +123,7 @@ const READ_ONLY_TOOLS = new Set([
   'read_file', 'diff_files', 'code_searcher', 'list_files', 'search_files',
   'find_files', 'glob_files', 'web_search', 'web_fetch', 'task_list',
   'discover_tools', 'sys_info', 'git_status', 'git_diff', 'git_log',
-  'presentation_guide',
+  'presentation_guide', 'recall_history',
 ]);
 function isReadOnlyTool(name: string): boolean {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;

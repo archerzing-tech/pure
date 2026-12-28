@@ -1574,3 +1574,61 @@ describe('ContextEngine — 写入正文压缩（L1b）', () => {
     expect(estimateTokens(compacted.messages)).toBeLessThan(estimateTokens(msgs));
   });
 });
+
+describe('ContextEngine P2-3 evicted history recall', () => {
+  it('recalls evicted messages by keyword after compaction', async () => {
+    const engine = new ContextEngine({ maxMessages: 3, rehydration: false });
+    const msgs: Message[] = [
+      { role: 'user', content: 'continue' },
+      ...pair('p1', 'p1 result abc-911'), ...pair('p2', 'p2 result'), ...pair('p3', 'p3 result'), ...pair('p4', 'p4 result'),
+    ];
+    const result = await engine.compact(msgs, { skipSummary: true });
+    expect(result.evictedMessages).toBeGreaterThan(0);
+    expect(result.messages.some((m) => m.content?.includes('abc-911'))).toBe(false);
+    const recalled = engine.recallEvictedHistory('abc-911');
+    expect(recalled).toContain('abc-911');
+    expect(recalled).toContain('read-only archive');
+  });
+
+  it('archives the original tool result body before L1 clears it', async () => {
+    // 针放在中部：L1 占位符保留开头 120 字符预览，开头命中会掩盖「原文已归档」断言。
+    const body = `${'y'.repeat(1500)} needle-in-cleared-output ${'y'.repeat(1500)}`;
+    const msgs: Message[] = [
+      ...call('c1', 'execute_command', { command: 'bun test' }, body),
+    ];
+    const engine = new ContextEngine({
+      maxMessages: 100,
+      maxTokens: 600,
+      microcompaction: { keepRecent: 0 },
+      rehydration: false,
+    });
+    const result = await engine.compact(msgs, { soft: { trigger: 0.85, target: 0.7 } });
+    expect(result.microcompactedToolResults).toBeGreaterThan(0);
+    expect(result.messages.some((m) => m.content?.includes('needle-in-cleared-output'))).toBe(false);
+    expect(engine.recallEvictedHistory('needle-in-cleared-output')).toContain('needle-in-cleared-output');
+  });
+
+  it('archives generated summaries and supports role filtering', async () => {
+    const llm = {
+      complete: async () => ({ content: 'SUMMARY-NEEDLE decisions and paths' }),
+    } as unknown as LLMAdapter;
+    const engine = new ContextEngine({ maxMessages: 3, llm, rehydration: false });
+    const msgs: Message[] = [...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4')];
+    await engine.compact(msgs);
+    const summaryHit = engine.recallEvictedHistory('SUMMARY-NEEDLE', { role: 'summary' });
+    expect(summaryHit).toContain('SUMMARY-NEEDLE');
+    expect(engine.recallEvictedHistory('SUMMARY-NEEDLE', { role: 'user' })).toContain('No archived history entry matches');
+  });
+
+  it('evictedHistory:false keeps no archive and refuses recall', async () => {
+    const engine = new ContextEngine({ maxMessages: 3, rehydration: false, evictedHistory: false });
+    const msgs: Message[] = [
+      { role: 'user', content: 'secret-archive-needle' },
+      ...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4'),
+    ];
+    await engine.compact(msgs, { skipSummary: true });
+    const recalled = engine.recallEvictedHistory('secret-archive-needle');
+    expect(recalled).toContain('disabled');
+    expect(recalled).not.toContain('secret-archive-needle');
+  });
+});

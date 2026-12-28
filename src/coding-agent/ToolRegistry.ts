@@ -122,6 +122,8 @@ const TOOL_TAGS: Record<BuiltinToolName, { tags: string[]; riskLevel?: 'low' | '
   // presentation_guide 同为注册表自持（卡片目录住在本仓库
   // shared/presentationLibrary.ts），永不下沉执行器；纯只读。
   presentation_guide: { tags: [Tags.READ], riskLevel: 'low' },
+  // P2-3 recall_history 注册表自持（读 ContextEngine 的有界归档），纯只读。
+  recall_history: { tags: [Tags.READ], riskLevel: 'low' },
   // W4 视觉闭环（tools/impl/browser.ts 单源执行）：browser 驱动页面——导航/
   // 点击/输入是外部可见动作（EXTERNAL），非文件写；screenshot 纯只读。
   browser: { tags: [Tags.EXTERNAL], riskLevel: 'low' },
@@ -160,6 +162,8 @@ export class ToolRegistry implements ToolAdapter {
   // ask_user 的宿主编排面（只桌面端注入）：清单面在 CodingAgent 装配点，
   // 执行面在这里按名转发（与 request_plan 同构）。
   private userInteraction?: UserInteractionPort;
+  /** P2-3 已驱逐历史回取端口：宿主把 ContextEngine 的只读检索接进来。 */
+  private historyRecall?: { recall(query: string, options?: { limit?: number; role?: string }): string };
   /** 支级合并控制面（编排器持有支账）：执行面在权限闸之后按名转发。 */
   private branchMergeControl?: {
     executeMerge(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult>;
@@ -203,6 +207,11 @@ export class ToolRegistry implements ToolAdapter {
   /** Set the ask_user interaction port (desktop only). */
   setUserInteraction(port: UserInteractionPort): void {
     this.userInteraction = port;
+  }
+
+  /** P2-3：接入已驱逐历史只读检索（ContextEngine.recallEvictedHistory）。 */
+  setHistoryRecall(port: { recall(query: string, options?: { limit?: number; role?: string }): string }): void {
+    this.historyRecall = port;
   }
 
   /** Set the branch-merge control plane (B-P3a-3). The gate still runs first. */
@@ -426,6 +435,36 @@ export class ToolRegistry implements ToolAdapter {
     } catch {
       /* config unreadable — built-in cards only */
     }
+  }
+
+  private executeRecallHistory(toolCall: ToolCall): ToolResult {
+    const started = Date.now();
+    if (!this.historyRecall) {
+      return {
+        id: toolCall.id,
+        toolName: toolCall.function.name,
+        error: 'recall_history is unavailable: this session has no evicted-history archive installed.',
+        success: false,
+        duration: Date.now() - started,
+      };
+    }
+    const args = safeParseArgs(toolCall.function.arguments);
+    const query = typeof args.query === 'string' ? args.query : '';
+    const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.max(1, Math.min(Math.floor(args.limit), 20))
+      : undefined;
+    const role = typeof args.role === 'string' ? args.role : undefined;
+    const result = this.historyRecall.recall(query, {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(role !== undefined ? { role } : {}),
+    });
+    return {
+      id: toolCall.id,
+      toolName: toolCall.function.name,
+      success: true,
+      duration: Date.now() - started,
+      result,
+    };
   }
 
   private executePresentationGuide(toolCall: ToolCall): ToolResult {
@@ -665,6 +704,11 @@ export class ToolRegistry implements ToolAdapter {
     // 注册表完成（卡片本体在 shared/presentationLibrary.ts），不下沉执行器。
     if (toolCall.function.name === 'presentation_guide') {
       return this.executePresentationGuide(toolCall);
+    }
+
+    // P2-3 recall_history 注册表自持：调到宿主注入的只读归档检索端口。
+    if (toolCall.function.name === 'recall_history') {
+      return this.executeRecallHistory(toolCall);
     }
 
     // Route subagent tools to the orchestrator

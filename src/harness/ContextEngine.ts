@@ -54,6 +54,14 @@ import {
   parseCompactionTaskState,
   type TaskStateCounts,
 } from '../shared/compactionTaskState';
+import {
+  appendEvictedMessages,
+  appendSummaryToHistory,
+  formatEvictedHistorySearch,
+  searchEvictedHistory,
+  type EvictedHistoryEntry,
+  type EvictedHistoryLimits,
+} from '../shared/evictedHistory';
 
 // 估算唯一真源在 shared/tokenEstimate（引擎的超时救援与 GUI 预压缩闸门共用）；
 // 这里保留旧导出名，避免两层各自维护一份口径。
@@ -117,6 +125,10 @@ export interface ContextEngineConfig {
    *  trim/compact 落位；同步等待只在没轮到后台的路径（手动压缩等）。
    *  `false` 恢复旧行为（压缩当轮等摘要完成）。 */
   asyncSummary?: boolean;
+  /** P2-3 已驱逐历史只读归档（默认开启）：被移出窗口的消息（以及被 L1
+   *  清空前的工具结果/写入正文、L2 摘要快照）留一份有界副本，供
+   *  recall_history 工具检索；`false` 关闭且不保留任何副本。 */
+  evictedHistory?: false | EvictedHistoryLimits;
 }
 
 export interface ContextCompactionOptions {
@@ -808,6 +820,9 @@ export class ContextEngine {
   private summaryInFlight = false;
   private queuedSummaryEvicted: Message[] = [];
   private summaryPromise?: Promise<void>;
+  /** P2-3：已移出窗口内容的只读归档（内存有界，不落盘）。 */
+  private evictedArchive: EvictedHistoryEntry[] = [];
+  private evictedArchiveSeq = 1;
 
   constructor(config: ContextEngineConfig) {
     this.config = {
@@ -822,6 +837,7 @@ export class ContextEngine {
       onSummaryUsage: config.onSummaryUsage,
       taskState: config.taskState,
       asyncSummary: config.asyncSummary,
+      evictedHistory: config.evictedHistory,
     };
   }
 
@@ -1200,6 +1216,16 @@ export class ContextEngine {
       reclaimedTokens = writeOutcome.reclaimedTokens + outcome.reclaimedTokens;
     }
 
+    // P2-3：L1 清掉的是原始内容（工具结果正文 / 写入正文），占位符里只剩缩略
+    // 信息；在丢弃前把原文归档，模型之后可经 recall_history 取回，不必重跑。
+    if (working !== messages && working.length === messages.length) {
+      const replaced: Message[] = [];
+      for (let index = 0; index < messages.length; index++) {
+        if (working[index] !== messages[index]) replaced.push(messages[index]);
+      }
+      if (replaced.length > 0) this.archiveEvicted(replaced);
+    }
+
     const nonSystem = working.filter(message => message.role !== 'system');
     const currentTokens = this.scaledEstimate([...systemMessages, ...nonSystem]) + toolTokens;
     // Token budget primary (8.1): with one configured, the count window is not
@@ -1368,6 +1394,10 @@ export class ContextEngine {
       }
     }
 
+    // P2-3：被驱逐的消息进只读归档（早就在 L1 归档过的原文不会重复：L1 后的
+    // 占位符再被驱逐时只存占位符本身）。
+    if (evicted.length > 0) this.archiveEvicted(evicted);
+
     // An interrupted checkpoint may contain an incomplete tool call. Never
     // feed that dangling assistant/tool fragment back to a provider.
     const systemTokens = this.scaledEstimate(systemMessages) + toolTokens;
@@ -1451,6 +1481,7 @@ export class ContextEngine {
         summaryUsage = outcome.usage;
         summaryMessage = outcome.message;
         summarized = summaryMessage !== undefined;
+        if (summaryMessage) this.archiveSummary(summaryMessage.content);
         // 记账回调放在 try/catch 之外：观测抛出不能把已成功的摘要拖成失败。
         try {
           this.config.onSummaryUsage?.(summaryUsage);
@@ -1590,7 +1621,10 @@ export class ContextEngine {
         } catch {
           // 观测只是分账，不影响落位。
         }
-        if (outcome.message) this.readySummary = outcome.message;
+        if (outcome.message) {
+          this.readySummary = outcome.message;
+          this.archiveSummary(outcome.message.content);
+        }
         const queued = this.queuedSummaryEvicted.splice(0);
         if (queued.length > 0) {
           current = this.readySummary ? [this.readySummary, ...queued] : queued;
@@ -1603,6 +1637,35 @@ export class ContextEngine {
       this.summaryInFlight = false;
       this.summaryPromise = undefined;
     }
+  }
+
+  private evictedLimits(): EvictedHistoryLimits {
+    return this.config.evictedHistory === false ? {} : (this.config.evictedHistory ?? {});
+  }
+
+  private archiveEvicted(messages: Message[]): void {
+    if (this.config.evictedHistory === false) return;
+    const next = appendEvictedMessages(this.evictedArchive, messages, this.evictedArchiveSeq, this.evictedLimits());
+    this.evictedArchive = next.entries;
+    this.evictedArchiveSeq = next.nextSeq;
+  }
+
+  private archiveSummary(content: string): void {
+    if (this.config.evictedHistory === false) return;
+    const next = appendSummaryToHistory(this.evictedArchive, content, this.evictedArchiveSeq, this.evictedLimits());
+    this.evictedArchive = next.entries;
+    this.evictedArchiveSeq = next.nextSeq;
+  }
+
+  /** P2-3：只读检索已驱逐历史/摘要归档，供 recall_history 工具调用。 */
+  recallEvictedHistory(query: string, options?: { limit?: number; role?: string }): string {
+    if (this.config.evictedHistory === false) {
+      return 'recall_history is disabled in this session (evicted-history archive is off).';
+    }
+    return formatEvictedHistorySearch(
+      searchEvictedHistory(this.evictedArchive, query, options),
+      { query, archiveSize: this.evictedArchive.length },
+    );
   }
 
   private taskStateBudgetTokens(): number | undefined {
