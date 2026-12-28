@@ -25,6 +25,7 @@ import { stripTrailingNoteLines, type ModelNote } from '../shared/modelVoice';
 import { DEDUPE_NOTE, REPEAT_COMMAND_NOTE, REPEAT_READ_NOTE, SESSION_REPEAT_COMMAND_NOTE, SESSION_REPEAT_READ_NOTE, WHOLE_FILE_READ_NOTE } from '../shared/reuseNotes';
 import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProgress';
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
+import { judgeWriteOutputBudget } from '../shared/writeTruncation';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
 import { createReasoningNudgeTracker } from '../shared/reasoningNudge';
 import { estimateMessageTokens } from '../shared/tokenEstimate';
@@ -1788,6 +1789,7 @@ export class AgentLoopEngine {
         const locationRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const broadSearchRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         const reuseRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
+        const writeBudgetRefusedCalls: Array<{ call: (typeof toolCalls)[number]; message: string }> = [];
         for (const call of toolCalls) {
           if (turnQuarantined.has(`${call.function.name}::${call.function.arguments}`)) refusedCalls.push(call);
           else if (turnTruncated && !parsesAsJson(call.function.arguments)) truncatedCalls.push(call);
@@ -1805,9 +1807,15 @@ export class AgentLoopEngine {
               const location = verifyHygiene ? judgeVerificationLocation(call.function.name, call.function.arguments, ctx.workspaceDir) : null;
               if (location?.refuse) locationRefusedCalls.push({ call, message: location.message });
               else {
-                const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
-                if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
-                else executableCalls.push(call);
+                // 输出上限预检：一次写入大到接近本次 output 上限，生成时更容易被
+                // 截在半截（20KB 写文件缺尾判例），先拒并让它用 append 分段。
+                const writeBudget = judgeWriteOutputBudget(call.function.name, call.function.arguments, ctx.maxOutputTokens);
+                if (writeBudget.refuse) writeBudgetRefusedCalls.push({ call, message: writeBudget.message });
+                else {
+                  const repeat = repeatVerify?.judge(call.function.name, call.function.arguments);
+                  if (repeat?.refuse) repeatRefusedCalls.push({ call, message: repeat.message });
+                  else executableCalls.push(call);
+                }
               }
             }
           }
@@ -1983,7 +1991,7 @@ export class AgentLoopEngine {
         // 长篇自检只会白烧时间与 token，余下轮次收紧思考硬顶（本回合有效）。
         if (repeatRefusedCalls.length > 0 || reuseRefusedCalls.length > 0 || broadSearchRefusedCalls.length > 0) reasoningNudge.tightenNextRound();
         // 重复验证硬收口：被拦下的同命令重复验证同样合成拒绝，不进真实执行。
-        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...broadSearchRefusedCalls, ...reuseRefusedCalls]) {
+        for (const { call, message } of [...repeatRefusedCalls, ...locationRefusedCalls, ...broadSearchRefusedCalls, ...reuseRefusedCalls, ...writeBudgetRefusedCalls]) {
           const refusal: ExecutedToolResult = {
             toolCallId: call.id,
             toolName: call.function.name,

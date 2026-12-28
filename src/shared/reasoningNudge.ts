@@ -16,17 +16,18 @@
 
 /** 单轮 reasoning 正文到这个量才提醒（正常编码轮多为 1–5K；2026-12-27
  *  四轮复测：write_file 单步 12.6K 仍在反复推演测试 stub，软提醒提前到 6K）。 */
-const REASONING_NUDGE_CHARS = 6_000;
-/** 首轮规划硬顶：首步要定方案但不必写成小作文；32K 收到 16K（约为正常编码
- *  轮的上限 3–4 倍），单步写文件 12.6K 那类推演不会再完整跑完。 */
-export const PLANNING_REASONING_CAP_CHARS = 16_000;
-/** 执行中后续步骤收紧到 8K（2026-12-27 复测）：正常编码轮 1–5K，8K 仍留
- *  约 2 倍余量；首轮的规划空间不再延续到每一轮工具之后。 */
-export const EXECUTION_REASONING_CAP_CHARS = 8_000;
+const REASONING_NUDGE_CHARS = 5_000;
+/** 首轮规划硬顶：首步要定方案但不必写成小作文；16K 在 4.15.1 四轮复测里
+ *  仍在第 1/3 轮开局触发截断提示（截断本身又打断规划），收紧到 10K——仍是
+ *  正常编码轮 1–5K 上限的约 2 倍余量。 */
+export const PLANNING_REASONING_CAP_CHARS = 10_000;
+/** 执行中后续步骤收紧到 6K（2026-12-28）：正常编码轮 1–5K，6K 只比实测上限
+ *  高一点，足以做完下一步决策；首轮的规划空间不再延续到每一轮工具之后。 */
+export const EXECUTION_REASONING_CAP_CHARS = 6_000;
 /** 被验证守卫拦下后的思考硬顶（2026-12-25 复测判例）：守卫已经给出「别再
  *  重跑、改代码或收尾」的确定性理由，模型却继续在脑内演算测试 stub 的帧
- *  时间（单步 31s）。此时把下一轮思考收紧到 6k 字符，逼它动手或收手。 */
-const GUARD_TIGHTENED_CAP_CHARS = 6_000;
+ *  时间（单步 31s）。此时把下一轮思考收紧到 4k 字符，逼它动手或收手。 */
+const GUARD_TIGHTENED_CAP_CHARS = 4_000;
 
 export interface ReasoningNudgeTracker {
   /** 本轮 THINK 的 reasoning 硬顶（PURE_REASONING_CAP_CHARS 优先；0 = 关）。 */
@@ -44,7 +45,7 @@ export interface ReasoningNudgeTracker {
 /**
  * 思考硬顶（阶段 1）：单轮 reasoning 字符数到这个量就停消费本轮流——不
  * 是劝，是断。appwall 判例单轮烧到 5 万字符还在自检，正文只剩 1.3K；
- * 软提醒（12K 线）只在配平点送达一次，救不了已经在流里烧的这一轮。
+ * 软提醒（5K 线）只在配平点送达一次，救不了已经在流里烧的这一轮。
  * 首轮 16K 给规划留出余量，后续执行轮收到 8K；env
  * `PURE_REASONING_CAP_CHARS` 可覆盖，0 = 关（A/B 对照需要同一代码跑两个臂，
  * 关闸与开闸必须同源，见 stopAtGreenEnabled 判例）。

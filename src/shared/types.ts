@@ -595,6 +595,10 @@ export interface EngineContext {
   /** 工作区根（可选）：验证脚本落点判定用——工作区本身落在临时目录时（判例的
    *  `/private/tmp/we`），工作区内的验证脚本仍算可复现，不算临时脚本。 */
   workspaceDir?: string;
+  /** 单次回复的输出 token 上限（resolvePromptBudget().outputReserveTokens）：
+   *  写入前预检用——一次 write_file 的估算输出顶到上限的安全份额时先拒绝并
+   *  要求分段，避免参数生成到一半被输出上限截断、磁盘留下缺尾文件。 */
+  maxOutputTokens?: number;
   /** 本轮装配时已经跟着请求文本并入 system prompt 的下层约定源（与
    *  workspaceConventions 同一个 source 口径）。引擎把它们从注入里剔掉：
    *  同一份规则一轮只付一次 token，靠两条口子各说一遍等于白花钱。

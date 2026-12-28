@@ -106,9 +106,16 @@ describe('验证命令识别与重复验证守卫', () => {
     expect(third.refuse).toBe(true);
     expect(third.message).toContain('without any code change');
     expect(guard.judge('execute_command', raw).refuse).toBe(true);
-    // 连续拒绝上限到了：放行一次，避免死循环。
+    // 连续拒绝上限到了：放行一次，避免死循环；计数不再清零。
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
-    expect(guard.runCount('node /tmp/verify_dungeon.js')).toBe(0);
+    guard.observe('execute_command', raw);
+    expect(guard.runCount('node /tmp/verify_dungeon.js')).toBe(MAX_IDENTICAL_VERIFICATION_RUNS + 1);
+    // 同一代码状态只放行这一次：再想重跑仍被拒，直到产品文件真的改了。
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    guard.invalidate();
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
   });
 
   it('写入后计数作废：改了代码可以再验', () => {
@@ -495,6 +502,10 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(guard.judge('execute_command', raw).refuse).toBe(true);
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
     guard.noteResult('execute_command', raw, true);
+    // 放行后亲眼看过同一结果；同一输入指纹下再要重跑继续拒，不再轮回放行。
+    expect(guard.judge('execute_command', raw).refuse).toBe(true);
+    guard.noteWrite('write_file', JSON.stringify({ path: 'a.js', content: 'changed' }));
+    expect(guard.judge('execute_command', raw).refuse).toBe(false);
     guard.invalidate();
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
     expect(guard.judge('execute_command', args('ls -la')).refuse).toBe(false);

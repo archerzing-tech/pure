@@ -315,3 +315,10 @@
 
 - **结果**：`totalTurns=131`、`compactions=6`（全部 cache-cold，目标水位 ~40K）、`auxCalls.reflect=3`、`auxUsage.reflect` prompt 7,570 / completion 6,144；`messages.jsonl` 298 条、`session.json`/`events.jsonl` 在回合结束后即时更新（不再停到下一轮），`messages.jsonl` 首条保留 system，第 3 轮正确实现 3 关。
 - **仍有观察**：验证脚本改动不重置守卫后，第 1/3/4 轮各出现 2 次拒绝（模型仍在改测试脚本后尝试重跑，被拒两次后由释放机制放行一次；实际 verify 真跑 4–5 次，非无限循环），第 3 轮最终发现并修复产品真回归（`POINTS_PER_FOOD` 被误删）。16K/8K 思考硬顶在第 1/3 轮开局触发 2 次截断提示；第 2 轮出现多次首字等待 >15s 的「还在等模型开口」提示，对应 WorkBuddy 网关/模型长推理与工具轮间隙，无请求失败或中断事件，回合正常完成。
+
+### 7.17 4.15.2 继续收口：验证放行封顶、思考硬顶再收紧与写入前输出预算闸（2026-12-28）
+
+- **重复验证/复用守卫封顶**：`RepeatVerificationGuard` 与 `VerificationReuseGuard` 的「拒绝两次后放行一次」改为每个代码状态只放行一次，放行时不再把同命令计数清零（旧实现等于每两次拒绝再送一整轮重跑额度，真机单轮因此真跑 4–5 次）；复用守卫放行后保留已通过结论与放行标记，同一输入指纹再要重跑继续拒绝，只有产品文件改动或 `invalidate` 才重开额度。
+- **过度思考硬顶**：`reasoningNudge` 首轮规划 16K→10K、执行轮 8K→6K、验证守卫后单轮 6K→4K、软提醒 6K→5K（4.15.1 四轮复测在第 1/3 轮开局仍触发两次 16K 截断提示；10K 仍是实测正常编码轮 1–5K 的两倍余量）。
+- **`write_file` 缺尾前移拦截**：新增 `judgeWriteOutputBudget` + `EngineContext.maxOutputTokens`（Harness 从 `resolvePromptBudget().outputReserveTokens` 注入）。单次 `write_file`/`edit_file` 参数估算输出超过输出上限的 60% 时在执行前拒掉并给出 `append:true` 分段方案，不再等参数生成到一半被输出上限砍断、磁盘落半截文件；20KB 写文件在 8192 输出上限下会命中，当前 WorkBuddy 配置的 32768 上限按内容体量决定（中文大文件命中、英文代码多放行）。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`（6787 pass / 4 skip / 0 fail，473 files）通过；已用 `PURE_DEPLOY_LOCAL=1 bun run build:gui:mac` 重建并替换 `/Applications/pure.app`、重启 GUI（PID 60585），真机四轮复测待下一轮补。

@@ -3243,6 +3243,30 @@ describe('AgentLoopEngine', () => {
     expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('tests/e2e_dungeon.js');
   });
 
+  it('refuses an oversized write_file before execution and asks for append chunks (2026-12-28)', async () => {
+    const engine = new AgentLoopEngine();
+    const adapter = countingToolAdapter([WRITE_FILE_TOOL]);
+    const args = JSON.stringify({ path: 'game/index.html', content: '中'.repeat(400) });
+    const ctx = baseCtx({
+      llm: parallelRoundsLLM([
+        [{ toolName: 'write_file', toolArgs: args }],
+      ], 'done'),
+      tools: adapter,
+      toolsDefs: [WRITE_FILE_TOOL],
+      maxOutputTokens: 300,
+    });
+
+    const events = await collect(engine.run(
+      { sessionId: 's-write-cap', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
+      ctx,
+    ));
+
+    expect(adapter.executions).toHaveLength(0);
+    const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
+    expect(refusals).toHaveLength(1);
+    expect(String((refusals[0]!.payload as { result: { result: string } }).result.result)).toContain('append:true');
+  });
+
   it('refuses re-running a verification that already passed on the same written inputs (2026-12-24 audit)', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL]);
@@ -4834,7 +4858,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
       stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
         rounds.push([...messages]);
         // 两轮都带回大段 reasoning：处方只该在第一轮的配平点注入一次。
-        yield { type: 'reasoning', content: 'x'.repeat(13_000) };
+        yield { type: 'reasoning', content: 'x'.repeat(8_000) };
         if (round++ < 2) {
           const tc: ToolCall = { id: `call_write_${round}`, index: 0, function: { name: 'write_file', arguments: JSON.stringify({ path: `src/a${round}.ts`, content: 'x' }) } };
           yield { type: 'done', content: '', toolCalls: [tc] };
@@ -4859,7 +4883,7 @@ describe('AgentLoopEngine conventions dedupe against the prompt (2026-11-15)', (
     const completed = events.find(e => e.type === 'Completed')!;
     const notes = completed.payload.messages!.filter(m => m.role === 'user' && m.internal && m.content.includes('Reasoning volume this round'));
     expect(notes).toHaveLength(1);
-    expect(notes[0]!.content).toContain('13,000 characters');
+    expect(notes[0]!.content).toContain('8,000 characters');
     // 与工具结果同一点送达：提醒在它所属的工具结果之后。
     const secondRound = rounds[1]!;
     const toolIdx = secondRound.findIndex(m => m.role === 'tool');

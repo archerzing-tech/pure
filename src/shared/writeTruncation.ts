@@ -7,11 +7,14 @@
 // 配对结果里立刻决定 append 缺失尾部还是重写。
 //
 // 判据宁缺勿滥：误报会让模型忽略这条通道（与 pageBaselineCheck 同口径）。
+// 另有生成前的输出预算闸 judgeWriteOutputBudget：按输出 token 上限拦截过大写入。
 // 只覆盖三类确定性高的形状：
 //   · HTML 文档/脚本/样式标签没有闭合；
 //   · .json 解析失败；
 //   · JS/TS 括号未配平、字符串/注释/模板字面量未闭合，或结尾停在悬空运算符。
 // 解析不了的（例如没有扩展名的文本）一律不报。
+
+import { estimateTextTokens } from './tokenEstimate';
 
 export type WriteTruncationSignal =
   | 'html-unclosed'
@@ -190,4 +193,38 @@ export function detectTruncatedWrite(path: string, content: string): WriteTrunca
   if (/\.json$/i.test(cleanPath)) return jsonSignal(content);
   if (JS_TS_EXT.test(cleanPath)) return scriptSignal(content);
   return null;
+}
+
+
+/** 单次写入调用最多占输出上限的比例：剩余空间要留给推理内容与调用外壳，
+ *  超过就当预检拒绝，避免生成到一半被输出上限砍断（20KB 写文件缺尾判例）。 */
+export const WRITE_OUTPUT_BUDGET_SHARE = 0.6;
+
+export interface WriteOutputBudgetDecision {
+  refuse: boolean;
+  message: string;
+}
+
+/**
+ * 写入前的输出预算闸：`toolName` 是 write_file/edit_file 且参数 JSON 的估算
+ * 输出 token 超过模型单次输出上限的安全份额时，拒绝执行并给出拆段方案。
+ * 为什么在引擎执行前拦：上游按 max_tokens 截断的是参数生成流，客户端拿到
+ * 半截 JSON 只能抢救前缀；与其截断后补救，不如让模型改发 append:true 分段。
+ */
+export function judgeWriteOutputBudget(
+  toolName: string,
+  rawArgs: string | undefined,
+  maxOutputTokens: number | undefined,
+): WriteOutputBudgetDecision {
+  if (!rawArgs || !maxOutputTokens || maxOutputTokens <= 0) return { refuse: false, message: '' };
+  const base = toolName.includes('__') ? toolName.slice(toolName.lastIndexOf('__') + 2) : toolName;
+  if (base !== 'write_file' && base !== 'edit_file') return { refuse: false, message: '' };
+  const estimated = estimateTextTokens(rawArgs);
+  const limit = Math.max(1, Math.floor(maxOutputTokens * WRITE_OUTPUT_BUDGET_SHARE));
+  if (estimated <= limit) return { refuse: false, message: '' };
+  const rawBase = base;
+  return {
+    refuse: true,
+    message: `Refused before execution: this ${rawBase} call is ~${estimated} output tokens (safe limit for one call: ~${limit} of the ${maxOutputTokens}-token output cap). Generating that much in one response can be cut off mid-file and leave a truncated tail on disk. Split the file into smaller chunks: send the first chunk now with ${rawBase}, then add each remaining chunk with write_file append:true (several checks in one file is fine, one chunk per call), or for an existing file use edit_file for only the changed region.`,
+  };
 }

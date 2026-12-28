@@ -603,6 +603,9 @@ export class Harness {
       // 下层约定：引擎把本批读过的文件路径交给宿主，宿主回该目录链的规则。
       workspaceConventions: this.config.workspaceConventions,
       workspaceDir: this.config.projectPath || undefined,
+      maxOutputTokens: this.config.promptBudget
+        ? resolvePromptBudget(this.config.promptBudget).outputReserveTokens
+        : undefined,
       conventionsPreloaded: this.config.conventionsPreloaded,
       conventionsDelivered: this.config.conventionsDelivered,
       // 跨回合命令复用：宿主账本（灰度开关已在宿主侧过滤）。

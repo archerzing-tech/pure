@@ -827,6 +827,9 @@ export function createVerificationReuseGuard(
   const writes = new Map<string, string>();
   const passed = new Map<string, VerificationOutcome>();
   const refusals = new Map<string, number>();
+  // 每个「命令 + 输入指纹」只放行一次：放行后模型若又反复要跑同一验证，
+  // 继续拒绝而不是每两次拒绝再放一次的无限循环。
+  const released = new Map<string, string>();
 
   const fingerprint = (): string =>
     hashVerificationInputs([...writes.entries()].map(([path, content]) => ({ path, content })));
@@ -850,16 +853,25 @@ export function createVerificationReuseGuard(
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
       if (!command) return { refuse: false, message: '' };
       const previous = passed.get(command);
-      if (!previous || !shouldReuseVerification(previous, fingerprint())) return { refuse: false, message: '' };
+      const fp = fingerprint();
+      if (!previous || !shouldReuseVerification(previous, fp)) return { refuse: false, message: '' };
+      const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
+      if (released.get(command) === fp) {
+        // 放行一次已经亲眼看过同一结果；这版代码再要跑就明确拒绝，只认产品改动。
+        return {
+          refuse: true,
+          message: `Refused: \`${shown}\` already ran once on this exact code — same input, same result. Do not re-run it again; change the product files first, or stop calling tools and report what you have.`,
+        };
+      }
       const refused = refusals.get(command) ?? 0;
       if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
-        // 模型坚持要跑：放行一次并清掉复用记录，让它亲眼看到同一结果，避免拒绝循环。
+        // 模型坚持要跑：放行一次，让它亲眼看到同一结果，避免拒绝死锁；但
+        // 保留「已通过」与放行标记，防止下一次又轮回一遍。
+        released.set(command, fp);
         refusals.delete(command);
-        passed.delete(command);
         return { refuse: false, message: '' };
       }
       refusals.set(command, refused + 1);
-      const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command;
       return {
         refuse: true,
         message: `Refused: \`${shown}\` already passed on this exact code and no files were written or edited since — it will produce the same result. Reuse that passing result. If something still needs fixing, save the change to the workspace first; otherwise stop calling tools and hand the work over with what you have.`,
@@ -885,6 +897,7 @@ export function createVerificationReuseGuard(
       passed.clear();
       writes.clear();
       refusals.clear();
+      released.clear();
     },
     hasPassed(command) {
       const invocations = verificationInvocationSignatures(command, '', () => false);
@@ -917,6 +930,10 @@ export function createRepeatVerificationGuard(
 ): RepeatVerificationGuard {
   const runs = new Map<string, number>();
   const refusals = new Map<string, number>();
+  // 同一签名组合在本次代码状态下只放行一次；放行后计数不再归零，模型再坚持
+  // 也只会被拒（除非产品文件真的变了，invalidate 清空）。旧实现放行时清零计数，
+  // 相当于每拒绝两次就再送一整轮可重跑额度——真机单轮因此真跑了 4–5 次。
+  const released = new Set<string>();
 
   const guardedInvocations = (toolName: string, rawArgs: string | undefined): string[] =>
     verificationInvocationsOf(toolName, rawArgs, isProjectVerification);
@@ -942,14 +959,21 @@ export function createRepeatVerificationGuard(
         }
       }
       if (!over) return { refuse: false, message: '' };
+      const shown = over.sig.length > 160 ? `${over.sig.slice(0, 157)}…` : over.sig;
+      if (released.has(key)) {
+        return {
+          refuse: true,
+          message: `Refused: \`${shown}\` already ran ${Math.max(over.count, maxRuns)} times this turn without any product file change, and its one extra run was already allowed — repeating it cannot produce a different result. Change the product files first, or stop calling tools and report what you have.`,
+        };
+      }
       const refused = refusals.get(key) ?? 0;
       if (refused >= MAX_REFUSALS_BEFORE_RELEASE) {
-        for (const sig of counts.keys()) runs.set(sig, 0);
+        // 放行一次并记住：计数不清零，之后同一代码状态不再给额外重跑额度。
+        released.add(key);
         refusals.set(key, 0);
         return { refuse: false, message: '' };
       }
       refusals.set(key, refused + 1);
-      const shown = over.sig.length > 160 ? `${over.sig.slice(0, 157)}…` : over.sig;
       const batchNote = over.batch > 1
         ? `This single command asks to run it ${over.batch} times at once. `
         : '';
@@ -966,6 +990,7 @@ export function createRepeatVerificationGuard(
     invalidate() {
       runs.clear();
       refusals.clear();
+      released.clear();
     },
     runCount(command) {
       const signatures = verificationInvocationSignatures(command, '', isProjectVerification);
