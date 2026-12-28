@@ -26,7 +26,7 @@
 |---|---|---|---|
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
-| P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 进行中（P2-1 已落） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
+| P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 进行中（P2-1/P2-2 已落） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
 | P3 | 功能面收敛：重资产外置、工具入口合并 | 未开始 | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
@@ -78,7 +78,10 @@
   - `formatCompactionTaskState` 输出 `Task state (deterministic; facts from tool calls/results, not an LLM summary)` internal system 块，独立预算 `TASK_STATE_BUDGET_TOKENS=1200`（条目级裁剪，宁缺勿超），`parseCompactionTaskState` 支持跨压缩解析续存；块只保留一份、不叠加。
   - `ContextEngine` 在驱逐路径与 L1-only 路径都注入（`ContextEngineConfig.taskState:false` 可关、`budgetTokens` 可覆写），结果带 `taskState` 条目计数与自身 token；L3 回填里旧的「Already-run commands」收执移除，由结构化状态统一维护。
   - 验收：单测覆盖折算/合并/预算裁剪/解析往返与两类压缩路径注入（`compactionTaskState.test.ts`、`ContextEngine.test.ts`）。
-- **P2-2 摘要异步化**：压缩轮不阻塞主线流式响应（或先走 L1 确定性裁剪、摘要后台落位后下轮生效）。
+- **P2-2 摘要异步化（已落，2026-12-28）**：
+  - `ContextEngine.compactBeforeSend` 默认 `deferSummary:true`（`ContextEngineConfig.asyncSummary:false` 恢复同步）：发送前主动压缩当轮只做 L1/L3/结构化任务状态等确定性工作，L2 摘要放后台生成；结果缓存为 `readySummary`，下一次 `trim`/`compact` 作为最新摘要块落位；`onSummaryUsage` 仍在后台完成后回调一次，`summaryPending:true` 如实标记当轮未等摘要。
+  - 后台摘要串行队列（同一引擎不并发多次摘要；在飞时新驱逐段排队，下一轮输入带上前一份结果），失败/超时静默丢弃不阻塞；手动 `/compact` 等直接 `compact()` 路径保持同步等待。
+  - 验收：单测覆盖「未 resolve 即返回 + 下轮落位」「`asyncSummary:false` 同步等待」（`ContextEngine.test.ts`、`HarnessContextMode.test.ts`）。
 - **P2-3 已驱逐历史回取**：为模型提供只读检索已驱逐历史/摘要索引的通道，避免关键细节丢失后重跑。
 - **P2-4 thrash 保护与水位旋钮**：连续压缩无收益时停下并如实披露；有效窗口水位支持显式配置（默认维持 96k 观察）。
 - **P2-5 记忆复注收紧**：压缩后 `<session_memory>` 复注按精简摘要或锚点恢复，不允许整块 7K 反复重注（W-1）。
@@ -110,6 +113,7 @@
 - 2026-12-28：P1-4 落地（chat 档 `<switch_to_task/>` 升级标记 + 流式过滤器 + GUI/CLI 任务档自动重跑，观测 reason `chat-escalation`；chat 档仍零工具）。验证：`bun run typecheck`、`bun run lint:conventions`、`bun run check:worker`、contextMode / contextModePrompt / contextModeWiring / HarnessContextMode / promptLayers 定向测试。
 - P1 阶段完成；进入 P2（P2-1 先行）。
 - 2026-12-28：P2-1 落地（结构化任务状态块：改动文件/通过·失败命令/错误原文/未决问题，独立 1200 token 预算，跨压缩续存；L3 去掉重复的命令收执）。验证：`bun run typecheck`、`bun run lint:conventions`、`compactionTaskState.test.ts`、`ContextEngine.test.ts`、`Harness*` 与 compaction/engineHost 定向测试。
+- 2026-12-28：P2-2 落地（发送前压缩摘要后台化：`compactBeforeSend` 默认不等 L2 摘要，`readySummary` 下轮落位，后台串行队列与 `summaryPending` 标记，`asyncSummary:false` 回退同步）。验证：`bun run typecheck`、`bun run lint:conventions`、`ContextEngine.test.ts`、`HarnessContextMode.test.ts`、`compactionAuxUsage.test.ts`、`defaultHarnessConfig.test.ts`。
 
 ## 五、回退与风险
 

@@ -223,10 +223,13 @@ describe('Harness 智能上下文档位', () => {
     const schedule = capped.suggestCompaction(messages);
     expect(schedule.action).toBe('compact-now');
     const compacted = await capped.compactBeforeSend(messages, schedule);
-    expect(compacted.summarized).toBe(true);
+    // P2-2 起发送前压缩默认把 L2 摘要放后台：当轮不阻塞，下轮落位。
+    expect(compacted.summaryPending).toBe(true);
     expect(compacted.evictedMessages).toBeGreaterThan(0);
-    expect(compacted.messages.some(m => m.content?.includes('SUMMARY OF EVICTED WORK'))).toBe(true);
     expect(compacted.estimatedTokens).toBeLessThanOrEqual(96_000);
+    await capped.waitForPendingSummary();
+    const next = await capped.trim(compacted.messages);
+    expect(next.some(m => m.content?.includes('SUMMARY OF EVICTED WORK'))).toBe(true);
   });
 
   it('agent_run 记录本回合档位与判定 reason（CLI setContextModeReason 路径）', async () => {

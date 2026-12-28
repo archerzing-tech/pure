@@ -112,6 +112,11 @@ export interface ContextEngineConfig {
   /** P2-1 结构化任务状态注入（默认开启）。`false` 关闭；budgetTokens 覆写
    *  默认独立预算（默认 1200，不挤占 L2 摘要与 L3 回填）。 */
   taskState?: false | { budgetTokens?: number };
+  /** P2-2 摘要异步化（默认开启）：发送前主动压缩（compactBeforeSend）当轮只做
+   *  L1/L3/任务状态等确定性工作，L2 摘要放后台生成，完成后在下一次
+   *  trim/compact 落位；同步等待只在没轮到后台的路径（手动压缩等）。
+   *  `false` 恢复旧行为（压缩当轮等摘要完成）。 */
+  asyncSummary?: boolean;
 }
 
 export interface ContextCompactionOptions {
@@ -148,6 +153,9 @@ export interface ContextCompactionOptions {
    *  首块连撞两次 3 分钟的真机判例就是这个形状。给了它就同时成为 L1 的回收
    *  目标与驱逐后的保留上限。 */
   shrinkToTokens?: number;
+  /** P2-2：把 L2 摘要放后台生成，本次压缩不等待。摘要结果缓存在引擎里，
+   *  下一次 trim/compact 时作为最新摘要块注入。 */
+  deferSummary?: boolean;
 }
 
 export interface ContextCompactionResult {
@@ -176,6 +184,8 @@ export interface ContextCompactionResult {
   summaryUsage?: TokenUsage;
   /** P2-1 本次注入的结构化任务状态条目计数与自身 token；未注入时缺省。 */
   taskState?: TaskStateCounts;
+  /** P2-2 本次压缩把 L2 摘要放到了后台（尚未完成），下一次调用落位。 */
+  summaryPending?: boolean;
 }
 
 interface MessageGroup {
@@ -792,6 +802,12 @@ export class ContextEngine {
    *  configureBudget 若来自 provider 反推的真实上限，也必须在封顶内落地——
    *  否则一次 context 错误会把封顶悄悄抬回 1M，长历史再次全量重发。 */
   private maxTokensCap?: number;
+  /** P2-2：后台完成但尚未落位的 L2 摘要块。 */
+  private readySummary?: Message;
+  /** P2-2：后台摘要是否在飞；在飞时新驱逐段排队，不并发多个摘要调用。 */
+  private summaryInFlight = false;
+  private queuedSummaryEvicted: Message[] = [];
+  private summaryPromise?: Promise<void>;
 
   constructor(config: ContextEngineConfig) {
     this.config = {
@@ -805,6 +821,7 @@ export class ContextEngine {
       cacheWindowKey: config.cacheWindowKey,
       onSummaryUsage: config.onSummaryUsage,
       taskState: config.taskState,
+      asyncSummary: config.asyncSummary,
     };
   }
 
@@ -822,15 +839,33 @@ export class ContextEngine {
    *  执行器再折回 85/70 会在小窗口把「硬线已到」重算成「还没到软线」。只
    *  有 max 未知（triggerTokens = 0）时才退回旧口径。 */
   async compactBeforeSend(messages: Message[], schedule?: CompactionSchedule): Promise<ContextCompactionResult> {
+    // P2-2：发送前主动压缩是主线上的卡点，摘要放后台；确定性层（L1/L3/任务
+    // 状态）当轮照常生效，摘要下次 trim/compact 落位。
+    const deferSummary = this.config.asyncSummary !== false;
     if (schedule && schedule.triggerTokens > 0 && schedule.targetTokens > 0) {
       return this.compact(messages, {
         softTokens: { trigger: schedule.triggerTokens, target: schedule.targetTokens },
         targetDriven: schedule.reason === 'cache-cold',
+        deferSummary,
       });
     }
     return this.compact(messages, {
       soft: { trigger: PROACTIVE_COMPACT_TRIGGER, target: PROACTIVE_COMPACT_TARGET },
+      deferSummary,
     });
+  }
+
+  /** 等后台摘要全部落位（测试/收尾用）。 */
+  async waitForPendingSummary(): Promise<void> {
+    while (this.summaryPromise) {
+      await this.summaryPromise;
+    }
+  }
+
+  private takeReadySummary(): Message | undefined {
+    const ready = this.readySummary;
+    this.readySummary = undefined;
+    return ready;
   }
 
   getLastCompactionResult(): ContextCompactionResult | undefined {
@@ -1044,7 +1079,10 @@ export class ContextEngine {
         && !(taskStateEnabled && this.isTaskStateMessage(message)),
     );
     const priorSummaries = allSystemMessages.filter(message => this.isCompactionSummary(message));
-    const priorSummary = priorSummaries.at(-1);
+    // P2-2：上一轮后台摘要若已完成，本轮先落位为最新摘要块（替代旧摘要）。
+    const readySummary = this.takeReadySummary();
+    const priorSummary = readySummary ?? priorSummaries.at(-1);
+    const readySummaryApplied = readySummary !== undefined;
     const priorRehydration = allSystemMessages.filter(message => this.isRehydrationMessage(message)).at(-1);
     const priorTaskStateMessage = allSystemMessages.filter(message => this.isTaskStateMessage(message)).at(-1);
     const priorTaskState = priorTaskStateMessage ? parseCompactionTaskState(priorTaskStateMessage.content) : undefined;
@@ -1231,17 +1269,19 @@ export class ContextEngine {
       const earlyTokens = currentTokens
         + (earlyRehydration ? blockTokens : 0)
         + (earlyTaskStateMessage ? this.scaledEstimate([earlyTaskStateMessage]) : 0);
+      const earlyWithState = earlyRehydration || earlyTaskStateMessage || readySummaryApplied;
+      const earlyMessages = earlyWithState
+        ? [
+            ...baseSystemMessages,
+            ...(priorSummary ? [priorSummary] : []),
+            ...(earlyTaskStateMessage ? [earlyTaskStateMessage] : priorTaskStateMessage ? [priorTaskStateMessage] : []),
+            ...(earlyRehydration ? [earlyRehydration.message] : []),
+            ...nonSystem,
+          ]
+        : earlyCompacted ? working : messages;
       return this.remember({
-        messages: earlyRehydration || earlyTaskStateMessage
-          ? [
-              ...baseSystemMessages,
-              ...(priorSummary ? [priorSummary] : []),
-              ...(earlyTaskStateMessage ? [earlyTaskStateMessage] : priorTaskStateMessage ? [priorTaskStateMessage] : []),
-              ...(earlyRehydration ? [earlyRehydration.message] : []),
-              ...nonSystem,
-            ]
-          : earlyCompacted ? working : messages,
-        compacted: microcompactedToolResults > 0 || microcompactedWriteBodies > 0,
+        messages: earlyMessages,
+        compacted: earlyCompacted || readySummaryApplied,
         summarized: false,
         summaryUnavailable: false,
         evictedMessages: 0,
@@ -1398,43 +1438,25 @@ export class ContextEngine {
     // not worth a call.
     let summaryMessage: Message | undefined;
     let summarized = false;
+    let summaryPending = false;
     let summaryUsage: TokenUsage | undefined;
     if (!options.skipSummary && this.config.llm && evictedRetainableMessages > 0) {
-      try {
-        const summaryInput = priorSummary ? [priorSummary, ...evicted] : evicted;
-        const summaryPrompt = `Summarize the key information from this conversation. Include decisions made, code patterns discussed, file paths mentioned, user preferences, and unresolved work. Also record actions that already completed successfully — files written, commits made, branches/tags pushed, releases published, and tests/commands that passed — with exact identifiers (commit SHA, tag, release URL, command) so they are not repeated. Do not invent facts. Quote exact file paths and identifiers verbatim.\\n\\n${summaryInput.map(message => `${message.role}: ${summarizeExcerpt(message)}`).join('\\n')}`;
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const summaryPromise = this.config.llm.complete([{ role: 'user', content: summaryPrompt }], [], controller.signal);
-        const summary = await Promise.race([
-          summaryPromise,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              controller.abort();
-              reject(new Error(`conversation summary timed out after ${SUMMARY_TIMEOUT_MS}ms`));
-            }, SUMMARY_TIMEOUT_MS);
-          }),
-        ]).finally(() => {
-          if (timer !== undefined) clearTimeout(timer);
-        });
-        summaryUsage = summary.usage;
-        summaryMessage = {
-          role: 'system',
-          // 压缩产物不是稳定前缀（2026-12-02 A-P4）：标 internal，让适配器
-          // 把缓存断点留在基础 system 段末尾。之前它和基础 system 拼成一块，
-          // 每次压缩都改写整块 → system+tools 缓存全作废。
-          internal: true,
-          content: `Earlier conversation summary: ${String(summary.content)}`,
-        };
-        summarized = true;
-      } catch {
-        // A failed summary must never prevent the bounded recent window.
-      }
-      // 记账回调放在 try/catch 之外：观测抛出不能把已成功的摘要拖成失败。
-      try {
-        this.config.onSummaryUsage?.(summaryUsage);
-      } catch {
-        // 观测只是分账，不影响压缩结果。
+      const summaryInput = priorSummary ? [priorSummary, ...evicted] : evicted;
+      if (options.deferSummary === true) {
+        // P2-2：不阻塞主线，摘要后台生成；调用失败/超时静默丢弃（下次驱逐再补）。
+        this.scheduleBackgroundSummary(summaryInput);
+        summaryPending = true;
+      } else {
+        const outcome = await this.runSummary(summaryInput);
+        summaryUsage = outcome.usage;
+        summaryMessage = outcome.message;
+        summarized = summaryMessage !== undefined;
+        // 记账回调放在 try/catch 之外：观测抛出不能把已成功的摘要拖成失败。
+        try {
+          this.config.onSummaryUsage?.(summaryUsage);
+        } catch {
+          // 观测只是分账，不影响压缩结果。
+        }
       }
     }
 
@@ -1488,8 +1510,8 @@ export class ContextEngine {
     else if (priorRehydration) ordered.push(priorRehydration);
     ordered.push(...retained);
 
-    // skipSummary is a deliberate skip, not an outage — report it honestly.
-    const summaryUnavailable = evictedRetainableMessages > 0 && !summarized && !options.skipSummary;
+    // skipSummary / 后台摘要都是刻意推迟，不是故障——只有既没调也没跳才算不可用。
+    const summaryUnavailable = evictedRetainableMessages > 0 && !summarized && !summaryPending && !options.skipSummary;
     const estimatedTokens = this.scaledEstimate(ordered) + toolTokens;
 
     return this.remember({
@@ -1509,7 +1531,78 @@ export class ContextEngine {
       netSavedTokens: preTokens - estimatedTokens,
       ...(summaryUsage ? { summaryUsage } : {}),
       ...(taskStateMessage ? { taskState: taskStateMessage.counts } : {}),
+      ...(summaryPending ? { summaryPending } : {}),
     });
+  }
+
+  /** 调一次 L2 摘要（带超时）。失败返回空对象，不抛。 */
+  private async runSummary(summaryInput: Message[]): Promise<{ message?: Message; usage?: TokenUsage }> {
+    if (!this.config.llm) return {};
+    try {
+      const summaryPrompt = `Summarize the key information from this conversation. Include decisions made, code patterns discussed, file paths mentioned, user preferences, and unresolved work. Also record actions that already completed successfully — files written, commits made, branches/tags pushed, releases published, and tests/commands that passed — with exact identifiers (commit SHA, tag, release URL, command) so they are not repeated. Do not invent facts. Quote exact file paths and identifiers verbatim.\\n\\n${summaryInput.map(message => `${message.role}: ${summarizeExcerpt(message)}`).join('\\n')}`;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const summaryPromise = this.config.llm.complete([{ role: 'user', content: summaryPrompt }], [], controller.signal);
+      const summary = await Promise.race([
+        summaryPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`conversation summary timed out after ${SUMMARY_TIMEOUT_MS}ms`));
+          }, SUMMARY_TIMEOUT_MS);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      return {
+        message: {
+          role: 'system',
+          // 压缩产物不是稳定前缀（2026-12-02 A-P4）：标 internal，让适配器
+          // 把缓存断点留在基础 system 段末尾。之前它和基础 system 拼成一块，
+          // 每次压缩都改写整块 → system+tools 缓存全作废。
+          internal: true,
+          content: `Earlier conversation summary: ${String(summary.content)}`,
+        },
+        usage: summary.usage,
+      };
+    } catch {
+      // A failed summary must never prevent the bounded recent window.
+      return {};
+    }
+  }
+
+  private scheduleBackgroundSummary(evictedInput: Message[]): void {
+    if (this.summaryInFlight) {
+      this.queuedSummaryEvicted.push(...evictedInput);
+      return;
+    }
+    this.summaryInFlight = true;
+    this.summaryPromise = this.drainBackgroundSummary(evictedInput);
+  }
+
+  private async drainBackgroundSummary(firstInput: Message[]): Promise<void> {
+    let current: Message[] | undefined = firstInput;
+    try {
+      while (current) {
+        const outcome = await this.runSummary(current);
+        try {
+          this.config.onSummaryUsage?.(outcome.usage);
+        } catch {
+          // 观测只是分账，不影响落位。
+        }
+        if (outcome.message) this.readySummary = outcome.message;
+        const queued = this.queuedSummaryEvicted.splice(0);
+        if (queued.length > 0) {
+          current = this.readySummary ? [this.readySummary, ...queued] : queued;
+          this.readySummary = undefined;
+        } else {
+          current = undefined;
+        }
+      }
+    } finally {
+      this.summaryInFlight = false;
+      this.summaryPromise = undefined;
+    }
   }
 
   private taskStateBudgetTokens(): number | undefined {

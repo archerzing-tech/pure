@@ -2,7 +2,7 @@
 
 import { describe, it, expect } from 'bun:test';
 import { ContextEngine, DEFAULT_IMAGE_TOKEN_ESTIMATE, collectModifiedFilePaths, collectTouchedFilePaths, buildRehydrationMessage, estimateImageTokens, estimateTokens, microcompactWriteBodies } from '../ContextEngine';
-import type { Message } from '../../shared/types';
+import type { LLMAdapter, Message } from '../../shared/types';
 import { DEFAULT_CACHE_WINDOW_CONFIG, planCompaction, takeCacheWindowDisclosure } from '../../shared/cacheWindow';
 
 function makeMsgs(count: number, prefix = 'msg'): Message[] {
@@ -724,6 +724,60 @@ describe('ContextEngine', () => {
     expect(blocks2).toHaveLength(1);
     expect(blocks2[0]!.content).toContain('src/a.ts');
     expect(blocks2[0]!.content).toContain('`bun test`');
+  });
+
+  it('P2-2 defers the L2 summary off the critical path and applies it on the next call', async () => {
+    let resolveSummary!: (value: { content: string }) => void;
+    const llm = {
+      complete: () => new Promise<{ content: string }>((resolve) => { resolveSummary = resolve; }),
+    } as unknown as LLMAdapter;
+    const usages: unknown[] = [];
+    const engine = new ContextEngine({
+      maxMessages: 3,
+      llm,
+      rehydration: false,
+      onSummaryUsage: (usage) => usages.push(usage),
+    });
+    const msgs: Message[] = [
+      ...pair('p1'), ...pair('p2'), ...pair('p3'), ...pair('p4'),
+    ];
+    const started = Date.now();
+    const result = await engine.compact(msgs, { force: true, deferSummary: true });
+    // 摘要还没 resolve，压缩已经返回（主线不被 60s 摘要拖住）。
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.summaryPending).toBe(true);
+    expect(result.summarized).toBe(false);
+    expect(result.evictedMessages).toBeGreaterThan(0);
+    expect(result.messages.some(m => m.content?.startsWith('Earlier conversation summary:'))).toBe(false);
+
+    resolveSummary({ content: 'BACKGROUND SUMMARY' });
+    await engine.waitForPendingSummary();
+    expect(usages).toHaveLength(1);
+    const next = await engine.trim(result.messages);
+    expect(next.some(m => m.content === 'Earlier conversation summary: BACKGROUND SUMMARY')).toBe(true);
+  });
+
+  it('P2-2 compactBeforeSend is async by default and asyncSummary:false keeps the old wait', async () => {
+    const history: Message[] = [];
+    for (let i = 0; i < 12; i++) history.push({ role: 'assistant', content: `step ${i}: ${'工'.repeat(600)}` });
+    history.push({ role: 'user', content: '继续下一步' });
+    let summaryCalls = 0;
+    const llm = {
+      complete: async () => { summaryCalls++; return { content: 'SYNC OR ASYNC SUMMARY' }; },
+    } as unknown as LLMAdapter;
+
+    const asyncEngine = new ContextEngine({ maxMessages: 1000, maxTokens: 3_000, llm, rehydration: false });
+    const asyncResult = await asyncEngine.compactBeforeSend(history, { triggerTokens: 2_000, targetTokens: 1_500, reason: 'hard-line', disclosure: '', action: 'compact-now' } as never);
+    expect(asyncResult.summaryPending).toBe(true);
+    expect(summaryCalls).toBe(1);
+    await asyncEngine.waitForPendingSummary();
+    expect(asyncEngine.getLastCompactionResult()).toBeDefined();
+
+    const syncEngine = new ContextEngine({ maxMessages: 1000, maxTokens: 3_000, llm, rehydration: false, asyncSummary: false });
+    const syncResult = await syncEngine.compactBeforeSend(history, { triggerTokens: 2_000, targetTokens: 1_500, reason: 'hard-line', disclosure: '', action: 'compact-now' } as never);
+    expect(syncResult.summarized).toBe(true);
+    expect(syncResult.summaryPending).toBeUndefined();
+    expect(syncResult.messages.some(m => m.content?.includes('SYNC OR ASYNC SUMMARY'))).toBe(true);
   });
 
   it('injects the task state block on the L1-only path and can be disabled', async () => {
