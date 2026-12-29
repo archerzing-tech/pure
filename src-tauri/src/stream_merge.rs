@@ -191,8 +191,8 @@ pub(crate) struct StreamLineSplitter {
 /// One streamed chunk: `progress` marks a lone-`\r` redraw (the GUI replaces its
 /// last progress line) vs a normal `\n`-terminated line (the GUI appends).
 pub(crate) struct StreamLine {
-    line: String,
-    progress: bool,
+    pub(crate) line: String,
+    pub(crate) progress: bool,
 }
 
 pub(crate) fn trim_trailing_ws(slice: &[u8]) -> &[u8] {
@@ -207,12 +207,12 @@ pub(crate) fn trim_trailing_ws(slice: &[u8]) -> &[u8] {
 }
 
 impl StreamLineSplitter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { pending: Vec::new() }
     }
 
     /// Feed freshly-read bytes; returns the complete chunks they produced.
-    fn push(&mut self, bytes: &[u8]) -> Vec<StreamLine> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<StreamLine> {
         self.pending.extend_from_slice(bytes);
         let mut out = Vec::new();
         let len = self.pending.len();
@@ -279,7 +279,7 @@ impl StreamLineSplitter {
 
     /// Flush whatever is still buffered when the stream ends — a final line
     /// with no trailing newline — or nothing.
-    fn finish(&mut self) -> Vec<StreamLine> {
+    pub(crate) fn finish(&mut self) -> Vec<StreamLine> {
         if self.pending.is_empty() {
             return Vec::new();
         }
@@ -408,13 +408,13 @@ pub(crate) struct StreamClixmlFilter {
 }
 
 impl StreamClixmlFilter {
-    fn new(stderr: bool) -> Self {
+    pub(crate) fn new(stderr: bool) -> Self {
         #[cfg(not(windows))]
         let stderr = false;
         Self { stderr, pending: None }
     }
 
-    fn feed(&mut self, chunks: Vec<StreamLine>) -> Vec<StreamLine> {
+    pub(crate) fn feed(&mut self, chunks: Vec<StreamLine>) -> Vec<StreamLine> {
         if !self.stderr {
             return chunks;
         }
@@ -456,7 +456,7 @@ impl StreamClixmlFilter {
         out
     }
 
-    fn flush(&mut self) -> Vec<StreamLine> {
+    pub(crate) fn flush(&mut self) -> Vec<StreamLine> {
         match self.pending.take() {
             Some(buf) => clixml_lines(unwrap_clixml_if_windows(buf)),
             None => Vec::new(),
