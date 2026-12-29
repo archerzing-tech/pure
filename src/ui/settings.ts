@@ -9,6 +9,7 @@ import { fetchAndDisplayVersion, checkForUpdatesManual } from './updater';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { escapeHtml } from '../shared/html';
 import { t, updateLanguage, applyTranslations, type Language as I18nLanguage } from '../shared/i18n';
+import { setRichPresentationPreference, richPresentationEnabled } from '../shared/presentationPack';
 import { approveToolCorrection, buildToolNoteAppliedRecord, scanToolCorrections } from '../adapter/memory/toolCorrections';
 import { confirmedDraftEntry, isDraftEntry } from '../adapter/memory/correctionDrafts';
 import { isTauriRuntime, loadTauriCore } from '../shared/tauri';
@@ -236,6 +237,9 @@ export class SettingsPanel {
   private autoSaveTimer: ReturnType<typeof setTimeout> | undefined;
   /** Reset timer for the connectivity-verify button's ✓ / ✗ flash. */
   private testConnResetTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 本次设置面板打开期间已确认最新的技能：更新成功后把更新按钮换成「已是最新」徽标。 */
+  private appSkillsUpToDate = new Set<string>();
+  private hubSkillsUpToDate = new Set<string>();
 
   /** Current workspace path, injected by main.ts (the panel must not import
    *  chat.ts). Powers the project-local skills inventory on the Skills page. */
@@ -262,6 +266,9 @@ export class SettingsPanel {
     if (this.visible) return;
     this.focusBeforeOpen = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.visible = true;
+    // 重新打开面板允许再次检查更新；本次打开期间已更新过的技能不重复显示更新按钮。
+    this.appSkillsUpToDate.clear();
+    this.hubSkillsUpToDate.clear();
     const settingsView = document.getElementById('settings-view')!;
     const chatView = document.getElementById('chat-view')!;
     const toggleBtn = document.getElementById('sidebar-toggle')!;
@@ -569,15 +576,20 @@ export class SettingsPanel {
             <div class="hub-group-title">${escapeHtml(g.title)}</div>
             ${g.description ? `<div class="hub-group-desc">${escapeHtml(g.description)}</div>` : ''}
             <div class="hub-group-skills">
-              ${g.skills.map(s => `
+              ${g.skills.map(s => {
+                const upToDate = installed.has(s.name) && this.hubSkillsUpToDate.has(s.name);
+                return `
                 <div class="skill-card hub-skill-card" data-repo="${escapeHtml(repo)}" data-skill="${escapeHtml(s.name)}">
                   <div class="skill-card-header">
                     <span class="skill-name">${escapeHtml(s.name)}</span>
                     ${installed.has(s.name) ? `<span class="hub-badge hub-badge-installed" data-i18n="hub.installedBadge">已安装</span>` : ''}
                   </div>
                   <p class="skill-desc">${escapeHtml(s.description || '')}</p>
-                  <button class="hub-install-btn" data-repo="${escapeHtml(repo)}" data-skill="${escapeHtml(s.name)}" data-i18n="${installed.has(s.name) ? 'hub.update' : 'hub.install'}">${installed.has(s.name) ? '更新' : '安装'}</button>
-                </div>`).join('')}
+                  ${upToDate
+                    ? `<span class="skill-updated-badge" data-i18n="skills.upToDateBadge">${escapeHtml(t('skills.upToDateBadge'))}</span>`
+                    : `<button class="hub-install-btn" data-repo="${escapeHtml(repo)}" data-skill="${escapeHtml(s.name)}" data-i18n="${installed.has(s.name) ? 'hub.update' : 'hub.install'}">${installed.has(s.name) ? '更新' : '安装'}</button>`}
+                </div>`;
+              }).join('')}
             </div>
           </div>`).join('');
         applyTranslations();
@@ -601,6 +613,8 @@ export class SettingsPanel {
       const skill = btn.dataset.skill;
       if (!repo || !skill) return;
       btn.disabled = true;
+      btn.classList.add('is-loading');
+      btn.setAttribute('data-i18n', 'hub.installing');
       btn.textContent = t('hub.installing');
       try {
         const mirrorCfg = loadConfig() ?? defaults();
@@ -622,8 +636,8 @@ export class SettingsPanel {
         const idx = skills.findIndex(s => s.name === skill);
         if (idx >= 0 && skills[idx].hash && skills[idx].hash === hash) {
           setHubStatus(t('hub.upToDate').replace('{s}', skill));
-          btn.setAttribute('data-i18n', 'hub.update');
-          btn.textContent = t('hub.update');
+          this.hubSkillsUpToDate.add(skill);
+          btn.outerHTML = `<span class="skill-updated-badge" data-i18n="skills.upToDateBadge">${escapeHtml(t('skills.upToDateBadge'))}</span>`;
           return;
         }
         const summary = { name: skill, description: split.description ?? '', hasDescription: !!split.description };
@@ -653,19 +667,23 @@ export class SettingsPanel {
             `<span class="hub-badge hub-badge-installed" data-i18n="hub.installedBadge">已安装</span>`);
           applyTranslations();
         }
+        this.hubSkillsUpToDate.add(skill);
         if (cardBtn) {
-          cardBtn.setAttribute('data-i18n', 'hub.update');
-          cardBtn.textContent = t('hub.update');
+          cardBtn.outerHTML = `<span class="skill-updated-badge" data-i18n="skills.upToDateBadge">${escapeHtml(t('skills.upToDateBadge'))}</span>`;
         }
+        applyTranslations();
         setHubStatus(updatedToast ?? t('hub.installedToast').replace('{s}', skill));
       } catch (err) {
         console.error('[pure] skill hub install failed:', err);
         setHubStatus((err as Error)?.message || t('hub.failed'), true);
-        btn.disabled = false;
-        // 已装过的技能失败后回到「更新」，没装过才是「安装」。
-        const stillInstalled = (loadConfig()?.hubSkills ?? []).some(s => s.name === skill);
-        btn.setAttribute('data-i18n', stillInstalled ? 'hub.update' : 'hub.install');
-        btn.textContent = t(stillInstalled ? 'hub.update' : 'hub.install');
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.classList.remove('is-loading');
+          // 已装过的技能失败后回到「更新」，没装过才是「安装」。
+          const stillInstalled = (loadConfig()?.hubSkills ?? []).some(s => s.name === skill);
+          btn.setAttribute('data-i18n', stillInstalled ? 'hub.update' : 'hub.install');
+          btn.textContent = t(stillInstalled ? 'hub.update' : 'hub.install');
+        }
       }
     });
 
@@ -690,9 +708,14 @@ export class SettingsPanel {
         const idx = parseInt(updateBtn.dataset.index || '', 10);
         if (isNaN(idx) || updateBtn.disabled) return;
         updateBtn.disabled = true;
+        updateBtn.classList.add('is-loading');
+        updateBtn.setAttribute('data-i18n', 'skills.updating');
         updateBtn.textContent = t('skills.updating');
         void this.updateHubSkillFromSource(idx).finally(() => {
+          if (!updateBtn.isConnected) return;
           updateBtn.disabled = false;
+          updateBtn.classList.remove('is-loading');
+          updateBtn.setAttribute('data-i18n', 'skills.update');
           updateBtn.textContent = t('skills.update');
         });
         return;
@@ -1074,6 +1097,7 @@ export class SettingsPanel {
       '#cfg-tls-verify',
       '#cfg-proxy-probe-0-enabled', '#cfg-proxy-probe-0-url', '#cfg-proxy-probe-1-enabled', '#cfg-proxy-probe-1-url', '#cfg-proxy-probe-2-enabled', '#cfg-proxy-probe-2-url',
       '#cfg-streaming-render',
+      '#cfg-rich-presentation',
       '#cfg-auto-continue',
       '#cfg-session-effort',
       '#cfg-auto-continue-rounds',
@@ -2788,6 +2812,10 @@ export class SettingsPanel {
 
     const streamingRenderEl = document.getElementById('cfg-streaming-render') as HTMLInputElement | null;
     if (streamingRenderEl) streamingRenderEl.checked = cfg.streamingRender;
+    const richPresentationEl = document.getElementById('cfg-rich-presentation') as HTMLInputElement | null;
+    if (richPresentationEl) {
+      richPresentationEl.checked = cfg.richPresentation !== undefined ? cfg.richPresentation !== false : richPresentationEnabled();
+    }
     const sessionEffortEl = document.getElementById('cfg-session-effort') as HTMLSelectElement | null;
     if (sessionEffortEl) sessionEffortEl.value = cfg.sessionEffort && cfg.sessionEffort !== 'auto' ? cfg.sessionEffort : 'auto';
     const autoContinueEl = document.getElementById('cfg-auto-continue') as HTMLInputElement | null;
@@ -3413,9 +3441,13 @@ export class SettingsPanel {
       : '';
     // 记了来源仓库的用户技能可以回源更新（2026-12-26 要求第 6 条）；
     // 手工放的、项目目录里的、自动沉淀的没有源头，不给按钮。
-    const updateButton = (entry: AppSkillEntry) => entry.source === 'user' && entry.repo
-      ? `<button class="app-skill-update" data-skill-update="${escapeHtml(entry.name)}">${escapeHtml(t('skills.update'))}</button>`
-      : '';
+    const updateButton = (entry: AppSkillEntry) => {
+      if (entry.source !== 'user' || !entry.repo) return '';
+      if (this.appSkillsUpToDate.has(entry.name)) {
+        return `<span class="skill-updated-badge" data-i18n="skills.upToDateBadge">${escapeHtml(t('skills.upToDateBadge'))}</span>`;
+      }
+      return `<button class="app-skill-update" data-skill-update="${escapeHtml(entry.name)}">${escapeHtml(t('skills.update'))}</button>`;
+    };
     listEl.innerHTML = entries.map((entry) => `
       <div class="skill-card app-skill-card" title="${escapeHtml(entry.path ?? '')}">
         <div class="skill-card-header">
@@ -3445,11 +3477,16 @@ export class SettingsPanel {
         const name = btn.getAttribute('data-skill-update');
         if (!name) return;
         btn.disabled = true;
+        btn.classList.add('is-loading');
+        btn.setAttribute('data-i18n', 'skills.updating');
         btn.textContent = t('skills.updating');
         try {
           await this.updateAppSkill(name);
         } finally {
+          if (!btn.isConnected) return;
           btn.disabled = false;
+          btn.classList.remove('is-loading');
+          btn.setAttribute('data-i18n', 'skills.update');
           btn.textContent = t('skills.update');
         }
       });
@@ -3619,7 +3656,9 @@ export class SettingsPanel {
       const body = split.body || raw;
       const hash = skillContentHash(body);
       if (skill.hash && skill.hash === hash) {
+        this.hubSkillsUpToDate.add(skill.name);
         this.toast(t('skills.upToDate').replace('{s}', skill.name));
+        this.renderInstalledHubSkills();
         return;
       }
       const oldHash = skill.hash || '—';
@@ -3627,6 +3666,7 @@ export class SettingsPanel {
       cfg.hubSkills = skills;
       persistConfig(cfg);
       invalidateConfigCache();
+      this.hubSkillsUpToDate.add(skill.name);
       this.toast(t('skills.updatedToast').replace('{s}', skill.name).replace('{old}', oldHash).replace('{new}', hash));
       this.renderInstalledHubSkills();
     } catch (err) {
@@ -3676,7 +3716,8 @@ export class SettingsPanel {
         // 假版本差异，按已写入如实提示（新后端返回对象才带版本对比）。
         this.toast(t('skills.updatedLegacyToast').replace('{s}', name));
       }
-      void this.renderAppSkills();
+      this.appSkillsUpToDate.add(name);
+      await this.renderAppSkills();
     } catch (err) {
       this.toast(t('skills.updateFailed').replace('{s}', name).replace('{err}', err instanceof Error ? err.message : String(err)));
     }
@@ -3702,7 +3743,9 @@ export class SettingsPanel {
           <label class="toggle"><input type="checkbox" class="cfg-hub-skill-toggle" data-hub-skill="${i}" ${s.enabled ? 'checked' : ''} /><span class="toggle-slider"></span></label>
         </div>
         <p class="skill-desc">${escapeHtml(s.description || '')}</p>
-        <button class="hub-update-btn" data-index="${i}" data-i18n="skills.update">更新</button>
+        ${this.hubSkillsUpToDate.has(s.name)
+          ? `<span class="skill-updated-badge" data-i18n="skills.upToDateBadge">${escapeHtml(t('skills.upToDateBadge'))}</span>`
+          : `<button class="hub-update-btn" data-index="${i}" data-i18n="skills.update">更新</button>`}
         <button class="hub-remove-btn" data-index="${i}" data-i18n="hub.remove">移除</button>
       </div>`).join('');
     applyTranslations();
@@ -5292,6 +5335,7 @@ export class SettingsPanel {
       hubSkills,
       mcpServers: [...this.mcpServers],
       streamingRender: (document.getElementById('cfg-streaming-render') as HTMLInputElement | null)?.checked ?? true,
+      richPresentation: (document.getElementById('cfg-rich-presentation') as HTMLInputElement | null)?.checked ?? true,
       // 会话努力档（阶段 1）：'auto' 不写键（字段缺席即 auto，老配置零迁移）。
       sessionEffort: (() => { const v = (document.getElementById('cfg-session-effort') as HTMLSelectElement | null)?.value; return v && v !== 'auto' ? v as PureConfig['sessionEffort'] : undefined; })(),
       autoContinue: (document.getElementById('cfg-auto-continue') as HTMLInputElement | null)?.checked ?? false,
@@ -5437,6 +5481,8 @@ export class SettingsPanel {
     persistConfig(cfg);
     // Drop the cached config so the next loadConfig() re-reads the saved state.
     invalidateConfigCache();
+    // 富呈现开关立即注入运行时：下一回合的提示词与渲染同步生效，无需重启。
+    setRichPresentationPreference(cfg.richPresentation);
 
     // 代理配置变了：旧的健康结论作废，立即按新地址重探（不受节流约束），
     // 完成后重绘徽标——用户保存完代理就该看到新地址的真实状态。

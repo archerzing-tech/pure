@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.4
+
+**富呈现优先设置项、技能更新反馈与 Windows 测试隔离修复**
+
+- **富文本呈现优先成为可见设置**：设置 → 通用新增「富文本呈现优先」开关，默认开启；开启时图表/图示/卡片等富形式优先于纯文本，关闭则退回基础 Markdown、表格与文件卡。设置热更新到运行时，下一回合即生效，无需重启（环境变量 `PURE_RICH_PRESENTATION=0/false/off` 仍可覆盖未保存该设置时的默认行为）。
+- **技能更新可见反馈**：更新按钮显示转圈与「更新中…」，更新失败可恢复；更新成功或确认已是最新后，按钮替换为「已是最新」徽标，不再继续显示可点击的更新按钮（重新打开设置面板可再次检查更新）。
+- **Windows CI 测试隔离**：`resolve_sends_tilde_paths_outside_the_workspace` 改用注入 home 的 `resolve_with_home`，避免并行测试修改进程 `HOME` 造成随机失败；同步放宽 CLIXML 测试所需的 `stream_merge` 条目可见性。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`presentationPack` / `skillActionButtonStyle` / `appSkillUpdateToast` / `configMigration` 定向测试（44 pass / 0 fail）、`cargo test resolve_sends_tilde_paths_outside_the_workspace` 与 `cargo check --tests --target x86_64-pc-windows-gnu` 通过。
+
 ## v4.15.3
 
 **2026-12 收敛与优化计划 P0–P4 落地：上下文切换收敛、压缩升级、功能面外置与巨石拆分**

@@ -53,8 +53,17 @@ export const RICH_PRESENTATION_CAPABILITIES: readonly string[] = [
   'webp-inline-preview',
 ];
 
-/** 富呈现是否开启：默认开启，只有显式 0/false/off 才关闭。 */
+/** GUI 设置页写入的运行时偏好；undefined 表示未设置，回落到环境变量/默认值。 */
+let richPresentationPreference: boolean | undefined;
+
+/** GUI 通用设置开关写入当前进程的偏好；传 undefined 清除（测试/CLI 回落环境变量）。 */
+export function setRichPresentationPreference(enabled: boolean | undefined): void {
+  richPresentationPreference = enabled;
+}
+
+/** 富呈现是否开启：默认开启。GUI 显式设置优先，其次环境变量 0/false/off 关闭。 */
 export function richPresentationEnabled(): boolean {
+  if (richPresentationPreference !== undefined) return richPresentationPreference;
   const raw = hostEnv()?.[RICH_PRESENTATION_SWITCH];
   if (raw === undefined) return true;
   const value = String(raw).trim().toLowerCase();

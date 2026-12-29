@@ -57,6 +57,12 @@ export interface PureConfig {
    */
   crossTurnDedupe?: boolean;
   /**
+   * 富文本呈现优先（Settings → General，默认开）：开启时图表/图示/卡片等富
+   * 形式默认进入提示词并优先于纯文本；关闭退回基础 Markdown/表格/文件卡。
+   * 运行时经 setRichPresentationPreference 热更新，不必重启。
+   */
+  richPresentation?: boolean;
+  /**
    * P1-2（2026-11-13 性能审计）：历史截图降级开关（默认开）。开时只有最近
    * 两条带图用户消息原图上传，更早的换缩略图，省掉每轮 MB 级的重复上传；
    * 关掉即完全回到旧行为（所有历史图全量重传）。
@@ -424,6 +430,7 @@ export function defaults(): PureConfig {
     toolCardsExpanded: true,
     trimHistoricalImages: true,
     crossTurnDedupe: false,
+    richPresentation: true,
     // 性格内核（刀 1 收拢，刀 5 改活读）：这五个默认值 = **当前活跃内核**的确认倾向。
     // 「工匠慢线」在台上时，新装的默认就是逐步确认——但用户自己存过的值仍然优先
     // （defaults() 只在没有存储、或字段缺失时管用），内核不覆盖人的决定。

@@ -58,11 +58,16 @@ pub(crate) fn expand_tilde(path: &str) -> PathBuf {
 /// appended; this keeps new-file writes safe even when an intermediate
 /// directory is a symlink.
 pub(crate) fn resolve(workspace: &str, path: &str) -> Result<PathBuf, String> {
+    resolve_with_home(workspace, path, &pure_home_dir())
+}
+
+/// 同 resolve，但 home 从参数注入：测试并行修改 HOME 时不受其他用例污染。
+pub(crate) fn resolve_with_home(workspace: &str, path: &str, home: &str) -> Result<PathBuf, String> {
     let workspace_path = PathBuf::from(workspace.trim());
     if workspace_path.as_os_str().is_empty() {
         return Err("workspace is required".to_string());
     }
-    let requested_path = expand_tilde(path.trim());
+    let requested_path = PathBuf::from(expand_tilde_with(path.trim(), home));
     if requested_path.as_os_str().is_empty() {
         return Err("path is required".to_string());
     }

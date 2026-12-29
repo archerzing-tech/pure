@@ -25,6 +25,7 @@ import {
   RICH_PRESENTATION_CARD_IDS,
   RICH_PRESENTATION_SWITCH,
   richPresentationEnabled,
+  setRichPresentationPreference,
 } from '../presentationPack';
 import { PromptAssembler, buildCliCapabilities, buildGuiCapabilities } from '../PromptAssembler';
 import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES } from '../toolDefs';
@@ -33,10 +34,12 @@ let savedRichFlag: string | undefined;
 beforeEach(() => {
   savedRichFlag = process.env[RICH_PRESENTATION_SWITCH];
   delete process.env[RICH_PRESENTATION_SWITCH];
+  setRichPresentationPreference(undefined);
 });
 afterEach(() => {
   if (savedRichFlag === undefined) delete process.env[RICH_PRESENTATION_SWITCH];
   else process.env[RICH_PRESENTATION_SWITCH] = savedRichFlag;
+  setRichPresentationPreference(undefined);
   resetCustomCards();
 });
 
@@ -81,6 +84,16 @@ describe('rich presentation pack (P3-2)', () => {
       process.env[RICH_PRESENTATION_SWITCH] = raw;
       expect(richPresentationEnabled()).toBe(true);
     }
+  });
+
+  it('GUI preference overrides env and can be cleared back to env/default', () => {
+    setRichPresentationPreference(false);
+    expect(richPresentationEnabled()).toBe(false);
+    setRichPresentationPreference(true);
+    process.env[RICH_PRESENTATION_SWITCH] = '0';
+    expect(richPresentationEnabled()).toBe(true);
+    setRichPresentationPreference(undefined);
+    expect(richPresentationEnabled()).toBe(false);
   });
 
   it('rich form lookups miss in opt-out mode instead of leaking hidden cards', () => {

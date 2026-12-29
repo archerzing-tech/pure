@@ -12,6 +12,7 @@ import { prefetchTurnRoute, recordScheduledInput } from '../coding-agent/turnRou
 import { describeTiming } from '../coding-agent/inputDecision';
 import { loadConfig, hasConfiguredKey, defaults, invalidateConfigCache, initConfigFile, persistConfig, modelListForProvider, providerHasKey, type PureConfig } from './config';
 import { syncPresentationCardsFromConfig, markComposerTyping, setStreamingRenderGate } from './markdown';
+import { setRichPresentationPreference } from '../shared/presentationPack';
 import { setWindowModelOverrideGetter } from './llmWarm';
 import { setCustomPresentationCardsLoader } from '../coding-agent/ToolRegistry';
 import { setHistoricalImagePolicy } from '../shared/imageContext';
@@ -1185,6 +1186,7 @@ function deferToIdle(fn: () => void): void {
   // 浏览器 bundle）。
   setCustomPresentationCardsLoader(() => loadConfig()?.presentationCards);
   syncPresentationCardsFromConfig(loadConfig()?.presentationCards);
+  setRichPresentationPreference(loadConfig()?.richPresentation);
   // P1-2（2026-11-13 性能审计）：历史截图降级开关跟配置走（默认开；关掉即
   // 回到「每轮重传全部历史原图」的旧行为）。
   setHistoricalImagePolicy({ enabled: loadConfig()?.trimHistoricalImages !== false });

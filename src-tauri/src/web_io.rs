@@ -575,15 +575,17 @@ mod resolve_tests {
     #[test]
     fn resolve_sends_tilde_paths_outside_the_workspace() {
         // `~` 必须展开成主目录而不是 workspace 下的字面 `~` 目录。
+        // home 注入固定值：测试并行修改进程 HOME 会造成随机假红（Windows CI 实测）。
         let ws = temp_workspace("tilde");
         let sep = std::path::MAIN_SEPARATOR;
-        let r = resolve(&ws, &format!("~{sep}pure-tilde-probe.txt")).unwrap();
+        let home = if cfg!(windows) { r"C:\Users\pure-tester" } else { "/Users/pure-tester" };
+        let r = resolve_with_home(&ws, &format!("~{sep}pure-tilde-probe.txt"), home).unwrap();
         assert!(r.is_absolute(), "{}", r.display());
         // Windows 的 canonicalize 会给绝对路径加 `\\?\` 前缀，拿纯 HOME 直接
         // starts_with 会假红；两边都归一掉 verbatim 前缀再比（2026-11-28 实测）。
         let strip_verbatim = |p: &str| p.trim_start_matches(r"\\?\").to_string();
         assert!(
-            strip_verbatim(&r.to_string_lossy()).starts_with(&strip_verbatim(&pure_home_dir())),
+            strip_verbatim(&r.to_string_lossy()).starts_with(&strip_verbatim(home)),
             "{}",
             r.display()
         );

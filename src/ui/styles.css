@@ -6441,6 +6441,48 @@ textarea.ask-user-input {
   cursor: default;
 }
 
+/* 技能更新进度与完成态：更新中按钮带转圈，完成后用「已是最新」徽标替换按钮。 */
+.hub-update-btn.is-loading,
+.hub-install-btn.is-loading,
+.app-skill-update.is-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.hub-update-btn.is-loading::before,
+.hub-install-btn.is-loading::before,
+.app-skill-update.is-loading::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: pure-skill-spin 0.8s linear infinite;
+}
+@keyframes pure-skill-spin {
+  to { transform: rotate(360deg); }
+}
+.skill-updated-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: var(--sp-8);
+  padding: var(--sp-4) var(--sp-10);
+  font-family: var(--font-sans);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: var(--lh-none);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success) 35%, var(--border));
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+.app-skill-card .skill-updated-badge,
+.hub-installed-card .skill-updated-badge {
+  margin-top: 0;
+}
+
 
 /* ── 列表简易搜索（MCP / 已安装技能）──
    只翻 hidden，不重建列表：重建会丢探到的工具列表。
