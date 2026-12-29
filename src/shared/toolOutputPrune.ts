@@ -14,6 +14,7 @@
 // 决策边界：这是物理不变量（窗口有限），不做任何「这段还有没有用」的判断；
 // 判据只有体量与年龄。最近几条消息一律不动——正在用的输出必须完整。
 
+import { hostEnv } from './hostEnv';
 import type { Message } from './types';
 import { estimateTextTokens } from './tokenEstimate';
 
@@ -56,7 +57,7 @@ function isPruneSkippedTool(name: string | undefined): boolean {
 
 /** 回退开关：`PURE_TOOL_PRUNE=0`（同款同码 A/B）。 */
 export function toolPruneEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_TOOL_PRUNE !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_TOOL_PRUNE !== '0';
 }
 
 export interface ToolPruneResult {

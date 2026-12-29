@@ -300,14 +300,14 @@ describe('renderer.image (inline markdown images → double-clickable wrapper)',
     expect(html).toContain('src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="');
   });
 
-  it('maps .lot / .lottie markdown images to a Lottie host with the rich pack; core falls back to a file link', () => {
+  it('maps .lot / .lottie markdown images to a Lottie host by default; PURE_RICH_PRESENTATION=0 falls back to a file link', () => {
     const prev = process.env.PURE_RICH_PRESENTATION;
     try {
-      delete process.env.PURE_RICH_PRESENTATION;
+      process.env.PURE_RICH_PRESENTATION = '0';
       const core = md.parse('![anim](/tmp/anim.lot)') as string;
       expect(core).toContain('md-file-link');
       expect(core).not.toContain('md-lottie');
-      process.env.PURE_RICH_PRESENTATION = '1';
+      delete process.env.PURE_RICH_PRESENTATION;
       for (const href of ['/tmp/anim.lot', 'https://example.com/a.LOTTIE?x=1']) {
         const html = md.parse(`![anim](${href})`) as string;
         expect(html).toContain('md-lottie-wrap');
@@ -321,14 +321,14 @@ describe('renderer.image (inline markdown images → double-clickable wrapper)',
     }
   });
 
-  it('keeps WebP on the native <img> path only with the rich pack; core uses a file link', () => {
+  it('keeps WebP on the native <img> path by default; PURE_RICH_PRESENTATION=0 uses a file link', () => {
     const prev = process.env.PURE_RICH_PRESENTATION;
     try {
-      delete process.env.PURE_RICH_PRESENTATION;
+      process.env.PURE_RICH_PRESENTATION = '0';
       const core = md.parse('![pic](/tmp/pic.webp)') as string;
       expect(core).toContain('md-file-link');
       expect(core).not.toContain('<img');
-      process.env.PURE_RICH_PRESENTATION = '1';
+      delete process.env.PURE_RICH_PRESENTATION;
       const html = md.parse('![pic](/tmp/pic.webp)') as string;
       expect(html).toContain('<img class="md-img" src="/tmp/pic.webp"');
       expect(html).not.toContain('md-lottie');

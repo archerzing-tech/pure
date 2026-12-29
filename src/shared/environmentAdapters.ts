@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/environmentAdapters.ts
 // P3-4：环境适配层开关清单。
 //
@@ -46,7 +47,7 @@ export const ENVIRONMENT_ADAPTERS: readonly EnvironmentAdapterSpec[] = [
 ] as const;
 
 function envOf(env?: Record<string, string | undefined>): Record<string, string | undefined> | undefined {
-  return env ?? (typeof process !== 'undefined' ? process.env : undefined);
+  return env ?? hostEnv();
 }
 
 /** 关闭开关口径与仓库其他 kill switch 一致：只认 0/false/off，非法值按默认。 */

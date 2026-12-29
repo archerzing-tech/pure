@@ -634,6 +634,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            // GUI 开关通道：把 PURE_* 环境变量透给 WebView（WebView 没有 process.env）
+            pure_env_flags,
             // GUI diagnostics: uncaught JS error ledger (~/.pure/gui_errors.log)
             gui_error_log,
             // macOS: disable WKWebView occlusion-based render suspension (frozen-frame fix)

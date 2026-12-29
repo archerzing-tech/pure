@@ -11,6 +11,7 @@
 import { execSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveOverrideSecretKey } from '../src/cliConfig';
 import { customProviderFor, defaultModelFor } from '../src/shared/providers';
 import { CODING_TASK_FIXTURES, codingTaskFixtureHash, evaluateCodingTask, type CodingTaskFixture } from '../src/evaluation/codingTaskBaseline';
@@ -77,7 +78,9 @@ if (!custom && !baseURL && !['deepseek-openai', 'deepseek-anthropic', 'qwen', 'g
   throw new Error(`provider ${provider} has no baseURL; pass --base-url or configure it in ~/.pure/config.json`);
 }
 
-const ROOT = resolve(new URL('..', import.meta.url).pathname);
+// 用 fileURLToPath 而不是 URL.pathname：Windows 上后者给 `/C:/...`，resolve 出来的
+// cwd 拼错会让 git rev-parse 直接失败（sync-default-agents-md.ts 同款判例）。
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const revision = execSync('git rev-parse --short HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
 const executorOptions = { provider, model, apiKey, baseURL };
 

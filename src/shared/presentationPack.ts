@@ -1,18 +1,21 @@
+import { hostEnv } from './hostEnv';
 // src/shared/presentationPack.ts
-// P3-2：富呈现能力从默认目录与常驻提示词移出，改为显式可选表现包。
+// 富呈现能力（Mermaid/PlantUML 图、chart DSL、map DSL、HTML 逃生舱、svg/paint、
+// LaTeX、Lottie/WebP 富预览）的显式开关。
 //
-// 为什么外置：富呈现（Mermaid/PlantUML 图、chart DSL、map DSL、HTML 逃生舱、
-// svg/paint、LaTeX、Lottie/WebP 富预览）每个会话都在常驻指针、presentation_guide
-// 目录和按请求 DSL 里占位，但多数工作回合交付的是代码、文件或普通回答。核心
-// 只保留基础 Markdown、表格、图片与文件卡；重渲染器实现不删除，旧会话里的
-// 富围栏仍可回放显示，避免破坏转录。默认不向模型推荐富形式，设置
-// PURE_RICH_PRESENTATION=1 后才恢复完整卡片目录与提示词细则。
+// P3-2 初版把这些能力默认关闭（PURE_RICH_PRESENTATION=1 才开），为了省默认
+// 提示词体积；2026-12-29 真机判例「画一个折线图」显示这造成默认体验退化：
+// 模型只输出 ASCII 文本图或用 HTML+截图绕路，而用户明确更喜欢直接在对话里
+// 看到图表。现改为默认开启（富文本展示优先级高），需要省 token/退回纯文本
+// 时显式设 PURE_RICH_PRESENTATION=0/false/off 关闭；非法值按默认（开启）。
+// 富文本呈现是 pure 作为 agent 与人交互的一大特色，默认开启是长期基线，
+// 不得为省 token 再把它默认关掉。渲染实现与旧会话回放始终保留，不随开关删除。
 
-/** 富呈现表现包的显式开关；与 P3-1 的 PURE_DESKTOP_APP_TOOLKIT 同形。 */
+/** 富呈现表现包开关：默认开启，显式 0/false/off 关闭。 */
 export const RICH_PRESENTATION_SWITCH = 'PURE_RICH_PRESENTATION';
 export const RICH_PRESENTATION_PACK_ID = 'rich-presentation';
 
-/** 核心保留的表现形式：基础 Markdown / 表格 / 图片 / 文件卡 / 纯文本围栏。 */
+/** 核心基础形式：始终可用（含富包关闭时）。 */
 export const CORE_PRESENTATION_CARD_IDS: readonly string[] = [
   'image_gen',
   'table',
@@ -21,7 +24,7 @@ export const CORE_PRESENTATION_CARD_IDS: readonly string[] = [
   'ascii',
 ];
 
-/** 富呈现形式：默认不进入目录与常驻提示词，开启表现包后全部回来。 */
+/** 富呈现形式：随富包开关一起进入目录与常驻提示词（默认进入）。 */
 export const RICH_PRESENTATION_CARD_IDS: readonly string[] = [
   'routing',
   'mermaid',
@@ -50,9 +53,13 @@ export const RICH_PRESENTATION_CAPABILITIES: readonly string[] = [
   'webp-inline-preview',
 ];
 
-/** 富呈现表现包是否开启；非法值一律按关闭处理。 */
+/** 富呈现是否开启：默认开启，只有显式 0/false/off 才关闭。 */
 export function richPresentationEnabled(): boolean {
-  return typeof process !== 'undefined' && process.env?.[RICH_PRESENTATION_SWITCH] === '1';
+  const raw = hostEnv()?.[RICH_PRESENTATION_SWITCH];
+  if (raw === undefined) return true;
+  const value = String(raw).trim().toLowerCase();
+  if (value === '0' || value === 'false' || value === 'off') return false;
+  return true;
 }
 
 export function isRichPresentationCard(id: string): boolean {
@@ -63,13 +70,13 @@ export function enableHint(): string {
   return `${RICH_PRESENTATION_SWITCH}=1`;
 }
 
-/** 表现包目录（未来可扩展为多包清单；当前只有一个显式开关包）。 */
+/** 表现包目录（未来可扩展为多包清单；当前只有一个默认开启、可显式关闭的包）。 */
 export const PRESENTATION_PACKS = [
   {
     id: RICH_PRESENTATION_PACK_ID,
     switch: RICH_PRESENTATION_SWITCH,
     cards: RICH_PRESENTATION_CARD_IDS,
     capabilities: RICH_PRESENTATION_CAPABILITIES,
-    installHint: `Set ${RICH_PRESENTATION_SWITCH}=1 before launching pure.`,
+    installHint: `Rich presentation is ON by default; set ${RICH_PRESENTATION_SWITCH}=0 before launching pure to turn it off.`,
   },
 ] as const;

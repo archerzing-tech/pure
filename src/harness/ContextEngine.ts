@@ -28,6 +28,7 @@
 //      read_file 结果的回合同样补一份（改造前那里什么都不补，长阅读型任务
 //      只能整文件重读）。判据是「这个文件的最新一次访问，内容还在窗口里吗」。
 
+import { hostEnv } from '../shared/hostEnv';
 import { estimateToolDefinitionTokens } from '../shared/providers';
 import { estimateTextTokens, estimateMessageTokens as estimateTokens } from '../shared/tokenEstimate';
 import { stripUserTurnContext } from '../shared/promptLayers';
@@ -1747,7 +1748,7 @@ export class ContextEngine {
 
   private thrashLimit(): number | undefined {
     if (this.config.thrashProtection === false) return undefined;
-    if (typeof process !== 'undefined' && process.env?.PURE_COMPACTION_THRASH_GUARD === '0') return undefined;
+    if (hostEnv()?.PURE_COMPACTION_THRASH_GUARD === '0') return undefined;
     const configured = this.config.thrashProtection?.maxNoGain;
     if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
       return Math.floor(configured);

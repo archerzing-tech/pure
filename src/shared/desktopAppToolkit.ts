@@ -9,6 +9,7 @@
 // PURE_DESKTOP_APP_TOOLKIT=1 后才注册进注册表、进入 discover 目录，并可从
 // desktop-app-extension 技能进入。核心仓保留调用入口与权限边界。
 
+import { hostEnv } from './hostEnv';
 import type { ToolDefinition } from './types';
 
 export type DesktopAppToolName =
@@ -32,7 +33,7 @@ export const DESKTOP_APP_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /** 可选工具包显式开关；默认关闭，核心默认目录里没有这套工具。 */
 export function desktopAppToolkitEnabled(): boolean {
-  return typeof process !== 'undefined' && process.env?.PURE_DESKTOP_APP_TOOLKIT === '1';
+  return hostEnv()?.PURE_DESKTOP_APP_TOOLKIT === '1';
 }
 
 export function isDesktopAppTool(name: string): boolean {

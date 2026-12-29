@@ -4,6 +4,20 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.3
+
+**2026-12 收敛与优化计划 P0–P4 落地：上下文切换收敛、压缩升级、功能面外置与巨石拆分**
+
+- **观测与基线**：上下文档位决策入 `agent_run` 观测；L2 摘要成本经 `onSummaryUsage` 入压缩账并与统计面板对账；新增工具使用面聚合与 `bun run report:tools`。
+- **上下文切换收敛**：动态能力工具改由 `discover_tools` 延迟激活且只尾部追加以稳住前缀缓存；误判回放集锁定分类并补英文个人寒暄修复；轻聊档可用 `<switch_to_task/>` 升级到任务档自动重跑；前缀稳定性报表 `bun run report:prefix`。
+- **压缩升级**：结构化任务状态块（改动文件/验证命令/失败原文/未决问句）、发送前压缩摘要后台化、已驱逐历史只读归档与 `recall_history` 回取、无收益压缩自动停手与窗口水位旋钮、记忆复注压成精简摘要。
+- **功能面收敛**：桌面逆向工具链、自进化/睡眠反思改为显式开关 opt-in；富呈现默认开启并提高优先级（富文本呈现是 pure 与人交互的一大特色，用户喜欢直接看到图表/示意图/卡片，富视觉优先于纯文本、表格与 ASCII 图；需要退回纯文本时设 `PURE_RICH_PRESENTATION=0` 关闭）；WorkBuddy 桥 / GitHub 加速 / 网络路由三环境适配集中登记并可显式关闭；`web_scrape`/`glob_files` 并入 `web_fetch`/`list_files`，长尾工具退回延迟目录。
+- **工程与验证**：拆 `lib.rs` 为 17 个模块、`NodeToolAdapter.ts` 按域拆分；新增同模型 `pure` / `bare-loop` 对照脚本 `bun run eval:harness`。
+- **搜索与命令容错**：搜索后端冷却、成功率与延迟写入共享缓存（7 天 TTL）跨进程保留，失败后端重启后仍跳过，并按健康度优先排序，全失败文案附带健康摘要；命令失败按输出补充机械归因提示（命令/路径不存在、权限不足、端口占用、磁盘满、网络超时、超时截断），只提示不自动重跑。
+- **跨平台修复**：GUI 启动经 `pure_env_flags` 把 Rust 进程的 `PURE_*` 变量注入 WebView（并用 `hostEnv()` 绕开 Vite 构建期把 `process.env` 替换成常量的问题），`PURE_DESKTOP_APP_TOOLKIT` / `PURE_RICH_PRESENTATION` / `PURE_ENV_*` / 窗口水位等开关在桌面端同样生效；`compare-harness-arms.ts` 用 `fileURLToPath` 取仓库根；`list_files(pattern)` 归一化路径分隔符，Rust 返回相对路径在 Windows 统一用 `/`；macOS 桥脚本用例在 Windows 跳过。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、全量 `bun test`、`cargo test --lib` 与各阶段定向测试通过。
+
 ## v4.15.2
 
 **验证守卫、思考控制与上下文效率四项返工，并补齐近期边界修复**

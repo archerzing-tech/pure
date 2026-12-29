@@ -18,6 +18,7 @@
 // `pytest`/`go test ./...` 这类。带测试路径的局部跑（`bun test src/a.test.ts`）
 // 不算绿——那时验收面还没覆盖完，提前收尾比多跑两轮更伤。
 
+import { hostEnv } from './hostEnv';
 import { unwrapShellLoops } from './verificationHygiene';
 
 /** 项目级验证的脚本名（`npm run <name>` / `bun run <name>`）。 */
@@ -60,10 +61,10 @@ export type GreenGateMode = 'off' | 'soft' | 'hard';
 
 export function greenGateMode(): GreenGateMode {
   if (typeof process === 'undefined') return 'soft';
-  const raw = (process.env?.PURE_GREEN_GATE ?? '').trim().toLowerCase();
+  const raw = (hostEnv()?.PURE_GREEN_GATE ?? '').trim().toLowerCase();
   if (raw === 'off' || raw === 'soft' || raw === 'hard') return raw;
   // 旧开关保留为别名：PURE_STOP_AT_GREEN=0 等价于 off。
-  if (process.env?.PURE_STOP_AT_GREEN === '0') return 'off';
+  if (hostEnv()?.PURE_STOP_AT_GREEN === '0') return 'off';
   return 'off';
 }
 
@@ -123,7 +124,7 @@ export function isProjectVerificationCommand(command: string): boolean {
  * 默认开；WebView 里没有 process，落到默认分支。
  */
 export function stopAtGreenEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_STOP_AT_GREEN !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_STOP_AT_GREEN !== '0';
 }
 
 /** 观察器的实现共用一个：GreenWatch 是它对外的软提醒子集。 */

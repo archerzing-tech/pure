@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition } from '../../shared/types';
 import { shWithPipefail } from '../../shared/posixShell';
 import { formatCommandError, isBenignNoMatchExit, safeParseArgs } from '../../shared/format';
+import { appendCommandFailureHint } from '../../shared/commandFailureHints';
 import { stripAnsi } from '../../shared/ansi';
 import { stripPowerShellStartupProgress } from '../../shared/powershellOutput';
 import { BACKGROUND_LOG_MISS_HINT, buildBackgroundLaunchPlan, buildBackgroundResult, buildWrapperScript, isBackgroundLogPath } from '../../shared/backgroundCommand';
@@ -206,9 +207,9 @@ export async function handleExecuteCommand(ctx: NodeToolContext, args: Record<st
     };
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      return ctx.fail(null, start, `Command timed out after ${timeoutMs}ms`);
+      return ctx.fail(null, start, appendCommandFailureHint(`Command timed out after ${timeoutMs}ms`));
     }
-    return ctx.fail(null, start, err?.message ?? 'Command execution failed');
+    return ctx.fail(null, start, appendCommandFailureHint(err?.message ?? 'Command execution failed'));
   } finally {
     abort.cleanup();
   }

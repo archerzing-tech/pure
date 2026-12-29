@@ -728,7 +728,10 @@ export async function handleListFiles(ctx: NodeToolContext, args: Record<string,
   // 搜索目录（与旧 glob_files 契约一致）；三方件过滤规则不变。
   if (pattern) {
     const files: string[] = [];
-    const glob = new Bun.Glob(pattern);
+    // 与 find_files 同一约定：模型照抄 Windows 分隔符时，非 Windows 平台上反斜杠是
+    // 字面文件名字符，必须归一化；Windows 保持原样交给 Bun.Glob。
+    const globPattern = !IS_WINDOWS ? pattern.replace(/\\/g, '/') : pattern;
+    const glob = new Bun.Glob(globPattern);
     const explicitScope = isThirdPartyPath(pathRelative(ctx.workspace, dirPath)) || isThirdPartyPath(pattern);
     let truncated = false;
     for await (const entry of glob.scan({ cwd: dirPath, absolute: false, onlyFiles: true })) {

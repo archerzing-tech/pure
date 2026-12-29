@@ -4,6 +4,7 @@
 // 纯模块无 IO——持久化由宿主快照负责；损坏/超限的快照由 normalize 收敛，绝不
 // 让账本成为新的体积或一致性问题。
 
+import { hostEnv } from './hostEnv';
 import { callKey } from './commandKey';
 import type { CommandReusePort } from './types';
 
@@ -109,7 +110,7 @@ export function clearCommandReuseLedger(ledger: CommandReuseLedger, worldGen: nu
  * 误复用的代价（拿旧输出当新证据）远高于多跑一次；先只给显式打开的会话。
  */
 export function crossTurnDedupeEnabled(): boolean {
-  return typeof process !== 'undefined' && process.env?.PURE_CROSS_TURN_DEDUPE === '1';
+  return hostEnv()?.PURE_CROSS_TURN_DEDUPE === '1';
 }
 
 /**
@@ -119,7 +120,7 @@ export function crossTurnDedupeEnabled(): boolean {
  * 所以「改完再读」仍是真读。`PURE_CROSS_TURN_READ=0` 可关，便于同码 A/B。
  */
 export function crossTurnReadReuseEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_CROSS_TURN_READ !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_CROSS_TURN_READ !== '0';
 }
 
 /**

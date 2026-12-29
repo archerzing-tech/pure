@@ -9,6 +9,7 @@
 // Descriptions are intentionally platform-neutral (e.g. web_search names no
 // concrete backend order — Node and Rust probe different sets).
 
+import { hostEnv } from './hostEnv';
 import type { ToolDefinition } from './types';
 import type { DesktopAppToolName } from './desktopAppToolkit';
 
@@ -271,7 +272,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'presentation_guide',
-    description: 'Pull the per-form guide for a presentation form deliverable in the reply. Core cards: table, image, fold, image_gen, ascii. Rich forms (mermaid/puml diagrams, chart, map, svg/paint, html, math, routing) appear only when the rich presentation pack is enabled with PURE_RICH_PRESENTATION=1. Each card gives when the form fits or not, exact syntax, and failure behavior. Call with no form for the catalog, or a form id / alias / family name.',
+    description: 'Pull the per-form guide for a presentation form deliverable in the reply. Core cards: table, image, fold, image_gen, ascii. Rich forms (mermaid/puml diagrams, chart, map, svg/paint, html, math, routing) are ON by default and outrank plain text when content is visual — charts and diagrams render inline. Each card gives when the form fits or not, exact syntax, and failure behavior. Call with no form for the catalog, or a form id / alias / family name.',
     input_schema: {
       type: 'object',
       properties: {
@@ -556,7 +557,7 @@ export const LEGACY_TOOL_ALIASES: ReadonlySet<string> = new Set(['web_scrape', '
 export const TAIL_DEFERRED_TOOLS: ReadonlySet<string> = new Set(['find_files', 'download_file']);
 
 function envFlagOne(switchName: string): boolean {
-  return typeof process !== 'undefined' && process.env?.[switchName] === '1';
+  return hostEnv()?.[switchName] === '1';
 }
 
 export function legacyToolAliasesVisible(): boolean {

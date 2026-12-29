@@ -6,6 +6,7 @@
 // shared with the CLI/GUI adapters); this module only adds the permission-layer
 // tags + risk levels on top.
 
+import { hostEnv } from '../shared/hostEnv';
 import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition } from '../shared/types';
 import type { TaggedTool, PermissionContext } from './types';
 import type { WorkspaceSnapshotPort } from '../shared/workspaceSnapshot';
@@ -34,7 +35,7 @@ export function setCustomPresentationCardsLoader(loader: () => CustomCardInput[]
  *  在某 provider/宿主下不可达，可用环境变量立刻退回旧清单，不必回滚版本。
  *  GUI 浏览器 bundle 里 `process` 可能不存在，用 typeof 守卫。 */
 function capabilityToolsStayResident(): boolean {
-  return typeof process !== 'undefined' && process.env?.PURE_CAPABILITY_TOOLS_RESIDENT === '1';
+  return hostEnv()?.PURE_CAPABILITY_TOOLS_RESIDENT === '1';
 }
 
 // ── Tag constants ──

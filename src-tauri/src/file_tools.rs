@@ -2309,6 +2309,9 @@ pub(crate) fn list_files_impl(
                 .unwrap_or(&entry_path)
                 .to_string_lossy()
                 .to_string();
+            // 跨平台输出一致：Windows 的 Path 分隔符是 `\`，统一成 `/` 与 POSIX 对齐。
+            #[cfg(windows)]
+            let rel_path = rel_path.replace('\\', "/");
             results.push(rel_path);
         }
         results.sort();
@@ -2419,6 +2422,9 @@ pub(crate) fn glob_files_impl(
             .unwrap_or(&entry_path)
             .to_string_lossy()
             .to_string();
+        // 跨平台输出一致：Windows 的 Path 分隔符是 `\`，统一成 `/` 与 POSIX 对齐。
+        #[cfg(windows)]
+        let rel_path = rel_path.replace('\\', "/");
         results.push(rel_path);
     }
 

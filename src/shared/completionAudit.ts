@@ -11,11 +11,12 @@
 // 两边都成立、模型却只交了文字，就注入一条内部提醒让它回到动手路径；配额
 // 与 continueGuard 同账（引擎侧 MAX_GUARD_CONTINUES=3），不会无限重入。
 
+import { hostEnv } from './hostEnv';
 import { stripUserTurnContext } from './promptLayers';
 
 /** 回退开关：`PURE_COMPLETION_AUDIT=0`（与验收即停/无进展同款，便于同码 A/B）。 */
 export function completionAuditEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_COMPLETION_AUDIT !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_COMPLETION_AUDIT !== '0';
 }
 
 /**

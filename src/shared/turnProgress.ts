@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/turnProgress.ts
 // 回合级「无进展」判据（2026-11-21）。
 //
@@ -38,12 +39,12 @@ export interface TurnProgressWatch {
 
 /** 回退开关：`PURE_TURN_PROGRESS=0` 关掉两个判据（与验收即停同款，便于同码 A/B）。 */
 export function turnProgressEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_TURN_PROGRESS !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_TURN_PROGRESS !== '0';
 }
 
 function envThreshold(name: string, fallback: number): number {
   if (typeof process === 'undefined') return fallback;
-  const raw = process.env?.[name];
+  const raw = hostEnv()?.[name];
   const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }

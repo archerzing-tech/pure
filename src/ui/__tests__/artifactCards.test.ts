@@ -244,18 +244,18 @@ describe('isCardFriendlyArtifact', () => {
 });
 
 describe('artifact media previews', () => {
-  it('previews Lottie and WebP deliverables inline only with the rich presentation pack', () => {
+  it('previews Lottie and WebP deliverables inline by default; PURE_RICH_PRESENTATION=0 falls back to file cards', () => {
     const prev = process.env.PURE_RICH_PRESENTATION;
     try {
-      delete process.env.PURE_RICH_PRESENTATION;
-      // 核心默认：基础图片与 svg 仍有文件卡预览；Lottie/WebP 富预览归表现包。
+      process.env.PURE_RICH_PRESENTATION = '0';
+      // 显式关闭富呈现：基础图片与 svg 仍有文件卡预览；Lottie/WebP 富预览归表现包。
       expect(hasInlineArtifactPreview('anim.lot')).toBe(false);
       expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(false);
       expect(hasInlineArtifactPreview('pic.webp')).toBe(false);
       expect(hasInlineArtifactPreview('pic.svg')).toBe(true);
       expect(hasInlineArtifactPreview('pic.png')).toBe(true);
       expect(hasInlineArtifactPreview('notes.txt')).toBe(false);
-      process.env.PURE_RICH_PRESENTATION = '1';
+      delete process.env.PURE_RICH_PRESENTATION;
       expect(hasInlineArtifactPreview('anim.lot')).toBe(true);
       expect(hasInlineArtifactPreview('anim.LOTTIE')).toBe(true);
       expect(hasInlineArtifactPreview('pic.webp')).toBe(true);

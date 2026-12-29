@@ -5,6 +5,7 @@
 // with identical bodies (and drift risk) on both sides of the runtime split.
 
 import { t } from './i18n';
+import { appendCommandFailureHint } from './commandFailureHints';
 
 /** Parse a tool call's JSON arguments. Malformed input yields {} instead of
  * throwing — the LLM occasionally emits invalid JSON, and the tool then sees
@@ -21,7 +22,7 @@ export function safeParseArgs(raw: string, onError?: (raw: string) => void): Rec
 /** Build the error message for a failed command (non-zero exit code). */
 export function formatCommandError(exitCode: number, output: string): string {
   const tail = output.trim() ? `:\n${output.trim()}` : '';
-  return `Command failed with exit code ${exitCode}${tail}`;
+  return appendCommandFailureHint(`Command failed with exit code ${exitCode}${tail}`);
 }
 
 // ── 良性 exit 1 白名单（电脑端操作能力 P1，2026-11-08；CLI/GUI 两侧同源）──

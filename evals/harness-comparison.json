@@ -1,0 +1,311 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-29T02:14:50.449Z",
+  "revision": "0ea865eb",
+  "provider": "deepseek-openai",
+  "model": "deepseek-flash",
+  "taskIds": [
+    "fix-take-top-off-by-one",
+    "add-normalize-slug",
+    "refactor-parse-port"
+  ],
+  "fixtureHash": "363dfc3b",
+  "arms": [
+    {
+      "arm": "pure",
+      "summary": {
+        "arm": "pure",
+        "available": true,
+        "taskCount": 3,
+        "completed": 3,
+        "completionRate": 1,
+        "meanTurns": 5.333333333333333,
+        "turnsSampled": 3,
+        "meanToolCalls": 6.666666666666667,
+        "totalTokens": 194440,
+        "meanTokensPerTask": 64813.333333333336,
+        "tokenSampled": 3,
+        "cacheHitRate": 0.8595120478478364,
+        "cacheSampled": 3,
+        "meanDurationMs": 7555
+      },
+      "tasks": [
+        {
+          "taskId": "fix-take-top-off-by-one",
+          "category": "bugfix",
+          "difficulty": "easy",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 4713,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 26,
+              "output": {
+                "chars": 234,
+                "hash": "0f296b27"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 46581,
+              "completionTokens": 456,
+              "cacheHitTokens": 23808,
+              "cacheMissTokens": 22773
+            },
+            "toolCalls": 6,
+            "turns": 4,
+            "traceId": "prompt_my82oijc_es8xuf"
+          }
+        },
+        {
+          "taskId": "add-normalize-slug",
+          "category": "feature",
+          "difficulty": "easy",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 8888,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 27,
+              "output": {
+                "chars": 587,
+                "hash": "c1acb43c"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 59257,
+              "completionTokens": 1003,
+              "cacheHitTokens": 57856,
+              "cacheMissTokens": 1401
+            },
+            "toolCalls": 6,
+            "turns": 5,
+            "traceId": "prompt_my82om5v_dlmc2d"
+          }
+        },
+        {
+          "taskId": "refactor-parse-port",
+          "category": "refactor",
+          "difficulty": "medium",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 9064,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 28,
+              "output": {
+                "chars": 263,
+                "hash": "6cd241be"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 86271,
+              "completionTokens": 872,
+              "cacheHitTokens": 83456,
+              "cacheMissTokens": 2815
+            },
+            "toolCalls": 8,
+            "turns": 7,
+            "traceId": "prompt_my82ot0t_kybe47"
+          }
+        }
+      ]
+    },
+    {
+      "arm": "bare-loop",
+      "summary": {
+        "arm": "bare-loop",
+        "available": true,
+        "taskCount": 3,
+        "completed": 3,
+        "completionRate": 1,
+        "meanTurns": 7,
+        "turnsSampled": 3,
+        "meanToolCalls": 8,
+        "totalTokens": 210852,
+        "meanTokensPerTask": 70284,
+        "tokenSampled": 3,
+        "cacheHitRate": 0.9352515906540345,
+        "cacheSampled": 3,
+        "meanDurationMs": 8617.333333333334
+      },
+      "tasks": [
+        {
+          "taskId": "fix-take-top-off-by-one",
+          "category": "bugfix",
+          "difficulty": "easy",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 6319,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 28,
+              "output": {
+                "chars": 234,
+                "hash": "16f55022"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 56375,
+              "completionTokens": 522,
+              "cacheHitTokens": 46336,
+              "cacheMissTokens": 10039
+            },
+            "toolCalls": 6,
+            "turns": 6
+          }
+        },
+        {
+          "taskId": "add-normalize-slug",
+          "category": "feature",
+          "difficulty": "easy",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 8764,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 28,
+              "output": {
+                "chars": 423,
+                "hash": "d87515c3"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 69486,
+              "completionTokens": 1186,
+              "cacheHitTokens": 67840,
+              "cacheMissTokens": 1646
+            },
+            "toolCalls": 8,
+            "turns": 7
+          }
+        },
+        {
+          "taskId": "refactor-parse-port",
+          "category": "refactor",
+          "difficulty": "medium",
+          "status": "passed",
+          "success": true,
+          "passAt1": true,
+          "agentCompleted": true,
+          "verificationPassed": true,
+          "score": 1,
+          "durationMs": 10769,
+          "verification": [
+            {
+              "name": "bun test",
+              "passed": true,
+              "exitCode": 0,
+              "durationMs": 27,
+              "output": {
+                "chars": 263,
+                "hash": "013e38a8"
+              }
+            }
+          ],
+          "agent": {
+            "usage": {
+              "promptTokens": 81758,
+              "completionTokens": 1525,
+              "cacheHitTokens": 80000,
+              "cacheMissTokens": 1758
+            },
+            "toolCalls": 10,
+            "turns": 8
+          }
+        }
+      ]
+    },
+    {
+      "arm": "claude-code",
+      "summary": {
+        "arm": "claude-code",
+        "available": false,
+        "unavailableReason": "外部 Claude Code CLI 无法保证与当前模型共用同一端点/凭证；本轮不把跨模型读数混入对照",
+        "taskCount": 0,
+        "completed": 0,
+        "completionRate": null,
+        "meanTurns": null,
+        "turnsSampled": 0,
+        "meanToolCalls": null,
+        "totalTokens": null,
+        "meanTokensPerTask": null,
+        "tokenSampled": 0,
+        "cacheHitRate": null,
+        "cacheSampled": 0,
+        "meanDurationMs": null
+      },
+      "tasks": []
+    },
+    {
+      "arm": "codex",
+      "summary": {
+        "arm": "codex",
+        "available": false,
+        "unavailableReason": "本机未配置可与当前模型共用同一端点的 Codex CLI；本轮不把跨模型读数混入对照",
+        "taskCount": 0,
+        "completed": 0,
+        "completionRate": null,
+        "meanTurns": null,
+        "turnsSampled": 0,
+        "meanToolCalls": null,
+        "totalTokens": null,
+        "meanTokensPerTask": null,
+        "tokenSampled": 0,
+        "cacheHitRate": null,
+        "cacheSampled": 0,
+        "meanDurationMs": null
+      },
+      "tasks": []
+    }
+  ],
+  "notes": [
+    "只比较同一模型、同一任务集、同一验收命令下机制可复现的臂；未纳入的臂不参与比较。",
+    "缺失的缓存读数显示为 —，不按 0% 命中摊薄；未报告 usage 的题不进 token 平均。",
+    "本表只陈述观测读数，不据此宣称任一方「更强」。"
+  ]
+}

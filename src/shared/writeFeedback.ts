@@ -15,6 +15,7 @@
 // 每条路径每个回合至多两条（首次 + 重写各一），避免长任务里逐次刷屏。
 // shared 层不碰存储、不读 i18n（parallelNudge / providerSelfHeal 同构）。
 
+import { hostEnv } from './hostEnv';
 import { buildModelNote, type ModelNote } from './modelVoice';
 import { isVerificationScriptPath } from './verificationHygiene';
 import { detectTruncatedWrite } from './writeTruncation';
@@ -42,7 +43,7 @@ export function verificationScriptOversized(chars: number, largestProductChars: 
 
 /** 回退开关：`PURE_WRITE_FEEDBACK=0`（与验收即停/无进展同款，便于同码 A/B）。 */
 export function writeFeedbackEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_WRITE_FEEDBACK !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_WRITE_FEEDBACK !== '0';
 }
 
 export interface WriteCallFacts {

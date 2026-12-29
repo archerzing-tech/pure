@@ -20,6 +20,7 @@
 // 需要改文件的请求没有工具可用，代价不对称。决策边界：本模块只做宿主手脚
 // （把上下文与工具面照实切换），任务本身仍由模型完成。
 
+import { hostEnv } from './hostEnv';
 import { estimateTextTokens } from './tokenEstimate';
 import type { Message } from './types';
 
@@ -290,7 +291,7 @@ export class ChatTaskEscalationFilter {
  * 当前阶段只做可回退的观察旋钮，不扩设置页产品面。
  */
 function contextBudgetOverride(name: string, fallback: number): number {
-  const raw = typeof process === 'undefined' ? undefined : process.env?.[name];
+  const raw = hostEnv()?.[name];
   if (raw === undefined || raw.trim() === '') return fallback;
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;

@@ -113,7 +113,9 @@ describe('network routing fallback when disabled', () => {
   });
 });
 
-describe('WorkBuddy bridge external script switch', () => {
+// 三个桥脚本是 POSIX/launchd 专用（sh + macOS 路径），没有 sh 的 Windows 环境跳过，
+// 否则 spawnSync('sh', ...) 会报 ENOENT 把用例拖红。
+(process.platform === 'win32' ? describe.skip : describe)('WorkBuddy bridge external script switch', () => {
   it('launcher exits cleanly without starting node when the adapter is disabled', () => {
     const script = join(import.meta.dir, '../../../scripts/workbuddy-hy4-bridge.sh');
     const res = spawnSync('sh', [script], {

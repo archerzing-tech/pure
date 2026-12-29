@@ -134,6 +134,12 @@ export class BackendQuota {
     this.blockedUntil.set(key, Date.now() + ms);
   }
 
+  /** Block until an absolute epoch ms (hydrating persisted cooldowns); never shortens. */
+  markBlockedUntil(key: string, until: number): void {
+    const prev = this.blockedUntil.get(key) ?? 0;
+    if (until > prev) this.blockedUntil.set(key, until);
+  }
+
   /** Record one successful use; returns true when the window is over budget. */
   registerUse(key: string, windowMs: number, cap: number): boolean {
     const now = Date.now();
@@ -161,6 +167,207 @@ export class BackendQuota {
  * process restarts, which is fine — they exist to survive a burst of queries
  * inside one session, not to remember yesterday's rate limits. */
 export const quota = new BackendQuota();
+
+// ── Persisted backend health (2026-12-29) ──
+// 冷却与成功率/延迟跨进程保存到共享 web-cache（7 天 TTL，每次搜索刷新）。
+// 为什么：内存冷却随进程重启丢失，失效后端每次启动都要重新探测；保存健康度
+// 后重启仍能跳过冷却中的后端，并按「可用率 + 命中率 − 延迟」排序，优先走
+// 稳定后端；失败文案也能直接回答「今天搜索为什么慢/失败」。
+export const BACKEND_HEALTH_CACHE_KEY = 'web-search-health-v1';
+export const BACKEND_HEALTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface BackendHealthRecord {
+  /** 返回可用结果的次数。 */
+  ok: number;
+  /** 网络/HTTP 级失败次数。 */
+  fail: number;
+  /** 正常应答但没有可用结果的次数（空结果/相关性门拒收不算网络失败）。 */
+  empty: number;
+  /** 记录延迟的应答样本数（ok + empty）。 */
+  samples: number;
+  totalLatencyMs: number;
+  lastLatencyMs: number;
+  lastOkAt: number;
+  lastFailAt: number;
+  lastError: string;
+  blockedUntil: number;
+  updatedAt: number;
+}
+
+const backendHealth = new Map<string, BackendHealthRecord>();
+
+function emptyHealthRecord(): BackendHealthRecord {
+  return {
+    ok: 0,
+    fail: 0,
+    empty: 0,
+    samples: 0,
+    totalLatencyMs: 0,
+    lastLatencyMs: 0,
+    lastOkAt: 0,
+    lastFailAt: 0,
+    lastError: '',
+    blockedUntil: 0,
+    updatedAt: 0,
+  };
+}
+
+function ensureBackendHealth(label: string): BackendHealthRecord {
+  let rec = backendHealth.get(label);
+  if (!rec) {
+    rec = emptyHealthRecord();
+    backendHealth.set(label, rec);
+  }
+  return rec;
+}
+
+function errorSnippet(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function recordBackendAnswer(label: string, resultCount: number, latencyMs: number): void {
+  const rec = ensureBackendHealth(label);
+  const now = Date.now();
+  if (resultCount > 0) {
+    rec.ok += 1;
+    rec.lastOkAt = now;
+  } else {
+    rec.empty += 1;
+  }
+  rec.samples += 1;
+  rec.totalLatencyMs += Math.max(0, latencyMs);
+  rec.lastLatencyMs = Math.max(0, latencyMs);
+  rec.updatedAt = now;
+}
+
+function recordBackendFailure(label: string, latencyMs: number, err: unknown): void {
+  const rec = ensureBackendHealth(label);
+  const now = Date.now();
+  rec.fail += 1;
+  rec.lastFailAt = now;
+  rec.lastLatencyMs = Math.max(0, latencyMs);
+  rec.lastError = errorSnippet(err);
+  rec.updatedAt = now;
+}
+
+function markBackendBlocked(label: string, ms: number): void {
+  const until = Date.now() + ms;
+  quota.markBlockedUntil(label, until);
+  const rec = ensureBackendHealth(label);
+  if (until > rec.blockedUntil) rec.blockedUntil = until;
+  rec.updatedAt = Date.now();
+}
+
+/** 测试/诊断：清空内存里的后端健康表（不影响已写入共享缓存的副本）。 */
+export function resetSearchBackendHealth(): void {
+  backendHealth.clear();
+}
+
+/** 诊断快照（拷贝），供测试与统计读取。 */
+export function backendHealthSnapshot(): Record<string, BackendHealthRecord> {
+  return Object.fromEntries([...backendHealth.entries()].map(([k, v]) => [k, { ...v }]));
+}
+
+/** 健康得分：可用率（ok+empty 对抗 fail，Laplace 平滑）+ 命中率 − 延迟惩罚。 */
+export function backendHealthScore(rec: BackendHealthRecord): number {
+  const total = rec.ok + rec.empty + rec.fail;
+  if (total === 0) return 0.5;
+  const answered = rec.ok + rec.empty;
+  const availability = (answered + 1) / (total + 2);
+  const hitRate = (rec.ok + 1) / (answered + 1);
+  const avgLatency = rec.samples > 0 ? rec.totalLatencyMs / rec.samples : 8000;
+  const latencyPenalty = Math.min(0.35, (avgLatency / 8000) * 0.25);
+  return availability * 0.6 + hitRate * 0.4 - latencyPenalty;
+}
+
+/** 按持久健康度排序（稳定；无历史记录保持原顺序）。 */
+export function sortBackendsByHealth<T extends { label: string }>(items: T[]): T[] {
+  return items
+    .map((item, index) => {
+      const rec = backendHealth.get(item.label);
+      return { item, index, score: rec ? backendHealthScore(rec) : 0.5 };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((x) => x.item);
+}
+
+function normalizeHealthRecord(raw: Record<string, unknown>): BackendHealthRecord {
+  const n = (key: string): number => {
+    const v = raw[key];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+  };
+  return {
+    ok: Math.floor(n('ok')),
+    fail: Math.floor(n('fail')),
+    empty: Math.floor(n('empty')),
+    samples: Math.floor(n('samples')),
+    totalLatencyMs: n('totalLatencyMs'),
+    lastLatencyMs: n('lastLatencyMs'),
+    lastOkAt: n('lastOkAt'),
+    lastFailAt: n('lastFailAt'),
+    lastError: typeof raw.lastError === 'string' ? raw.lastError.slice(0, 120) : '',
+    blockedUntil: n('blockedUntil'),
+    updatedAt: n('updatedAt'),
+  };
+}
+
+async function loadPersistedBackendHealth(deps: WebSearchDeps): Promise<void> {
+  if (!deps.cacheGet) return;
+  let raw: string | undefined;
+  try {
+    raw = await deps.cacheGet(BACKEND_HEALTH_CACHE_KEY);
+  } catch {
+    return;
+  }
+  if (!raw || typeof raw !== 'string') return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object') return;
+  const now = Date.now();
+  for (const [label, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!label || !value || typeof value !== 'object') continue;
+    const rec = normalizeHealthRecord(value as Record<string, unknown>);
+    const existing = backendHealth.get(label);
+    // GUI 的 cacheSet 是异步落盘的：内存记录可能比缓存副本更新，按 updatedAt 取新。
+    if (!existing || rec.updatedAt >= existing.updatedAt) backendHealth.set(label, rec);
+    const blockedUntil = Math.max(rec.blockedUntil, existing?.blockedUntil ?? 0);
+    if (blockedUntil > now) quota.markBlockedUntil(label, blockedUntil);
+  }
+}
+
+function persistBackendHealth(deps: WebSearchDeps): void {
+  if (!deps.cacheSet || backendHealth.size === 0) return;
+  try {
+    deps.cacheSet(
+      BACKEND_HEALTH_CACHE_KEY,
+      JSON.stringify(Object.fromEntries(backendHealth.entries())),
+      BACKEND_HEALTH_TTL_MS,
+    );
+  } catch {
+    /* best-effort diagnostics, never break search */
+  }
+}
+
+/** 一行健康摘要（按得分降序）；无记录返回 ''。 */
+export function backendHealthSummary(): string {
+  if (backendHealth.size === 0) return '';
+  const entries = [...backendHealth.entries()].sort((a, b) => backendHealthScore(b[1]) - backendHealthScore(a[1]));
+  return entries
+    .slice(0, 8)
+    .map(([label, rec]) => {
+      const avg = rec.samples > 0 ? Math.round(rec.totalLatencyMs / rec.samples) : 0;
+      const parts = [`ok=${rec.ok}`, `fail=${rec.fail}`, `empty=${rec.empty}`];
+      if (avg > 0) parts.push(`avg=${avg}ms`);
+      if (rec.lastError) parts.push(`last="${rec.lastError}"`);
+      return `${label}(${parts.join(' ')})`;
+    })
+    .join('; ');
+}
 
 // ── Shared cookie jar for HTML search backends ──
 // Reusing session cookies (Baidu's BAIDUID, Bing's MUID, Sogou's SUV, …)
@@ -814,10 +1021,14 @@ export function searchBackendNames(cjk: boolean, env: EnvFn): string {
  * re-probed on every query, wasting latency on a dead endpoint. */
 function guarded(label: string, fetch: () => Promise<SearchResult[]>): () => Promise<SearchResult[]> {
   return async () => {
+    const startedAt = Date.now();
     try {
-      return await fetch();
+      const results = await fetch();
+      recordBackendAnswer(label, results.length, Date.now() - startedAt);
+      return results;
     } catch (err) {
-      quota.markBlocked(label, 30_000);
+      markBackendBlocked(label, 30_000);
+      recordBackendFailure(label, Date.now() - startedAt, err);
       throw err;
     }
   };
@@ -1368,6 +1579,8 @@ export async function runWebSearch(
   if (cached !== undefined && cached !== null) {
     return { ok: true, output: `[cached] ${cached}` };
   }
+  // 命中持久健康度：恢复跨进程冷却，并给后续后端排序/失败归因提供依据。
+  await loadPersistedBackendHealth(deps);
 
   // 1) Serper API backend (real Google index — best quality for Chinese AND
   // English): opt-in via the SERPER_API_KEY env var. Each API backend is
@@ -1378,9 +1591,11 @@ export async function runWebSearch(
   let anyEmpty = false;
   let irrelevant = 0;
   if (deps.env('SERPER_API_KEY') && !cooldownActive('serper')) {
+    const startedAt = Date.now();
     try {
       const r = await serperSearch(query, maxResults, deps);
-      if (quota.registerUse('serper', 60_000, 20)) quota.markBlocked('serper', 60_000);
+      recordBackendAnswer('serper', r.length, Date.now() - startedAt);
+      if (quota.registerUse('serper', 60_000, 20)) markBackendBlocked('serper', 60_000);
       if (r.length > 0) {
         if (!cjk || resultsRelevant(query, r)) results = dedupeResults(r);
         else irrelevant += 1;
@@ -1388,7 +1603,8 @@ export async function runWebSearch(
         anyEmpty = true;
       }
     } catch (err: unknown) {
-      quota.markBlocked('serper', 300_000);
+      markBackendBlocked('serper', 300_000);
+      recordBackendFailure('serper', Date.now() - startedAt, err);
       failed.push(`Serper: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1397,9 +1613,11 @@ export async function runWebSearch(
   // via the TAVILY_API_KEY env var. On failure or (for CJK) a relevance-gated-
   // out set, degrade to the free HTML backends below.
   if (deps.env('TAVILY_API_KEY') && !cooldownActive('tavily')) {
+    const startedAt = Date.now();
     try {
       const r = await tavilySearch(query, maxResults, deps);
-      if (quota.registerUse('tavily', 60_000, 20)) quota.markBlocked('tavily', 60_000);
+      recordBackendAnswer('tavily', r.length, Date.now() - startedAt);
+      if (quota.registerUse('tavily', 60_000, 20)) markBackendBlocked('tavily', 60_000);
       if (r.length > 0) {
         // API results are usually on-topic; the CJK relevance gate still
         // applies so a bad API answer degrades to scraping.
@@ -1409,7 +1627,8 @@ export async function runWebSearch(
         anyEmpty = true;
       }
     } catch (err: unknown) {
-      quota.markBlocked('tavily', 300_000);
+      markBackendBlocked('tavily', 300_000);
+      recordBackendFailure('tavily', Date.now() - startedAt, err);
       failed.push(`Tavily: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1417,9 +1636,11 @@ export async function runWebSearch(
   // 3) Exa neural-search backend: opt-in via the EXA_API_KEY env var; same
   // cooldown/use-cap treatment as Serper and Tavily.
   if (deps.env('EXA_API_KEY') && !cooldownActive('exa')) {
+    const startedAt = Date.now();
     try {
       const r = await exaSearch(query, maxResults, deps);
-      if (quota.registerUse('exa', 60_000, 30)) quota.markBlocked('exa', 60_000);
+      recordBackendAnswer('exa', r.length, Date.now() - startedAt);
+      if (quota.registerUse('exa', 60_000, 30)) markBackendBlocked('exa', 60_000);
       if (r.length > 0) {
         if (!cjk || resultsRelevant(query, r)) results = dedupeResults(r);
         else irrelevant += 1;
@@ -1427,7 +1648,8 @@ export async function runWebSearch(
         anyEmpty = true;
       }
     } catch (err: unknown) {
-      quota.markBlocked('exa', 300_000);
+      markBackendBlocked('exa', 300_000);
+      recordBackendFailure('exa', Date.now() - startedAt, err);
       failed.push(`Exa: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1438,8 +1660,10 @@ export async function runWebSearch(
   // where every public engine is blocked. Tried right after the API
   // backends, before scraping.
   if (results.length === 0 && deps.env('SEARXNG_URL') && !cooldownActive('SearXNG')) {
+    const startedAt = Date.now();
     try {
       const r = await searxngSearch(query, maxResults, deps);
+      recordBackendAnswer('SearXNG', r.length, Date.now() - startedAt);
       if (r.length > 0) {
         if (!cjk || resultsRelevant(query, r)) results = dedupeResults(r);
         else irrelevant += 1;
@@ -1447,7 +1671,8 @@ export async function runWebSearch(
         anyEmpty = true;
       }
     } catch (err: unknown) {
-      quota.markBlocked('SearXNG', 300_000);
+      markBackendBlocked('SearXNG', 300_000);
+      recordBackendFailure('SearXNG', Date.now() - startedAt, err);
       failed.push(`SearXNG: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1461,11 +1686,11 @@ export async function runWebSearch(
   if (results.length === 0) {
     // 冷却中的 structured 后端直接不进扇出（与 HTML 层 activeBackends、旧
     // Rust backend_blocked 同语义——搬运时曾漏掉这层过滤）。
-    const structured: Array<{ label: string; fetch: () => Promise<SearchResult[]> }> = [
+    const structured: Array<{ label: string; fetch: () => Promise<SearchResult[]> }> = sortBackendsByHealth([
       { label: 'DuckDuckGo Instant', fetch: guarded('DuckDuckGo Instant', () => ddgInstantSearch(query, maxResults, deps)) },
       { label: 'Wikipedia', fetch: guarded('Wikipedia', () => wikipediaSearch(query, maxResults, deps)) },
       { label: 'Google News RSS', fetch: guarded('Google News RSS', () => googleNewsSearch(query, maxResults, deps)) },
-    ].filter((b) => !cooldownActive(b.label));
+    ]).filter((b) => !cooldownActive(b.label));
     const outcome = await firstRelevantResult(query, structured);
     if (outcome.results) {
       results = outcome.results;
@@ -1587,7 +1812,7 @@ export async function runWebSearch(
   ];
   // A failed/rate-limited backend sits in cooldown (30s) so the next query
   // skips it instead of re-hitting the same dead endpoint.
-  const activeBackends = backends.filter((b) => !cooldownActive(b.label));
+  const activeBackends = sortBackendsByHealth(backends).filter((b) => !cooldownActive(b.label));
 
   // 6) Free HTML backends, probed IN PARALLEL — first relevant set wins
   // ("first win"), so a dead/slow/irrelevant backend no longer serializes
@@ -1635,24 +1860,27 @@ export async function runWebSearch(
   // is reachable. Each engine is rate-limited via the shared quota: a failed
   // or over-budget engine cools down instead of being re-hit every query.
   if (results.length === 0) {
-    const jinaEngines: Array<{ label: string; run: () => Promise<SearchResult[]> }> = [
+    const jinaEngines: Array<{ label: string; run: () => Promise<SearchResult[]> }> = sortBackendsByHealth([
       { label: 'Bing via Jina', run: () => jinaBingSearch(query, maxResults, deps) },
       { label: 'Google via Jina', run: () => jinaGoogleSearch(query, maxResults, deps) },
       { label: 'DDG via Jina', run: () => jinaDuckDuckGoSearch(query, maxResults, deps) },
-    ];
+    ]);
     for (const engine of jinaEngines) {
       if (results.length > 0) break;
       if (cooldownActive(engine.label)) continue;
+      const startedAt = Date.now();
       try {
         const r = await engine.run();
-        if (quota.registerUse(engine.label, 60_000, 20)) quota.markBlocked(engine.label, 60_000);
+        recordBackendAnswer(engine.label, r.length, Date.now() - startedAt);
+        if (quota.registerUse(engine.label, 60_000, 20)) markBackendBlocked(engine.label, 60_000);
         if (r.length > 0) {
           results = dedupeResults(r);
         } else {
           anyEmpty = true;
         }
       } catch (err: unknown) {
-        quota.markBlocked(engine.label, 60_000);
+        markBackendBlocked(engine.label, 60_000);
+        recordBackendFailure(engine.label, Date.now() - startedAt, err);
         failed.push(`${engine.label}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
@@ -1666,6 +1894,7 @@ export async function runWebSearch(
       // When some backends were unreachable, say so — the model should not
       // conclude the query is bad when the real cause was network.
       const unreachable = failed.length > 0 ? ` (some backends unreachable: ${failed.join('; ')})` : '';
+      persistBackendHealth(deps);
       return {
         ok: true,
         output: `No results found for "${query}" on the available search backends (${searchBackendNames(cjk, deps.env)}) — the backends returned either no hits or only content unrelated to the query${unreachable}. Do NOT repeat the same query — rephrase it (broader terms, simpler wording, or English), or use web_fetch on a URL you expect to contain the information.`,
@@ -1676,15 +1905,20 @@ export async function runWebSearch(
     // blindly retry, and how to recover. This is the message the failure
     // policy feeds back on.
     const details = failed.length > 0 ? failed.join('; ') : 'all backends unreachable';
+    const health = backendHealthSummary();
+    const healthLine = health ? ` Recent backend health: ${health}.` : '';
+    persistBackendHealth(deps);
     return {
       ok: false,
-      output: `Web search failed on all backends (${details}). This looks like a network or rate-limit issue rather than a bad query — do NOT retry web_search immediately with the same or similar queries. Retry later, or use web_fetch on a URL you expect to contain the information.`,
+      output: `Web search failed on all backends (${details}). This looks like a network or rate-limit issue rather than a bad query — do NOT retry web_search immediately with the same or similar queries. Retry later, or use web_fetch on a URL you expect to contain the information.${healthLine}`,
     };
   }
 
   const output = results
     .map((r, i) => `${i + 1}. ${r.title}\n   ${r.snippet}\n   ${r.url}`)
     .join('\n\n');
+  // 先落健康度、再写结果缓存：某些测试/适配器只保留最后一次 cacheSet。
+  persistBackendHealth(deps);
   deps.cacheSet?.(cacheKey, output, SEARCH_TTL_MS);
 
   return { ok: true, output };

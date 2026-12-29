@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/turnNoteBudget.ts
 // 回合内机制提醒的节流（2026-11-21）。
 //
@@ -33,7 +34,7 @@ export interface TurnNoteBudget {
 
 export function turnNoteGap(): number {
   if (typeof process === 'undefined') return TURN_NOTE_GAP;
-  const raw = process.env?.PURE_TURN_NOTE_GAP;
+  const raw = hostEnv()?.PURE_TURN_NOTE_GAP;
   if (raw === undefined) return TURN_NOTE_GAP;
   const parsed = Number.parseInt(raw, 10);
   // 0 / 1 = 不节流（同轮内仍按同文去重一次，避免同一轮推两条一模一样的）。

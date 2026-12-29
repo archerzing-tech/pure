@@ -6,6 +6,17 @@
 
 use crate::*;
 
+/// PURE_* 进程环境变量（GUI 开关通道）：Tauri WebView 没有 Node 的 process.env，
+/// 前端启动时先经该命令取回再加载主模块，PURE_DESKTOP_APP_TOOLKIT /
+/// PURE_RICH_PRESENTATION / PURE_ENV_* / PURE_WORK_CONTEXT_BUDGET_TOKENS 等开关
+/// 才能在 GUI 里同样生效。只透传 PURE_ 前缀，不把其他环境变量暴露给页面。
+#[tauri::command]
+pub(crate) fn pure_env_flags() -> HashMap<String, String> {
+    std::env::vars()
+        .filter(|(key, _)| key.starts_with("PURE_"))
+        .collect()
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  System Info
 // ═══════════════════════════════════════════════════════════════════════════════

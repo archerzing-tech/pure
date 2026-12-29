@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/verificationHygiene.ts
 // 验证卫生与重复验证硬收口（2026-12-24 审计 backlog 1 / 4）。
 //
@@ -12,12 +13,12 @@
 
 /** 开关：默认开，PURE_REPEAT_VERIFY=0 关闭（A/B 与回退用，同 PURE_GREEN_GATE 思路）。 */
 export function repeatVerificationEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_REPEAT_VERIFY !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_REPEAT_VERIFY !== '0';
 }
 
 /** 验证卫生开关：默认开，PURE_VERIFY_HYGIENE=0 关闭（验证脚本落点拒写 + 已通过复用）。 */
 export function verificationHygieneEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_VERIFY_HYGIENE !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_VERIFY_HYGIENE !== '0';
 }
 
 /** 同一验证命令在无代码改动时最多真跑几次（第 3 次起开始拦）。 */

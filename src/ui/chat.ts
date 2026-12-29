@@ -65,6 +65,7 @@ import { ContextEngine, estimateTokens, type ContextCompactionResult, type Conte
 import { REFLECTION_MAX_TOKENS } from '../harness/LessonReflector';
 import { isGitMutationCommand, Tags, BUILT_IN_TOOLS } from '../coding-agent/ToolRegistry';
 import { IMAGE_GEN_TOOL_DEF } from '../shared/toolDefs';
+import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../shared/desktopAppToolkit';
 import type { BranchRawFilePort } from '../shared/branchOverlayPort';
 import type { BranchMergeCommitPort } from '../shared/branchMergeCommit';
 import { BranchWorktreeManager } from '../coding-agent/branchWorktree';
@@ -6458,6 +6459,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
           ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
           ...SYS_INFO_DEFS,
           ...DYNAMIC_CAPABILITY_TOOL_DEFS,
+          ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
           ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
           // 纯聊天（无工作区）也保留交互卡：提问与方案选择跟文件系统无关。
           ASK_USER_TOOL_DEF,
@@ -6653,6 +6655,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
             ...SYS_INFO_DEFS,
             ...DYNAMIC_CAPABILITY_TOOL_DEFS,
+            // P3-1：无工作区分支没有 discover 通路，显式开关开启时直接把可选工具包
+            // 放进 pinned 清单，否则 GUI 里开了 PURE_DESKTOP_APP_TOOLKIT=1 也看不到工具。
+            ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
             ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
           ];
       const conventions = chatTurn ? '' : await loadGuiConventions(effectiveWorkspace || undefined, userText);

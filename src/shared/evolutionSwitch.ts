@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/evolutionSwitch.ts
 // P3-3：自进化/睡眠反思从默认常驻改为 opt-in。
 //
@@ -14,7 +15,7 @@ export const EVOLUTION_ENABLED_ENV = 'PURE_EVOLUTION_ENABLED';
 export const EVOLUTION_DISABLED_ENV = 'PURE_EVOLUTION_DISABLED';
 
 function envOf(): Record<string, string | undefined> | undefined {
-  return typeof process !== 'undefined' ? process.env : undefined;
+  return hostEnv();
 }
 
 /** 环境变量是否显式要求关闭进化层（兼容旧 kill switch）。 */

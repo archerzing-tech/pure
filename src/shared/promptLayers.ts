@@ -205,7 +205,7 @@ export function wantsCapabilityLadder(prompt: string): boolean {
  *
  * 放尾部：它随请求变化，尾巴变动只让尾巴重预填（同 capabilities / task_mode）。
  */
-export const VISUAL_BLOCK_POINTER = `Visual output — deliver any picture, chart, map, or diagram so it ends up VISIBLE inside the reply. Fence tags: svg (hand-drawn picture), mermaid / puml (structural diagrams), ascii (plain-text diagram), chart (data visual), map (real-world geography), paint (static geometric illustration).
+export const VISUAL_BLOCK_POINTER = `Visual output — deliver any picture, chart, map, or diagram so it ends up VISIBLE inside the reply. Rich visuals outrank plain text. Fence tags: svg (hand-drawn picture), mermaid / puml (structural diagrams), ascii (plain-text diagram), chart (data visual), map (real-world geography), paint (static geometric illustration).
 HUMAN EYES FIRST (root rule): quantitative data (trends, forecasts, comparisons, shares, distributions) reads fastest as a CHART — not prose or a table (the eye traces a trend along a line, not across table cells or bars). Pick the type by human reading: change over time / forecast / trend -> line; comparing categories -> bar / hbar (long labels); share of a whole -> pie; two variables together -> scatter. Table only when exact numbers matter.
 A fenced block IS the picture — it renders inline as written. A script (Python/matplotlib etc.) also works, but its output file stays invisible until referenced inline as ![desc](/absolute/path.png); a bare path or tool result alone never renders as a picture. Full per-form guides (when each form fits, when NOT, exact DSL rules, failure behavior) live behind the presentation_guide tool — call it before emitting chart/map/paint blocks unless their syntax is already in context (svg/mermaid/puml you can write from your own knowledge), and whenever unsure which form fits.`;
 
@@ -213,7 +213,7 @@ A fenced block IS the picture — it renders inline as written. A script (Python
  *  显式表现包（PURE_RICH_PRESENTATION=1）。比原版短，且不再枚举或教模型
  *  使用 chart/map/mermaid 等未启用的重渲染形式。 */
 export const CORE_VISUAL_POINTER = `Visual output — deliver content so it ends up VISIBLE inside the reply using the core forms: Markdown tables, embedded image/file cards, collapsible <details> blocks, and plain-text fenced blocks (including ascii diagrams).
-A file alone stays invisible until referenced inline as ![desc](/absolute/path.png); a bare path or tool result never renders as a picture. Rich presentation forms (mermaid/PlantUML diagrams, chart DSL, map DSL, HTML cards, svg/paint, LaTeX, Lottie/WebP previews) are an optional presentation pack and are OFF by default. With the pack off, use Markdown tables and plain-text blocks instead; if the user explicitly needs a rich form, tell them to enable it with PURE_RICH_PRESENTATION=1.`;
+A file alone stays invisible until referenced inline as ![desc](/absolute/path.png); a bare path or tool result never renders as a picture. Rich presentation forms (mermaid/PlantUML diagrams, chart DSL, map DSL, HTML cards, svg/paint, LaTeX, Lottie/WebP previews) are turned OFF by PURE_RICH_PRESENTATION=0. With the pack off, use Markdown tables and plain-text blocks instead; if the user explicitly needs a rich form, tell them to re-enable it with PURE_RICH_PRESENTATION=1.`;
 
 /** routing 决策精要 — 机械注入版（2026-11-02 第三刀）。两轮真机判例
  *  （session_1793600755798_1 / session_1793602596186_3）：请求点名图的归宿

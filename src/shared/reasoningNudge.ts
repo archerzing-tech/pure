@@ -1,3 +1,4 @@
+import { hostEnv } from './hostEnv';
 // src/shared/reasoningNudge.ts
 // 思考体量的回合内反馈（2026-12-06 appwall 真机判例）：同一个 user 回合里
 // 单轮流式 reasoning 最高到 5 万字符、整回合 27 万字符，模型在里面反复
@@ -61,7 +62,7 @@ export interface ReasoningNudgeTracker {
  * WebView 里没有 process，落到默认分支。
  */
 function envCapChars(): number | undefined {
-  const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_REASONING_CAP_CHARS;
+  const raw = hostEnv()?.PURE_REASONING_CAP_CHARS;
   if (raw === undefined) return undefined;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;

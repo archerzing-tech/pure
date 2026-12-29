@@ -18,6 +18,7 @@
 // 只能从 85% 猜「刚才压没压」。只记 defer：compact-now 之后前缀已经换掉，
 // 再念旧命中率是过期事实。
 
+import { hostEnv } from './hostEnv';
 import type { TokenUsage } from './types';
 
 export interface CacheWindowSample {
@@ -69,7 +70,7 @@ export const DEFAULT_CACHE_WINDOW_CONFIG: CacheWindowConfig = {
 /** env 可覆盖（A/B 与回退用）；缺省 6 万 token：0% 命中会话在 6 万即压，
  *  原 10 万线对几万 token 的单步上下文永远不触发（2026-12-26 真机实测）。 */
 export function coldCompactionFloorTokens(): number {
-  const raw = typeof process === 'undefined' ? undefined : process.env?.PURE_COLD_COMPACT_FLOOR_TOKENS;
+  const raw = hostEnv()?.PURE_COLD_COMPACT_FLOOR_TOKENS;
   if (raw === undefined) return 60_000;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 60_000;
@@ -158,7 +159,7 @@ export function takeCacheWindowDisclosure(key = ''): string | undefined {
  *  软线以上照旧按 85% 压——也就是引入 defer 之前的行为；硬预算、
  *  stale-write、未到软线三条不受影响。 */
 export function cacheWindowDeferEnabled(): boolean {
-  return typeof process === 'undefined' || process.env?.PURE_CACHE_WINDOW_DEFER !== '0';
+  return hostEnv() === undefined || hostEnv()?.PURE_CACHE_WINDOW_DEFER !== '0';
 }
 
 export function emptyCacheWindowState(): CacheWindowState {

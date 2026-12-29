@@ -9,8 +9,14 @@ import {
   quota,
   resetSearchCookieJar,
   resultsRelevant,
+  resetSearchBackendHealth,
+  backendHealthSnapshot,
+  backendHealthScore,
+  BACKEND_HEALTH_CACHE_KEY,
+  BACKEND_HEALTH_TTL_MS,
   type PageFetchResult,
   type SearchNetDeps,
+  type BackendHealthRecord,
 } from '../webSearch';
 
 const ok = (body: string, contentType = 'application/json'): PageFetchResult => ({
@@ -49,6 +55,7 @@ function keylessNet(calls: string[], respond: (url: string) => PageFetchResult):
 beforeEach(() => {
   quota.clear();
   resetSearchCookieJar();
+  resetSearchBackendHealth();
 });
 
 describe('runWebSearch 编排契约', () => {
@@ -145,6 +152,128 @@ describe('runWebSearch 编排契约', () => {
     expect(stored).not.toBeNull();
     expect(stored!.value).toContain('https://rust-lang.org/');
     expect(stored!.ttlMs).toBe(15 * 60 * 1000);
+  });
+
+  it('后端健康度跨进程保留：冷却与统计写入共享缓存，重启后仍跳过冷却后端', async () => {
+    const store = new Map<string, string>();
+    const ttlByKey = new Map<string, number>();
+    const cacheDeps = {
+      cacheGet: (key: string) => store.get(key),
+      cacheSet: (key: string, value: string, ttlMs: number) => {
+        store.set(key, value);
+        ttlByKey.set(key, ttlMs);
+      },
+    };
+    const firstCalls: string[] = [];
+    await runWebSearch('rust async', 10, {
+      ...keylessNet(firstCalls, () => {
+        throw new Error('unable to connect');
+      }),
+      ...cacheDeps,
+    });
+    expect(firstCalls.length).toBeGreaterThan(0);
+    expect(store.has(BACKEND_HEALTH_CACHE_KEY)).toBe(true);
+    expect(ttlByKey.get(BACKEND_HEALTH_CACHE_KEY)).toBe(BACKEND_HEALTH_TTL_MS);
+    const saved = JSON.parse(store.get(BACKEND_HEALTH_CACHE_KEY)!) as Record<string, BackendHealthRecord>;
+    expect(saved['DuckDuckGo']?.fail).toBeGreaterThanOrEqual(1);
+    expect(saved['DuckDuckGo']?.blockedUntil).toBeGreaterThan(Date.now());
+    expect(saved['DuckDuckGo']?.lastError).toContain('unable to connect');
+
+    // 模拟进程重启：清空内存配额与健康表，仅保留共享缓存。
+    quota.clear();
+    resetSearchBackendHealth();
+    const secondCalls: string[] = [];
+    const outcome = await runWebSearch('rust async', 10, {
+      ...keylessNet(secondCalls, () => ok('<html></html>', 'text/html')),
+      ...cacheDeps,
+    });
+    expect(secondCalls).toEqual([]);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.output).toContain('Web search failed on all backends');
+  });
+
+  it('成功应答记录 ok 与延迟统计，并在失败文案里附带后端健康摘要', async () => {
+    const store = new Map<string, string>();
+    const outcome = await runWebSearch('rust async', 10, {
+      ...serperOnlyNet([]),
+      cacheGet: (key) => store.get(key),
+      cacheSet: (key, value) => store.set(key, value),
+    });
+    expect(outcome.ok).toBe(true);
+    const health = backendHealthSnapshot();
+    expect(health.serper?.ok).toBe(1);
+    expect(health.serper?.fail).toBe(0);
+    expect(health.serper?.samples).toBe(1);
+    expect(health.serper?.lastOkAt).toBeGreaterThan(0);
+    const saved = JSON.parse(store.get(BACKEND_HEALTH_CACHE_KEY)!) as Record<string, BackendHealthRecord>;
+    expect(saved.serper?.ok).toBe(1);
+
+    // 全失败文案带上健康摘要，便于判断「今天搜索为什么慢/失败」。
+    resetSearchBackendHealth();
+    const failOutcome = await runWebSearch('rust async', 10, {
+      fetchPage: async () => {
+        throw new Error('boom');
+      },
+      env: () => '',
+    });
+    expect(failOutcome.ok).toBe(false);
+    expect(failOutcome.output).toContain('Recent backend health:');
+    expect(failOutcome.output).toContain('fail=1');
+  });
+
+  it('按持久健康度排序：稳定且快的后端优先，失败多的后端后置', () => {
+    const now = Date.now();
+    const good: BackendHealthRecord = {
+      ok: 8, fail: 0, empty: 0, samples: 8, totalLatencyMs: 800,
+      lastLatencyMs: 100, lastOkAt: now, lastFailAt: 0, lastError: '', blockedUntil: 0, updatedAt: now,
+    };
+    const bad: BackendHealthRecord = {
+      ok: 0, fail: 6, empty: 0, samples: 0, totalLatencyMs: 0,
+      lastLatencyMs: 8000, lastOkAt: 0, lastFailAt: now, lastError: 'timeout', blockedUntil: 0, updatedAt: now,
+    };
+    const neutral: BackendHealthRecord = {
+      ok: 0, fail: 0, empty: 0, samples: 0, totalLatencyMs: 0,
+      lastLatencyMs: 0, lastOkAt: 0, lastFailAt: 0, lastError: '', blockedUntil: 0, updatedAt: 0,
+    };
+    expect(backendHealthScore(good)).toBeGreaterThan(backendHealthScore(neutral));
+    expect(backendHealthScore(bad)).toBeLessThan(backendHealthScore(neutral));
+    expect(backendHealthScore(good)).toBeGreaterThan(backendHealthScore({ ...good, totalLatencyMs: 80_000 }));
+
+    // 通过缓存恢复健康表后，Jina 顺序应把健康后端排前（Bing 失败多、DDG 稳定）。
+    const now2 = Date.now();
+    const blockedUntil = now2 + 600_000;
+    const blockedRecord = { ...neutral, blockedUntil, updatedAt: now2 };
+    const health = {
+      'DuckDuckGo Instant': blockedRecord,
+      Wikipedia: blockedRecord,
+      'Google News RSS': blockedRecord,
+      DuckDuckGo: blockedRecord,
+      Bing: blockedRecord,
+      Brave: blockedRecord,
+      Mojeek: blockedRecord,
+      'Bing via Jina': bad,
+      'DDG via Jina': good,
+    };
+    const store = new Map<string, string>([[BACKEND_HEALTH_CACHE_KEY, JSON.stringify(health)]]);
+    const calls: string[] = [];
+    quota.clear();
+    resetSearchBackendHealth();
+    return (async () => {
+      await runWebSearch('rust async', 10, {
+        fetchPage: async (url) => {
+          calls.push(url);
+          throw new Error('jina down');
+        },
+        env: () => '',
+        cacheGet: (key) => store.get(key),
+        cacheSet: (key, value) => store.set(key, value),
+      });
+      const jinaCalls = calls.filter((u) => u.includes('r.jina.ai'));
+      expect(jinaCalls).toHaveLength(3);
+      expect(jinaCalls[0]).toContain('html.duckduckgo.com');
+      expect(jinaCalls[1]).toContain('google.com');
+      expect(jinaCalls[2]).toContain('bing.com');
+    })();
   });
 });
 
