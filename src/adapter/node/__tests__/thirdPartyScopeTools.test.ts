@@ -57,6 +57,22 @@ describe('list_files skips dependency directories by default', () => {
     expect(r.success).toBe(true);
     expect(norm(String(r.result))).toContain('pkg/index.js');
   });
+
+  it('P3-5 list_files pattern skips dependency directories by default', async () => {
+    const r = await adapter.execute(call('list_files', { pattern: '**/*.js' }));
+    expect(r.success).toBe(true);
+    expect(String(r.result)).toContain('No files matching');
+    expect(norm(String(r.result))).not.toContain('node_modules');
+  });
+
+  it('P3-5 list_files pattern returns workspace-relative file matches and honors explicit dependency paths', async () => {
+    const ts = await adapter.execute(call('list_files', { pattern: '**/*.ts' }));
+    expect(ts.success).toBe(true);
+    expect(norm(String(ts.result))).toContain('src/a.ts');
+    const deps = await adapter.execute(call('list_files', { pattern: 'node_modules/**/*.js' }));
+    expect(deps.success).toBe(true);
+    expect(norm(String(deps.result))).toContain('pkg/index.js');
+  });
 });
 
 describe('glob_files skips dependency directories by default', () => {

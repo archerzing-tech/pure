@@ -2439,7 +2439,7 @@ ${formatResearchTimeBaseline(currentTimeContext())}
 研究范围：${scope || '无限制'}
 
 研究方法：
-1. 使用 researcher_web、web_public_api 和 web_scrape 工具查找相关信息（researcher_web 一站式研究并带回引用来源与证据，web_public_api 适合天气/汇率/股票等结构化查询，web_scrape 适合已知 URL 的页面抓取）
+1. 使用 researcher_web、web_public_api 和 web_fetch 工具查找相关信息（researcher_web 一站式研究并带回引用来源与证据，web_public_api 适合天气/汇率/股票等结构化查询，web_fetch 适合已知 URL 的页面抓取）
 2. 识别关键概念和术语
 3. 查找权威来源和官方文档
 4. 整理发现，用清晰简洁的方式总结

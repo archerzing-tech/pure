@@ -27,6 +27,7 @@
 
 import { directLatencyEmaOf, directRouteAlive, directRouteDead } from './netRoute';
 import { networkPosture } from './network/posture';
+import { githubAccelerationEnabled } from './environmentAdapters';
 // ── 优先级（2026-10-26 定稿；2026-10-31 auto 模式并入）：同一份 GitHub 下载
 // 面上可能同时存在三套路由意愿，按「显式度」排成一条链，谁显式谁先手，任何
 // 一级网络类失败都落到下一级：
@@ -186,6 +187,8 @@ export function githubMirrorPrefix(key: unknown, customPrefix = ''): string {
  * 想把流量交给第三方，静默换节点违背这个选择。
  */
 export function githubFallbackPrefixes(key: unknown, customPrefix = ''): string[] {
+  // P3-4：环境适配层显式关闭时退回官方直连，不拼任何第三方镜像前缀。
+  if (!githubAccelerationEnabled()) return [''];
   const normalized = normalizeGithubMirrorKey(key);
   if (normalized === 'direct') return [''];
   const selected = githubMirrorPrefix(normalized, customPrefix);
@@ -353,6 +356,7 @@ export function githubAutoMirrorFirst(
     pickedPosture?: import('./network/posture').NetworkPosture;
   } = {},
 ): boolean {
+  if (!githubAccelerationEnabled()) return false;
   // dead 与 alive 是互斥的硬证据，先于一切软信号：死期内直连必死无疑，
   // 刚跑通则用户网络明确可用——这条顺序保证新增信号永远压不过实测结局。
   if (directRouteDead(url, now)) return true;
@@ -386,6 +390,7 @@ export function githubMirrorLadderPrefixes(
     pickedPosture?: import('./network/posture').NetworkPosture;
   } = {},
 ): string[] {
+  if (!githubAccelerationEnabled()) return [];
   const normalized = normalizeGithubMirrorKey(key);
   if (normalized === 'direct') return [];
   if (normalized === 'auto') return githubAutoMirrorFirst(url, now, opts) ? githubFallbackPrefixes(key, customPrefix) : [];
@@ -502,6 +507,7 @@ function mirrorHealthFresh(key: string, now: number): MirrorHealthEntry | null {
 /** 下载链每一跳、设置页每次测速都从这里记账。latencyMs 给设置页测速样本；
  *  不传 = 无样本（旧调用点行为不变，只记死活）。 */
 export function recordMirrorOutcome(key: string, ok: boolean, error?: string, latencyMs?: number): void {
+  if (!githubAccelerationEnabled()) return;
   if (!key || key === 'direct') return;
   ensureMirrorHealthLoaded();
   const prev = mirrorHealth.get(key);

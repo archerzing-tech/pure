@@ -26,6 +26,7 @@
 // 持久化沿用 netGuard 的形态（localStorage，尽力而为）。
 
 import { hostOf } from './netGuard';
+import { networkRoutingEnabled } from './environmentAdapters';
 
 export { hostOf };
 
@@ -224,6 +225,10 @@ export function netRouteSurfacePair(
 ): { proxyUrl: string; fallbackProxyUrl: string | null } {
   if (!proxyUrl) return { proxyUrl: '', fallbackProxyUrl: null };
   const retryable = !NO_RETRY_SURFACES.has(surface);
+  // P3-4：路由脑关闭时只保留「直连优先 + 通用代理兜底」，不再查分类/学习表。
+  if (!networkRoutingEnabled()) {
+    return { proxyUrl: '', fallbackProxyUrl: retryable ? proxyUrl : null };
+  }
   const fallback = SURFACE_CLASS[surface] === 'proxy-first' ? 'proxy' : 'direct';
   const route = routeForKey(
     surfaceKey(surface),
@@ -309,6 +314,7 @@ export function recordWarmPrior(
   sample: { direct?: { ok: boolean; ms: number }; proxy?: { ok: boolean; ms: number } },
   now = Date.now(),
 ): void {
+  if (!networkRoutingEnabled()) return;
   const host = normalizeRouteHost(baseUrl);
   if (!host) return;
   const clean = (s?: { ok: boolean; ms: number }) =>
@@ -348,6 +354,7 @@ function proxyKey(proxyUrl: string): string {
 
 /** 从成功/失败结果里学习代理 endpoint 健康（探测或真实请求撞墙均可喂）。 */
 export function recordProxyProbe(proxyUrl: string, ok: boolean, now = Date.now(), latencyMs?: number): void {
+  if (!networkRoutingEnabled()) return;
   const url = String(proxyUrl ?? '').trim();
   if (!url) return;
   ensureLoaded();
@@ -579,6 +586,7 @@ function routeForKey(key: string, hasProxy: boolean, now: number, fallback: NetR
 export function resolveNetRoute(hostOrUrl: string, hasProxy: boolean, now = Date.now(), proxyUrl?: string): NetRoute {
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return 'direct';
+  if (!networkRoutingEnabled()) return 'direct';
   const fallback = classifyHostName(host) === 'proxy-first' ? 'proxy' : 'direct';
   return routeForKey(host, hasProxy, now, proxyFallbackFor(proxyUrl ?? '', now, fallback));
 }
@@ -595,6 +603,7 @@ export function resolveNetRoute(hostOrUrl: string, hasProxy: boolean, now = Date
  * 过期即 false——自动回到直连探路，直连恢复则自然走直连。
  */
 export function directRouteDead(hostOrUrl: string, now = Date.now()): boolean {
+  if (!networkRoutingEnabled()) return false;
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return false;
   ensureLoaded();
@@ -610,6 +619,7 @@ export function directRouteDead(hostOrUrl: string, now = Date.now()): boolean {
  * 「直连刚跑通过」的一侧证据，才能决定不绕公共代理。
  */
 export function directRouteAlive(hostOrUrl: string, now = Date.now()): boolean {
+  if (!networkRoutingEnabled()) return false;
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return false;
   ensureLoaded();
@@ -627,6 +637,7 @@ export function directRouteAlive(hostOrUrl: string, now = Date.now()): boolean {
  * 正在 serving 时也能读到直连槽的历史样本。过期行返回 undefined。
  */
 export function directLatencyEmaOf(hostOrUrl: string, now = Date.now()): number | undefined {
+  if (!networkRoutingEnabled()) return undefined;
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return undefined;
   ensureLoaded();
@@ -639,6 +650,7 @@ export function directLatencyEmaOf(hostOrUrl: string, now = Date.now()): number 
 /** 只读：该 host 代理路的响应头时延 EMA。与 directLatencyEmaOf 对称，
  *  供 posture 的「谁快用谁」参考与诊断展示。 */
 export function proxyLatencyEmaOf(hostOrUrl: string, now = Date.now()): number | undefined {
+  if (!networkRoutingEnabled()) return undefined;
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return undefined;
   ensureLoaded();
@@ -662,6 +674,7 @@ export function recordNetOutcome(
    *  调用方没量——慢直连判据跳过，行为与不加此参逐字节一致。 */
   headersMs?: number,
 ): void {
+  if (!networkRoutingEnabled()) return;
   const host = normalizeRouteHost(hostOrUrl);
   if (!host) return;
   // 本地/环回没有「代理优先」可言，记了也只会污染分类面。
@@ -671,6 +684,7 @@ export function recordNetOutcome(
 
 /** 出口面的学习入口（key 已是内部形态，不做 URL 解析）。 */
 export function recordNetSurfaceOutcome(surface: NetSurface, route: NetRoute, ok: boolean, now = Date.now()): void {
+  if (!networkRoutingEnabled()) return;
   recordRouteForKey(surfaceKey(surface), route, ok, now);
 }
 
@@ -785,6 +799,7 @@ export function netRouteProxyPair(url: string, proxyUrl: string): NetRoutePair {
   const host = normalizeRouteHost(url);
   if (!proxyUrl || !host) return { proxyUrl: '', fallbackProxyUrl: null, host: null };
   if (classifyHostName(host) === 'neutral') return { proxyUrl: '', fallbackProxyUrl: null, host };
+  if (!networkRoutingEnabled()) return { proxyUrl: '', fallbackProxyUrl: proxyUrl, host };
   const hostClass = classifyHostName(host);
   const fallback = proxyFallbackFor(proxyUrl, Date.now(), hostClass === 'proxy-first' ? 'proxy' : 'direct');
   return routeForKey(host, true, Date.now(), fallback) === 'proxy'

@@ -4,7 +4,7 @@
 // moved here verbatim from chat.ts so the settings page and the chat path can
 // never drift apart: both import isToolEnabled from this module.
 
-import { BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, isPublicToolName } from '../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, isHiddenToolName, isPublicToolName } from '../shared/toolDefs';
 import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../shared/desktopAppToolkit';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS, isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { imageGenEnabled } from '../shared/providers';
@@ -115,6 +115,9 @@ export function listToolInventory(config: PureConfig, opts: { hasWorkspace: bool
     // (web_search / web_fetch) still execute for replayed sessions but never
     // appear in model tool lists, so they must not show up as available here.
     if (!isPublicToolName(def.name) && !isDynamicCapabilityTool(def.name)) continue;
+    // P3-5：隐藏的旧别名（web_scrape / glob_files / search_files）不进模型清单，
+    // 设置页可用工具也不该把它们当可见项展示。
+    if (isHiddenToolName(def.name)) continue;
     descriptions.set(def.name, def.description);
   }
 

@@ -1668,7 +1668,7 @@ export async function runWebSearch(
       const unreachable = failed.length > 0 ? ` (some backends unreachable: ${failed.join('; ')})` : '';
       return {
         ok: true,
-        output: `No results found for "${query}" on the available search backends (${searchBackendNames(cjk, deps.env)}) — the backends returned either no hits or only content unrelated to the query${unreachable}. Do NOT repeat the same query — rephrase it (broader terms, simpler wording, or English), or use web_fetch / web_scrape on a URL you expect to contain the information.`,
+        output: `No results found for "${query}" on the available search backends (${searchBackendNames(cjk, deps.env)}) — the backends returned either no hits or only content unrelated to the query${unreachable}. Do NOT repeat the same query — rephrase it (broader terms, simpler wording, or English), or use web_fetch on a URL you expect to contain the information.`,
       };
     }
     // Every backend errored (none returned empty): almost always network /
@@ -1678,7 +1678,7 @@ export async function runWebSearch(
     const details = failed.length > 0 ? failed.join('; ') : 'all backends unreachable';
     return {
       ok: false,
-      output: `Web search failed on all backends (${details}). This looks like a network or rate-limit issue rather than a bad query — do NOT retry web_search immediately with the same or similar queries. Retry later, or use web_fetch / web_scrape on a URL you expect to contain the information.`,
+      output: `Web search failed on all backends (${details}). This looks like a network or rate-limit issue rather than a bad query — do NOT retry web_search immediately with the same or similar queries. Retry later, or use web_fetch on a URL you expect to contain the information.`,
     };
   }
 

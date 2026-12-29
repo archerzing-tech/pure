@@ -43,7 +43,7 @@ import { BACKGROUND_LOG_MISS_HINT, buildBackgroundLaunchPlan, buildBackgroundRes
 import { listTasks, registerTask, unregisterTask } from '../../shared/taskRegistry';
 import { IMAGE_READ_MAX_BYTES, imageMimeForPath, sniffImageMime } from '../../shared/imageFiles';
 import { filterResearchSources, isOfficialDocumentationSource, makeResearchPayload, parseWebSearchText, type ResearchSource } from '../../shared/research';
-import { isPublicToolName } from '../../shared/toolDefs';
+import { isHiddenToolName, isPublicToolName } from '../../shared/toolDefs';
 import { downloadHub, type DownloadProgress, type DownloadController } from '../../shared/downloadHub';
 import type { WorkspaceRestoreResult, WorkspaceSnapshotBatch, WorkspaceSnapshotEntry, WorkspaceSnapshotPort } from '../../shared/workspaceSnapshot';
 import { classifyRewrite, rewriteRefusal } from '../../shared/rewriteGate';
@@ -382,7 +382,7 @@ export class NodeToolAdapter implements ToolAdapter {
   }
 
   getTools(): ToolDefinition[] {
-    return this.tools.filter((tool) => isPublicToolName(tool.name));
+    return this.tools.filter((tool) => isPublicToolName(tool.name) && !isHiddenToolName(tool.name));
   }
 
   getMetadata(toolName: string): { sideEffects?: boolean; isWrite?: boolean } | undefined {
@@ -818,7 +818,7 @@ export class NodeToolAdapter implements ToolAdapter {
     const items = entries.slice(0, DIR_LISTING_MAX);
     const listing = items.length > 0 ? items.join('\n') : '(empty directory)';
     const head = `[read_file：'${displayPath}' 是目录，以下为其内容${truncated ? `（前 ${DIR_LISTING_MAX} 项）` : ''}；读具体文件请在 path 补全到文件名。]`;
-    const footnote = truncated ? `\n\n[截断] 仅显示前 ${DIR_LISTING_MAX} 项；目录还有更多内容，请缩小 path 或使用 glob_files。` : '';
+    const footnote = truncated ? `\n\n[截断] 仅显示前 ${DIR_LISTING_MAX} 项；目录还有更多内容，请缩小 path 或用 list_files 的 pattern 过滤。` : '';
     return {
       id: `tool_${Date.now()}`,
       toolName: 'read_file',
@@ -1224,6 +1224,7 @@ export class NodeToolAdapter implements ToolAdapter {
   private async handleListFiles(args: Record<string, unknown>, start: number): Promise<ToolResult> {
     const dirPath = await this.resolve(String(args.path || '.'));
     const recursive = Boolean(args.recursive);
+    const pattern = typeof args.pattern === 'string' ? args.pattern.trim() : '';
 
     // Bun.file(dirPath).exists() returns false for DIRECTORIES (Bun.file only
     // resolves regular files) — every real directory was misreported as
@@ -1237,6 +1238,35 @@ export class NodeToolAdapter implements ToolAdapter {
       ? Math.floor(args.maxResults)
       : DEFAULT_MAX_LIST_RESULTS;
     const maxResults = Math.min(Math.max(1, requestedMax), ABSOLUTE_MAX_LIST_RESULTS);
+
+    // P3-5：合并旧 glob_files 入口——带 pattern 时只返回匹配文件，路径相对
+    // 搜索目录（与旧 glob_files 契约一致）；三方件过滤规则不变。
+    if (pattern) {
+      const files: string[] = [];
+      const glob = new Bun.Glob(pattern);
+      const explicitScope = isThirdPartyPath(pathRelative(this.workspace, dirPath)) || isThirdPartyPath(pattern);
+      let truncated = false;
+      for await (const entry of glob.scan({ cwd: dirPath, absolute: false, onlyFiles: true })) {
+        if (!explicitScope && isThirdPartyPath(entry)) continue;
+        if (files.length >= maxResults) {
+          truncated = true;
+          break;
+        }
+        files.push(entry);
+      }
+      files.sort();
+      const listing = files.length > 0 ? files.join('\n') : `No files matching "${pattern}"`;
+      return {
+        id: `tool_${Date.now()}`,
+        toolName: 'list_files',
+        result: truncated
+          ? `${listing}\n\n[截断] 仅显示前 ${maxResults} 项；请缩小 pattern 或提高 maxResults。`
+          : listing,
+        success: true,
+        duration: Date.now() - start,
+      };
+    }
+
     const items: string[] = [];
     const glob = new Bun.Glob(recursive ? '**/*' : '*');
     let truncated = false;
@@ -1259,7 +1289,7 @@ export class NodeToolAdapter implements ToolAdapter {
     items.sort();
     const listing = items.length > 0 ? items.join('\n') : '(empty directory)';
     const result = truncated
-      ? `${listing}\n\n[截断] 仅显示前 ${maxResults} 项；目录还有更多内容，请缩小 path 或使用 glob_files。${skippedThirdParty ? '依赖目录（node_modules 等）默认跳过。' : ''}`
+      ? `${listing}\n\n[截断] 仅显示前 ${maxResults} 项；目录还有更多内容，请缩小 path 或用 pattern 过滤。${skippedThirdParty ? '依赖目录（node_modules 等）默认跳过。' : ''}`
       : listing;
     return {
       id: `tool_${Date.now()}`,
@@ -2214,7 +2244,8 @@ export class NodeToolAdapter implements ToolAdapter {
 
   private async handleWebFetch(args: Record<string, unknown>, signal: AbortSignal | undefined, start: number): Promise<ToolResult> {
     const url = String(args.url);
-    const maxChars = typeof args.maxChars === 'number' ? args.maxChars : 20000;
+    const selector = typeof args.selector === 'string' ? args.selector.trim() || undefined : undefined;
+    const maxChars = Math.min(typeof args.maxChars === 'number' ? args.maxChars : 20000, 50000);
 
     // Host circuit breaker: a known-dead host fails instantly with a skip
     // directive instead of walking the full fallback chain again.
@@ -2225,7 +2256,7 @@ export class NodeToolAdapter implements ToolAdapter {
     // Page cache: the same URL (with the same selector/maxChars bucket) served
     // within the hour comes from disk — news pages change but an agent loop
     // re-reading the same article mid-task does not need a second fetch.
-    const pageKey = pageCacheKey(url, undefined, maxChars);
+    const pageKey = pageCacheKey(url, selector, maxChars);
     const cachedPage = webCache().get(pageKey);
     if (cachedPage !== undefined) {
       return {
@@ -2241,7 +2272,7 @@ export class NodeToolAdapter implements ToolAdapter {
     const abort = createAbortController(signal, 60000);
 
     try {
-      const outcome = await this.fetchPageWithFallbacks(url, { signal: abort.signal });
+      const outcome = await this.fetchPageWithFallbacks(url, { selector, signal: abort.signal });
       if (outcome && 'httpStatus' in outcome) {
         // 4xx 主机可达，但不是所有 4xx 都等于「资源不存在」：403/406/429 是
         // 站点拒绝请求（UA/请求头/限流），说成页面已删除会把模型带偏。

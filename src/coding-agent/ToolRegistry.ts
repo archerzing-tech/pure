@@ -12,7 +12,7 @@ import type { WorkspaceSnapshotPort } from '../shared/workspaceSnapshot';
 import type { PermissionManager } from './PermissionManager';
 import { REQUEST_PLAN_TOOL_NAME, REQUEST_PLAN_TIMEOUT_MS, type PlanControl } from './planControlTool';
 import { ASK_USER_TOOL_NAME, PRESENT_OPTIONS_TOOL_NAME, ASK_USER_TIMEOUT_MS, type UserInteractionPort } from './interactionTool';
-import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES, MERGE_BRANCH_TOOL_NAME, isPublicToolName } from '../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, TAIL_DEFERRED_TOOLS, MERGE_BRANCH_TOOL_NAME, isHiddenToolName, isPublicToolName, tailToolsResidentEnabled } from '../shared/toolDefs';
 import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled, type DesktopAppToolName } from '../shared/desktopAppToolkit';
 import { isDynamicCapabilityTool } from '../shared/dynamicCapabilityTools';
 import { safeParseArgs } from '../shared/format';
@@ -278,7 +278,12 @@ export class ToolRegistry implements ToolAdapter {
    *    30 天观测里多数零调用。MCP 工具仍默认隐藏。 */
   private isResidentVisible(tool: TaggedTool): boolean {
     const { name, tags } = tool;
-    if (isPublicToolName(name)) return name === 'discover_tools' || CORE_TOOL_NAMES.has(name);
+    if (isPublicToolName(name)) {
+      if (name === 'discover_tools') return true;
+      // P3-5：按使用面数据退回 deferred 的低频工具，开关打开时可整体恢复常驻。
+      if (TAIL_DEFERRED_TOOLS.has(name)) return tailToolsResidentEnabled();
+      return CORE_TOOL_NAMES.has(name);
+    }
     if (isDynamicCapabilityTool(name)) return capabilityToolsStayResident();
     return tags.includes(Tags.EXTERNAL);
   }
@@ -288,7 +293,7 @@ export class ToolRegistry implements ToolAdapter {
    *  意外变成模型可见）。 */
   private isDeferableTool(tool: TaggedTool): boolean {
     if (tool.tags.includes(Tags.AGENT)) return false;
-    if (HIDDEN_TOOL_NAMES.has(tool.name)) return false;
+    if (isHiddenToolName(tool.name)) return false;
     if (this.isResidentVisible(tool)) return false;
     if (isDynamicCapabilityTool(tool.name)) return true;
     return isPublicToolName(tool.name) || tool.tags.includes(Tags.MCP);
@@ -311,7 +316,7 @@ export class ToolRegistry implements ToolAdapter {
     const activated: TaggedTool[] = [];
     for (const name of this.activatedDeferred) {
       const tool = byName.get(name);
-      if (tool && !this.isResidentVisible(tool)) activated.push(tool);
+      if (tool && !isHiddenToolName(tool.name) && !this.isResidentVisible(tool)) activated.push(tool);
     }
     return activated
       .filter((tool) => !this.visibilityGate || this.visibilityGate(tool.name))
@@ -406,7 +411,7 @@ export class ToolRegistry implements ToolAdapter {
         toolName: toolCall.function.name,
         success: true,
         duration: Date.now() - started,
-        result: `No deferred tool matches "${query}". The resident tools already cover the everyday loop (file read/write/edit, find_files/code_searcher, execute_command, web_search/web_fetch, download_file). The deferred catalog currently holds: ${catalog.join(', ') || '(empty — everything matching is already activated)'}. Try different or broader keywords.`,
+        result: `No deferred tool matches "${query}". The resident tools already cover the everyday loop (file read/write/edit, list_files/code_searcher, execute_command, web_search/web_fetch). The deferred catalog currently holds: ${catalog.join(', ') || '(empty — everything matching is already activated)'}. Try different or broader keywords.`,
       };
     }
     const rendered = activated

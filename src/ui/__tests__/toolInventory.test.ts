@@ -5,7 +5,7 @@
 // mirrors createToolAdapter's available().
 
 import { describe, expect, it } from 'bun:test';
-import { BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF } from '../../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, isHiddenToolName } from '../../shared/toolDefs';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from '../../shared/dynamicCapabilityTools';
 import { defaults } from '../config';
 import { listToolInventory, isToolEnabled, toolGate, FS_TOOL_NAMES } from '../toolInventory';
@@ -25,11 +25,11 @@ describe('completeness', () => {
     const names = entries().map((e) => e.name).sort();
     const expected = [...BUILT_IN_TOOL_DEFS, IMAGE_GEN_TOOL_DEF, ...DYNAMIC_CAPABILITY_TOOL_DEFS]
       .map((d) => d.name)
-      // Legacy-hidden (search_files — the research tool migration folded it
-      // into code_searcher + find_files) executes but never shows up in model
-      // tool lists — the inventory must not advertise it either.
+      // Legacy-hidden tools (search_files folded into code_searcher; P3-5
+      // folded web_scrape into web_fetch and glob_files into list_files) still
+      // execute for replay/compatibility but must not be advertised either.
       // （web_search/web_fetch 自 2026-10-31 P0-1 起公开可见，不再过滤。）
-      .filter((n) => n !== 'search_files')
+      .filter((n) => !isHiddenToolName(n))
       .sort();
     expect(names).toEqual(expected);
     expect(new Set(names).size).toBe(names.length);
@@ -66,7 +66,7 @@ describe('settings-toggle gating', () => {
     expect(gitOff.get('git_status')?.disabledReason).toBe('toggle:git');
 
     const webOff = byName({ ...cfg(), toolBrowser: false });
-    expect(webOff.get('web_scrape')?.disabledReason).toBe('toggle:browser');
+    expect(webOff.get('web_fetch')?.disabledReason).toBe('toggle:browser');
     expect(webOff.get('researcher_docs')?.disabledReason).toBe('toggle:browser');
     // download_file is not matched by the web-tool name list — nothing gates it.
     expect(webOff.get('download_file')?.enabled).toBe(true);
@@ -93,7 +93,7 @@ describe('plain-chat second gate (no workspace)', () => {
     expect(map.get('execute_command')?.disabledReason).toBe('needWorkspace');
     expect(map.get('create_document')?.disabledReason).toBe('needWorkspace');
     expect(map.get('download_file')?.disabledReason).toBe('needWorkspace');
-    expect(map.get('web_scrape')?.enabled).toBe(true);
+    expect(map.get('web_fetch')?.enabled).toBe(true);
     expect(map.get('sys_info')?.enabled).toBe(true);
     expect(map.get('search_agent_skills')?.enabled).toBe(true);
     expect(map.get('connect_mcp_server')?.enabled).toBe(true);

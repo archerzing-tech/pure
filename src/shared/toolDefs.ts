@@ -101,12 +101,13 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'list_files',
-    description: 'List files and directories in the workspace. Large results are capped and report when truncated. Third-party dependency directories (node_modules, venv, target, dist, …) are skipped by default — pass one explicitly in `path` (or when the user asks to audit dependencies) to list it.',
+    description: 'List files and directories in the workspace, or filter filenames with a glob pattern. Large results are capped and report when truncated. Third-party dependency directories (node_modules, venv, target, dist, …) are skipped by default — pass one explicitly in `path` (or when the user asks to audit dependencies) to list it.',
     input_schema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Directory to list (relative to workspace). Default: workspace root' },
         recursive: { type: 'boolean', description: 'List recursively. Default: false' },
+        pattern: { type: 'string', description: 'Optional glob filter for matching file paths, e.g. "**/*.ts"; returns files only (replaces the legacy glob_files entry)' },
         maxResults: { type: 'number', description: 'Maximum entries to return (default 2000, hard max 5000)' },
       },
       required: [],
@@ -232,12 +233,13 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'web_fetch',
-    description: 'Fetch and extract readable text from a text/HTML/JSON/PDF page — follows meta-refresh redirects and falls back across Jina Reader / Wayback Machine / Firecrawl when blocked or binary. Pages over ~8k characters auto-condense to key points (reply notes the original size); pass raw:true with maxChars for exact verbatim text. If nothing usable returns, do NOT retry the same URL — use web_search or pick another page; for a factual lookup no built-in tool serves, find a no-key API via the public-apis directory (github.com/public-apis/public-apis) and fetch its endpoint — never invent data.',
+    description: 'Fetch and extract readable text from a text/HTML/JSON/PDF/feed page — optional selector (#id/.class/tag) scopes extraction, follows meta-refresh redirects and falls back across Jina Reader / Wayback Machine / Firecrawl when blocked or binary. Pages over ~8k characters auto-condense to key points (reply notes the original size); pass raw:true with maxChars for exact verbatim text. If nothing usable returns, do NOT retry the same URL — use web_search or pick another page; for a factual lookup no built-in tool serves, find a no-key API via the public-apis directory (github.com/public-apis/public-apis) and fetch its endpoint — never invent data.',
     input_schema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Full URL to fetch (https://...)' },
-        maxChars: { type: 'number', description: 'Max characters to return (default 20000)' },
+        selector: { type: 'string', description: 'Optional content scope: #id, .class, or a tag name (article, main)' },
+        maxChars: { type: 'number', description: 'Max characters to return (default 20000, max 50000)' },
         raw: { type: 'boolean', description: 'Return raw page text instead of the auto-extracted summary; use when you need exact verbatim quotes (pair with maxChars)' },
       },
       required: ['url'],
@@ -245,7 +247,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'discover_tools',
-    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table carries the everyday loop; the long tail (git family, deep research, document writers, network diagnostics, package sources, browser automation & screenshots), the capability tools (agent skill search/install, MCP server search/connect/register, channel setup, desktop control & pure window instances) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Use it when the job matches one of those (e.g. "git commit", "docx", "diagnose network", "install skill", "mcp server", "configure channel") or names a capability/MCP tool. Returns each match\'s full schema; matches are immediately callable for the rest of the session.',
+    description: 'Search the deferred tool catalog and ACTIVATE the matches for this session. The resident table carries the everyday loop; the long tail (git history/branches, deep research, document writers, network diagnostics, package sources, browser automation & screenshots, file downloads, topic file search), the capability tools (agent skill search/install, MCP server search/connect/register, channel setup, desktop control & pure window instances) and EVERY connected MCP server\'s tools live behind this index — query it before reporting that a capability is missing. Use it when the job matches one of those (e.g. "git commit", "docx", "diagnose network", "install skill", "mcp server", "configure channel") or names a capability/MCP tool. Returns each match\'s full schema; matches are immediately callable for the rest of the session.',
     input_schema: {
       type: 'object',
       properties: {
@@ -279,7 +281,7 @@ export const BUILT_IN_TOOL_DEFS = [
   },
   {
     name: 'web_public_api',
-    description: 'Structured-data lookup through curated no-key public APIs: weather, air quality, geocode, news, wiki, IP, FX, stock, GitHub, World Bank economic indicators (GDP / population / unemployment / inflation). Use for concrete factual lookups like "北京天气", "北京PM2.5", "中国GDP是多少", "100 usd to cny", or "苹果股价" — returns ready-to-use formatted data directly. When no structured source matches, it automatically falls back to web search (disable with searchOnMiss:false). Not for general discovery or ambiguous questions — use researcher_web for those. When no built-in source fits a factual lookup either, consult the public-API directories (github.com/public-apis/public-apis — large curated list by category; some entries are stale or need a key, prefer auth: "No"; github.com/n0shake/Public-APIs as supplement) for a no-key API and fetch its documented endpoint with web_fetch / web_scrape — NEVER invent data; if only key-gated APIs fit, say so and ask whether the user can provide a key.',
+    description: 'Structured-data lookup through curated no-key public APIs: weather, air quality, geocode, news, wiki, IP, FX, stock, GitHub, World Bank economic indicators (GDP / population / unemployment / inflation). Use for concrete factual lookups like "北京天气", "北京PM2.5", "中国GDP是多少", "100 usd to cny", or "苹果股价" — returns ready-to-use formatted data directly. When no structured source matches, it automatically falls back to web search (disable with searchOnMiss:false). Not for general discovery or ambiguous questions — use researcher_web for those. When no built-in source fits a factual lookup either, consult the public-API directories (github.com/public-apis/public-apis — large curated list by category; some entries are stale or need a key, prefer auth: "No"; github.com/n0shake/Public-APIs as supplement) for a no-key API and fetch its documented endpoint with web_fetch — NEVER invent data; if only key-gated APIs fit, say so and ask whether the user can provide a key.',
     input_schema: {
       type: 'object',
       properties: {
@@ -543,16 +545,48 @@ export const PUBLIC_TOOL_NAMES = new Set([
  */
 /** 执行面保留、但对模型完全不可见的工具：既不在常驻清单，也不进 discover 候选。
  *  与「deferred」不同——deferred 有发现路径，hidden 没有。 */
-export const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(['search_files']);
+/** P3-5：合并进其它入口后保留执行兼容的旧别名，默认不进目录也不进常驻。
+ *  web_scrape 的能力已并入 web_fetch（selector/feed/JSON/PDF）；glob_files 的
+ *  过滤已并入 list_files 的 pattern 参数。设置 PURE_LEGACY_TOOL_ALIASES=1 可把
+ *  它们重新放回 deferred 目录（仍非常驻），方便旧流程显式找回。 */
+export const LEGACY_TOOL_ALIASES: ReadonlySet<string> = new Set(['web_scrape', 'glob_files']);
+
+/** P3-5：按 P0-3 使用面数据从常驻清单移到 deferred 的长尾工具；执行能力不变，
+ *  经 discover_tools 激活。设置 PURE_TAIL_TOOLS_RESIDENT=1 可退回常驻。 */
+export const TAIL_DEFERRED_TOOLS: ReadonlySet<string> = new Set(['find_files', 'download_file']);
+
+function envFlagOne(switchName: string): boolean {
+  return typeof process !== 'undefined' && process.env?.[switchName] === '1';
+}
+
+export function legacyToolAliasesVisible(): boolean {
+  return envFlagOne('PURE_LEGACY_TOOL_ALIASES');
+}
+
+export function tailToolsResidentEnabled(): boolean {
+  return envFlagOne('PURE_TAIL_TOOLS_RESIDENT');
+}
+
+/** 对模型完全不可见的工具：即使有 discover_tools 也不出现（search_files 永久隐藏；
+ *  旧别名仅在显式开关打开时恢复目录可见性）。 */
+export const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(['search_files', ...LEGACY_TOOL_ALIASES]);
+
+export function isHiddenToolName(name: string): boolean {
+  if (!HIDDEN_TOOL_NAMES.has(name)) return false;
+  if (LEGACY_TOOL_ALIASES.has(name) && legacyToolAliasesVisible()) return false;
+  return true;
+}
 
 export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'read_file', 'write_file', 'edit_file', 'execute_command', 'find_files',
+  'read_file', 'write_file', 'edit_file', 'execute_command',
   // 结构性定位回常驻（2026-11-17）：中大型项目的理解成本集中在「工作区长
   // 什么样、有哪些文件」——这两个工具被 deferred 化后，模型要先猜关键词或
   // 额外调一次 discover_tools 才能回答最基本的「目录里有什么」，首轮空转
   // 直接吃掉理解预算。它们无副作用、schema 很小，常驻代价远低于误解成本。
-  'list_files', 'glob_files',
-  'code_searcher', 'web_search', 'web_fetch', 'download_file',
+  // P3-5 收紧：glob_files 并入 list_files(pattern)，find_files 与 download_file
+  // 按 P0-3 低使用量退回 deferred；需要时经 discover_tools 激活或开开关恢复。
+  'list_files',
+  'code_searcher', 'web_search', 'web_fetch',
   // 收尾三件回常驻（2026-11-22）：编码任务的最后一步总是「看改了什么 → 提交」或
   // 「看当前状态」。deferred 化后每次收尾都要先 discover_tools 激活一次，白付
   // 一轮；三者 schema 很小，常驻代价低于这轮成本。git_log/git_branch 仍是长尾。

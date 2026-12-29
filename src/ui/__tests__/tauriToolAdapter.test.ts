@@ -347,6 +347,46 @@ describe('Tauri Tier-2/3 web tool execution paths', () => {
     expect(seen.selector).toBeNull();
     expect(seen.maxChars).toBe(20000);
   });
+
+  it('P3-5 forwards web_fetch selector and maxChars to Rust', async () => {
+    let seenCommand = '';
+    let seen: Record<string, unknown> = {};
+    const invoke = async (command: string, args?: Record<string, unknown>) => {
+      seenCommand = command;
+      seen = args ?? {};
+      return 'Fetched content';
+    };
+    const result = await new TauriToolAdapter('/ws', '', '', '', invoke).execute(
+      toolCall('web_fetch', { url: 'https://example.com/page', selector: '#main', maxChars: 5000 }),
+    );
+    expect(result.success).toBe(true);
+    expect(seenCommand).toBe('web_fetch');
+    expect(seen).toMatchObject({
+      workspace: '/ws',
+      url: 'https://example.com/page',
+      selector: '#main',
+      maxChars: 5000,
+    });
+  });
+
+  it('P3-5 forwards list_files pattern to Rust', async () => {
+    let seen: Record<string, unknown> = {};
+    const invoke = async (command: string, args?: Record<string, unknown>) => {
+      expect(command).toBe('list_files');
+      seen = args ?? {};
+      return 'src/a.ts';
+    };
+    const result = await new TauriToolAdapter('/ws', '', '', '', invoke).execute(
+      toolCall('list_files', { path: '.', pattern: '**/*.ts', maxResults: 10 }),
+    );
+    expect(result.success).toBe(true);
+    expect(seen).toMatchObject({
+      workspace: '/ws',
+      path: '.',
+      pattern: '**/*.ts',
+      maxResults: 10,
+    });
+  });
 });
 
 describe('Tauri researcher execution paths', () => {

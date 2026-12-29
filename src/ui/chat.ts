@@ -1673,8 +1673,8 @@ async function readProjectPaths(
   if (!rootListing) return undefined;
   const rootNames = evidenceListingLines(rootListing);
   if (rootNames.length === 0) return undefined;
-  // glob 只回文件，不回目录：与根目录名单的差集就是子目录。
-  const rootFilesListing = await runEvidenceTool(adapter, 'glob_files', { pattern: '*', path: '.', maxResults: PLAN_EVIDENCE_MAX_ROOT_ENTRIES });
+  // pattern 只回文件，不回目录：与根目录名单的差集就是子目录。
+  const rootFilesListing = await runEvidenceTool(adapter, 'list_files', { pattern: '*', path: '.', maxResults: PLAN_EVIDENCE_MAX_ROOT_ENTRIES });
   const rootFiles = new Set(rootFilesListing ? evidenceListingLines(rootFilesListing) : []);
   // 截断文案是中文的（"[截断] 仅显示前 N 项"），不能只认英文。
   let truncated = /\[截断\]|truncated/i.test(rootListing);
@@ -9889,7 +9889,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         const rawError = String(err?.message || err);
         const imageError = userImages.length > 0 && /image|vision|multimodal|content[_ -]?type|unsupported|400/i.test(rawError);
         const visibleError = imageError
-          ? '当前模型或接口拒绝了图片输入，可能不支持视觉理解。请切换到支持图片的模型后重试；本次不会再通过 web_scrape 查找图片。'
+          ? '当前模型或接口拒绝了图片输入，可能不支持视觉理解。请切换到支持图片的模型后重试；本次不会再通过 web_fetch 查找图片。'
           : rawError;
         lastSeg.el.textContent = t('chat.error', 'Error: {msg}').replace('{msg}', visibleError);
         lastSeg.el.classList.add('error');
@@ -9901,7 +9901,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // not scroll out of sight in 2.5s.
         const rawError = String(err?.message || err);
         const visibleError = userImages.length > 0 && /image|vision|multimodal|content[_ -]?type|unsupported|400/i.test(rawError)
-          ? '当前模型或接口拒绝了图片输入，可能不支持视觉理解。请切换到支持图片的模型后重试；本次不会再通过 web_scrape 查找图片。'
+          ? '当前模型或接口拒绝了图片输入，可能不支持视觉理解。请切换到支持图片的模型后重试；本次不会再通过 web_fetch 查找图片。'
           : rawError;
         showToast(t('chat.error', 'Error: {msg}').replace('{msg}', visibleError), 8000);
       }

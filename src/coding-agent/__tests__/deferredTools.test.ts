@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { ToolRegistry, Tags } from '../ToolRegistry';
 import { CodingAgent } from '../CodingAgent';
-import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, HIDDEN_TOOL_NAMES } from '../../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, CORE_TOOL_NAMES, isHiddenToolName } from '../../shared/toolDefs';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from '../../shared/dynamicCapabilityTools';
 import type { LLMAdapter } from '../../shared/types';
 
@@ -47,8 +47,51 @@ describe('deferred tool table (framework-reform phase 3)', () => {
     for (const resident of ['git_status', 'git_diff', 'git_commit']) {
       expect(names, resident).toContain(resident);
     }
-    for (const tail of ['git_log', 'git_branch', 'researcher_web', 'web_scrape', 'diagnose_network', 'switch_package_source', 'create_document', 'sys_info', 'search_files']) {
+    for (const tail of ['git_log', 'git_branch', 'researcher_web', 'web_scrape', 'glob_files', 'find_files', 'download_file', 'diagnose_network', 'switch_package_source', 'create_document', 'sys_info', 'search_files']) {
       expect(names, tail).not.toContain(tail);
+    }
+    // P3-5：find_files / download_file 退回 discover 目录后仍可按名激活；
+    // web_scrape / glob_files 已并入 web_fetch / list_files，默认连 discover 也不出现。
+    expect(registry.searchDeferredTools('find_files', 5).map((t) => t.name)).toContain('find_files');
+    expect(registry.searchDeferredTools('download_file', 5).map((t) => t.name)).toContain('download_file');
+    expect(registry.searchDeferredTools('web_scrape', 5).map((t) => t.name)).not.toContain('web_scrape');
+    expect(registry.searchDeferredTools('glob_files', 5).map((t) => t.name)).not.toContain('glob_files');
+  });
+
+  it('PURE_TAIL_TOOLS_RESIDENT=1 restores find_files / download_file to the resident table', () => {
+    const registry = new ToolRegistry(noopExecutor);
+    const prev = process.env.PURE_TAIL_TOOLS_RESIDENT;
+    process.env.PURE_TAIL_TOOLS_RESIDENT = '1';
+    try {
+      const names = registry.getTools().map((t) => t.name);
+      expect(names).toContain('find_files');
+      expect(names).toContain('download_file');
+      // 旧别名/永久隐藏项不随此开关恢复。
+      expect(names).not.toContain('glob_files');
+      expect(names).not.toContain('web_scrape');
+      expect(names).not.toContain('search_files');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_TAIL_TOOLS_RESIDENT;
+      else process.env.PURE_TAIL_TOOLS_RESIDENT = prev;
+    }
+    const restored = registry.getTools().map((t) => t.name);
+    expect(restored).not.toContain('find_files');
+    expect(restored).not.toContain('download_file');
+  });
+
+  it('PURE_LEGACY_TOOL_ALIASES=1 restores deferred discoverability without making aliases resident', () => {
+    const registry = new ToolRegistry(noopExecutor);
+    const prev = process.env.PURE_LEGACY_TOOL_ALIASES;
+    process.env.PURE_LEGACY_TOOL_ALIASES = '1';
+    try {
+      const names = registry.getTools().map((t) => t.name);
+      expect(names).not.toContain('web_scrape');
+      expect(names).not.toContain('glob_files');
+      expect(registry.searchDeferredTools('web_scrape', 5).map((t) => t.name)).toContain('web_scrape');
+      expect(registry.searchDeferredTools('glob_files', 5).map((t) => t.name)).toContain('glob_files');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_LEGACY_TOOL_ALIASES;
+      else process.env.PURE_LEGACY_TOOL_ALIASES = prev;
     }
   });
 
@@ -248,7 +291,7 @@ describe('deferred tool table (framework-reform phase 3)', () => {
       if (CORE_TOOL_NAMES.has(def.name)) continue;
       // 隐藏工具（search_files）是 2026-11-22 检索面收口的刻意结果：执行面
       // 保留兼容、模型侧没有发现路径。它们不属于「死区」，单独豁免。
-      if (HIDDEN_TOOL_NAMES.has(def.name)) continue;
+      if (isHiddenToolName(def.name)) continue;
       const registry = new ToolRegistry(noopExecutor);
       const found = registry.searchDeferredTools(def.name, 20).map((t) => t.name);
       expect(found, `${def.name} must be discoverable`).toContain(def.name);

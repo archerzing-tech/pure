@@ -456,6 +456,20 @@ describe('NodeToolAdapter list_files', () => {
     expect(r.success).toBe(false);
     expect(String(r.error)).toContain('Directory not found');
   });
+
+  it('P3-5 supports glob filtering through list_files(pattern)', async () => {
+    const r = await adapter.execute(call({ pattern: 'src/**/*.ts' }));
+    expect(r.success).toBe(true);
+    const out = String(r.result).replaceAll('\\', '/');
+    expect(out).toContain('src/a.ts');
+    expect(out).not.toContain('b.ts');
+  });
+
+  it('P3-5 list_files(pattern) reports an empty match set clearly', async () => {
+    const r = await adapter.execute(call({ pattern: '**/*.none' }));
+    expect(r.success).toBe(true);
+    expect(String(r.result)).toContain('No files matching "**/*.none"');
+  });
 });
 
 describe('NodeToolAdapter workspace snapshots', () => {

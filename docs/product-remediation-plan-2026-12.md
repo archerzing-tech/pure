@@ -27,7 +27,7 @@
 | P0 | 观测与基线：上下文决策、压缩成本、工具使用面 | 已完成（P0-1/2/3 已落） | 记录进观测/session 统计，不存原文 |
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
-| P3 | 功能面收敛：重资产外置、工具入口合并 | 进行中（P3-1、P3-2、P3-3 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
+| P3 | 功能面收敛：重资产外置、工具入口合并 | 已完成（P3-1..P3-5 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
 | P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
 
 ## 三、分阶段施工单
@@ -114,9 +114,19 @@
   - 默认改为 opt-in：GUI `defaults().skills.evolution=false`，`chat.ts` / `delegableRoles` / `overlayRevertHost` / `toolQuarantineHost` 均改为显式 `=== true` 才生效；睡眠编排定时器、记忆棘轮、overlay 回退判定、设置页进化区块同口径仅在开启时运行/展示；CLI `createHarness` / `loadCliExternalTools` / `createTools` 默认关闭并支持 `PURE_EVOLUTION_ENABLED=1` 或配置显式开启；`REFLECTION_DEFAULTS.enabled=false`，Harness 仅在显式 `reflection.enabled:true` 或 `evolutionEnabled:true`（且未被显式关闭）时跑回合末反思。
   - 保留项：显式技能沉淀（“把这个做法沉淀成技能”→ `auto-*` SKILL.md）不依赖进化开关；记忆健康分/生命周期（`healthScore` 等）与归因/回滚机制、进化仪表盘数据读取保留原实现；睡眠编排纯核在宿主已 opt-in 后仍默认开启内部反思段。
   - 验收：新增 `evolutionSwitch.test.ts` 覆盖默认关闭、配置/环境变量开启与强制关闭优先级；`Harness.test.ts` 锁默认不反思与 `evolutionEnabled:true` 自动开启；`delegableRoles.test.ts`、`cliExternalTools.test.ts` 覆盖默认关闭与显式开启；既有睡眠编排、反思器与技能沉淀测试回归通过。
-- **P3-4 环境适配层**：WorkBuddy 桥/GitHub 加速/网络路由按环境开关打包，不侵入核心运行时主路径。
-- **P3-5 工具入口合并**：按 P0-3 数据合并搜索/网络/文件发现类重叠入口；长尾工具延迟加载。
-- 验收：核心常驻工具 schema 与 system 常驻段只降不升；每项外置有开关且主流程回归通过。
+- **P3-4 环境适配层（已落，2026-12-29）**：
+  - 新增 `src/shared/environmentAdapters.ts`：集中登记三件环境适配 `workbuddy-bridge` / `github-acceleration` / `network-routing`、各自开关与回退说明；默认保持现状（默认开启），显式 `0/false/off` 时关闭，非法值按默认。
+  - GitHub 加速开关 `PURE_ENV_GITHUB_ACCEL`：关闭后 `githubFallbackPrefixes` 只回官方直连、`githubDownloadAttempts` 不生成镜像尝试、镜像梯与 auto mirror-first 关闭、`recordMirrorOutcome` 不写学习表；Tauri 适配器跳过镜像重试分支与 accel 选路。
+  - 网络路由开关 `PURE_ENV_NET_ROUTING`：关闭后 `resolveNetRoute` 走直连、原生/出口 `netRoute*Pair` 退化为直连优先 + 通用代理兜底、`recordWarmPrior` / `recordProxyProbe` / `recordNetOutcome` / `recordNetSurfaceOutcome` 不写入、直连/代理健康读取不生效。
+  - WorkBuddy 桥开关 `PURE_ENV_WORKBUDDY_BRIDGE`：`scripts/workbuddy-hy4-bridge.mjs`、`workbuddy-hy4-bridge.sh`、`install-workbuddy-hy4-bridge.sh` 在显式关闭时优雅退出/拒绝安装，不启动端口也不改 launchd。
+  - 验收：`environmentAdapters.test.ts` 覆盖清单/开关口径、GitHub 加速与网络路由关闭回退、三类脚本在关闭态退出；既有 `githubAccel` / `netRoute` / Tauri 路由用例回归通过。
+- **P3-5 工具入口合并（已落，2026-12-29）**：
+  - 按 P0-3 使用面证据合并重叠入口：`web_fetch` 吸收 `web_scrape` 的 `selector` / feed / JSON / PDF 能力（Node 直读 PDF 与 Rust selector/feed/JSON 提取均支持）；`list_files` 增加 `pattern` 参数吸收 `glob_files` 的文件过滤，Node/Tauri/Rust 三端实现同步。
+  - 旧入口 `web_scrape` / `glob_files` 默认对模型不可见且不进 `discover_tools`（执行处理保留以兼容旧会话与本机脚本），`PURE_LEGACY_TOOL_ALIASES=1` 可把它们放回 deferred 目录（仍非常驻，不恢复常驻可见）。
+  - 长尾延迟：`find_files` / `download_file` 移出常驻 `CORE_TOOL_NAMES`，改由 `discover_tools` 按需激活；`PURE_TAIL_TOOLS_RESIDENT=1` 可退回旧常驻表。常驻核心保留 `list_files` / `code_searcher` / `web_search` / `web_fetch` / `git_status` / `git_diff` / `git_commit` / `discover_tools` / `presentation_guide` / `recall_history` / `generate_image`。
+  - 提示词与错误文案同步去掉对 `web_scrape` / `glob_files` / `search_files` 的旧入口指引，改指 `web_fetch` / `list_files(pattern)` / `code_searcher` 等可见入口；内部规划证据采集也改走 `list_files(pattern)`。
+  - 验收：常驻工具 schema 估算 5451 → 4735 token（-716 token，移除 find_files / glob_files / download_file 三个常驻 schema 并扣除 web_fetch/list_files 参数描述增量）；`deferredTools.test.ts` 覆盖默认可见性、两个恢复开关与 discover 目录；Node/Tauri/Rust 单测覆盖 `web_fetch(selector/feed/JSON/PDF)`、`list_files(pattern)` 与旧别名执行兼容；全量 `bun test` 通过。
+- 验收：核心常驻工具 schema 与 system 常驻段只降不升（P3 全程只减不增）；每项外置有开关且主流程回归通过。
 
 ### P4 工程与验证
 
@@ -143,6 +153,9 @@
 - 2026-12-28：P3-1 落地（桌面逆向/扩展工具链外置为可选工具包：7 个 schema 迁至 `desktopAppToolkit.ts`，默认工具目录不注册不发现，`PURE_DESKTOP_APP_TOOLKIT=1` 开启后经 discover 激活；默认提示词与技能文本改为指向显式技能/开关）。验证：`bun run typecheck`、`desktopAppToolkit.test.ts`、`toolDefs.test.ts`、`deferredTools.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`toolInventory.test.ts`。
 - 2026-12-28：P3-2 落地（富呈现能力外置为显式表现包：默认核心仅保留 table/image/fold/image_gen/ascii 与基础 Markdown/文件卡；`PURE_RICH_PRESENTATION=1` 恢复 Mermaid/PlantUML/chart/map/html/svg/paint/math 卡片、富视觉指针、按请求 DSL 与 CLI 线框说明；Lottie/WebP 默认降级为文件链接/无内联富预览，开启后恢复）。验证：`bun run typecheck`、`presentationPack.test.ts`、`presentationLibrary.test.ts`、`PromptAssembler.test.ts`、`promptLayers.test.ts`、`promptBudgetSnapshot.test.ts`、`deferredTools.test.ts`、`markdown.test.ts`、`artifactCards.test.ts`。
 - 2026-12-28：P3-3 落地（自进化/睡眠反思改为 opt-in：`evolutionSwitch.ts` 统一配置/环境变量判据，GUI 默认 `skills.evolution=false`、CLI 默认关闭并支持 `PURE_EVOLUTION_ENABLED=1` 或配置开启，`REFLECTION_DEFAULTS.enabled=false` 且 Harness 仅在显式开启时反思；显式技能沉淀、记忆健康分与归因/回滚保留）。验证：`bun run typecheck`、`evolutionSwitch.test.ts`、`Harness.test.ts`、`delegableRoles.test.ts`、`cliExternalTools.test.ts`、`sleepTimeHosts.test.ts`、`sleepTimeOrchestrator.test.ts`、`skillDistill.test.ts`、`LessonReflector.test.ts`、`chat.test.ts`。
+- 2026-12-29：P3-4 落地（环境适配层：`environmentAdapters.ts` 集中登记 WorkBuddy 桥 / GitHub 加速 / 网络路由三适配与 `PURE_ENV_*` 显式关闭开关；默认保持现状，关闭后分别优雅退出/拒绝安装、GitHub 直连无镜像、网络直连优先且不写学习表）。验证：`bun run typecheck`、`bun run lint:conventions`、`environmentAdapters.test.ts`、`githubAccel.test.ts`、`netRoute.test.ts`、`tauriToolAdapter.test.ts`。
+- 2026-12-29：P3-5 落地（工具入口合并与长尾延迟：`web_scrape` 并入 `web_fetch(selector/feed/JSON/PDF)`、`glob_files` 并入 `list_files(pattern)`，旧别名默认隐藏且可由 `PURE_LEGACY_TOOL_ALIASES=1` 恢复 deferred；`find_files` / `download_file` 退回 `discover_tools` 延迟目录，`PURE_TAIL_TOOLS_RESIDENT=1` 可恢复常驻；常驻 schema 5451 → 4735 token）。验证：`bun run typecheck`、`bun run lint:conventions`、`cargo test --lib list_files`、定向测试（deferredTools / toolDefs / promptToolContract / promptBudgetSnapshot / toolInventory / webTools / thirdPartyScopeTools / NodeToolAdapter / tauriToolAdapter / promptLayers / repoMap / shellEnv / environmentAdapters / githubAccel / netRoute）、全量 `bun test`（6959 pass / 4 skip / 0 fail）。
+- P3 阶段完成；进入 P4（P4-1/P4-2 待排期）。
 
 ## 五、回退与风险
 

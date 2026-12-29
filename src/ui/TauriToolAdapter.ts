@@ -7,7 +7,7 @@ import type { ToolAdapter, ToolCall, ToolResult, ToolDefinition, GeneratedImage 
 import { homeDir, join as joinPath } from '@tauri-apps/api/path';
 import { channelHasHttpVerify, parseCredentialPaste, type OnboardChannelId } from '../shared/channelCredentials';
 import type { Channel } from '@tauri-apps/api/core';
-import { BUILT_IN_TOOL_DEFS, TOOL_METADATA, isPublicToolName } from '../shared/toolDefs';
+import { BUILT_IN_TOOL_DEFS, TOOL_METADATA, isHiddenToolName, isPublicToolName } from '../shared/toolDefs';
 import { DESKTOP_APP_TOOL_DEFS, desktopAppToolkitEnabled } from '../shared/desktopAppToolkit';
 import { runGitTool, type GitToolName } from '../tools/impl/git';
 import { runBrowserTool, runScreenshotTool } from '../tools/impl/browser';
@@ -39,6 +39,7 @@ import { installDesktopControl } from '../shared/desktopToolkit';
 import { blockedHostMessage, contentStatusFromMessage, detectHijack, hijackReason, hostBlocked, isNetworkError, netFailureHint, recordNetFailure, recordNetSuccess } from '../shared/netGuard';
 import { primaryRewrite } from '../shared/sourceRewrite';
 import { githubAutoMirrorFirst, githubDownloadAttempts, githubFallbackPrefixes, githubAllPathsDeadNotice, githubMirrorLadderPrefixes, isAlreadyMirrored, isGithubDownloadUrl, mirrorIsDead, normalizeGithubMirrorKey, recordMirrorOutcome, unwrapGithubMirrorUrl } from '../shared/githubAccel';
+import { githubAccelerationEnabled } from '../shared/environmentAdapters';
 import { netRouteProxyPair, netRouteSurfacePair, recordNetOutcome, recordNetSurfaceOutcome, unblockAttemptsBeforeMirror, directLatencyEmaOf, type NetRoutePair } from '../shared/netRoute';
 import { formatNetworkPostureLine, networkPosture } from '../shared/network/posture';
 import { destFromUrl } from '../shared/network/dest';
@@ -1201,7 +1202,7 @@ export class TauriToolAdapter implements ToolAdapter {
 
   getTools(): ToolDefinition[] {
     return (tauriInvoke || this.invokeFn)
-      ? TOOL_DEFINITIONS.filter((tool) => isPublicToolName(tool.name) || isDynamicCapabilityTool(tool.name))
+      ? TOOL_DEFINITIONS.filter((tool) => !isHiddenToolName(tool.name) && (isPublicToolName(tool.name) || isDynamicCapabilityTool(tool.name)))
       : [];
   }
 
@@ -1369,6 +1370,8 @@ export class TauriToolAdapter implements ToolAdapter {
     args: Record<string, unknown>,
     signal: AbortSignal | undefined,
   ): Promise<ToolResult | null> {
+    // P3-4：环境适配层显式关闭 GitHub 加速时，不重跑镜像链也不做官方等价改写兜底。
+    if (!githubAccelerationEnabled()) return null;
     const originalUrl = String(args.url ?? '').trim();
     const retry = (url: string, excludeKey = ''): Promise<ToolResult> => {
       // 取消高于一切兜底：用户叫停后不再发起任何新的一跳（buffered 兜底路没有
@@ -1909,6 +1912,7 @@ export class TauriToolAdapter implements ToolAdapter {
             path: String(args.path ?? '.'),
             recursive: Boolean(args.recursive),
             maxResults: typeof args.maxResults === 'number' ? Math.floor(args.maxResults) : undefined,
+            ...(typeof args.pattern === 'string' && args.pattern.trim() ? { pattern: args.pattern.trim() } : {}),
           }) as string;
           return { id: toolCall.id, toolName: name, result: listing, success: true, duration: Date.now() - start };
         }
@@ -2087,7 +2091,7 @@ export class TauriToolAdapter implements ToolAdapter {
           // 分支共用的 mirrorFallback）；chainTried 在链进入即置位，直连再失败
           // 时不会重打整条链。
           const accelMode = normalizeGithubMirrorKey(this.githubMirror);
-          const accelOn = accelMode !== 'direct';
+          const accelOn = githubAccelerationEnabled() && accelMode !== 'direct';
           const mirrorLedger = { mirrorTried: [] as Array<{ label: string; error?: string }>, mirrorSkipped: [] as string[], chainTried: false };
           if (isGithubDownloadUrl(url) && !isAlreadyMirrored(url, this.githubAccelPrefixes())
             && (accelMode === 'auto' ? githubAutoMirrorFirst(url, Date.now(), { proxyUrl: this.proxyUrl }) : accelOn)) {
@@ -2585,6 +2589,7 @@ export class TauriToolAdapter implements ToolAdapter {
               (proxyUrl) => this.call('web_fetch', {
                 workspace: ws,
                 url: fetchUrl,
+                selector: typeof args.selector === 'string' ? args.selector : null,
                 maxChars: args.maxChars ?? 20000,
                 proxyUrl,
               }) as Promise<string>,

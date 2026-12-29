@@ -96,7 +96,16 @@ describe('web 抓取后提炼层契约', () => {
     expect(def.description).toContain('auto-condensed');
   });
 
-  it('web_fetch schema 同步带 raw', () => {
+  it('web_fetch schema 同步带 raw 与 selector（P3-5 吸收旧 web_scrape 能力）', () => {
     expect(schemaProps('web_fetch').raw).toBeDefined();
+    expect(schemaProps('web_fetch').selector).toBeDefined();
+    const def = BUILT_IN_TOOL_DEFS.find((d) => d.name === 'web_fetch')!;
+    expect(def.description).toContain('raw:true');
+    expect(def.description).toContain('auto-condense');
+  });
+
+  it('list_files schema carries pattern for the folded glob_files capability', () => {
+    expect(schemaProps('list_files').pattern).toBeDefined();
+    expect(schemaProps('list_files').maxResults).toBeDefined();
   });
 });

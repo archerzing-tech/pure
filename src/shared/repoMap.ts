@@ -196,7 +196,7 @@ export function formatRepoMap(input: FormatRepoMapInput): string {
   const header = [
     '<repo_map>',
     `Workspace snapshot: ${input.totalFiles} source/entry files${input.truncated ? ' (listing truncated — not the whole tree)' : ''}. Format: path — top-level declarations.`,
-    'This is a scan taken when the turn started, not ground truth: files created since then may be missing. Confirm a path with find_files or code_searcher before concluding it does not exist, and use read_file(outline:true) for line numbers or signatures.',
+    'This is a scan taken when the turn started, not ground truth: files created since then may be missing. Confirm a path with list_files or code_searcher before concluding it does not exist, and use read_file(outline:true) for line numbers or signatures.',
   ];
 
   const keyLines: string[] = [];
@@ -242,7 +242,7 @@ export function formatRepoMap(input: FormatRepoMapInput): string {
   }
   const footer = (omittedDirs: number): string[] => {
     const lines: string[] = [];
-    if (omittedDirs > 0) lines.push(`…(+${omittedDirs} more directories; use list_files or glob_files on a subtree)`);
+    if (omittedDirs > 0) lines.push(`…(+${omittedDirs} more directories; use list_files on a subtree)`);
     lines.push('</repo_map>');
     return lines;
   };

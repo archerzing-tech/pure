@@ -85,14 +85,31 @@ describe('CLI Tier-2/3 web tool wiring', () => {
     rmSync(cacheDir, { recursive: true, force: true });
   });
 
-  it('exposes web_public_api and web_scrape to the model while hiding legacy names', () => {
+  it('exposes web_public_api and web_fetch while hiding folded legacy aliases', () => {
     const names = adapter.getTools().map((tool) => tool.name);
     expect(names).toContain('web_public_api');
-    expect(names).toContain('web_scrape');
     // web_search/web_fetch 自 2026-10-31 P0-1 起公开可见。
     expect(names).toContain('web_search');
     expect(names).toContain('web_fetch');
+    // P3-5：web_scrape 并入 web_fetch、glob_files 并入 list_files，默认不再广告；
+    // 执行面仍保留（下方兼容用例继续走旧名）。
+    expect(names).not.toContain('web_scrape');
+    expect(names).not.toContain('glob_files');
     expect(names).not.toContain('search_files');
+  });
+
+  it('PURE_LEGACY_TOOL_ALIASES=1 restores folded aliases to the catalog', () => {
+    const prev = process.env.PURE_LEGACY_TOOL_ALIASES;
+    process.env.PURE_LEGACY_TOOL_ALIASES = '1';
+    try {
+      const names = adapter.getTools().map((tool) => tool.name);
+      expect(names).toContain('web_scrape');
+      expect(names).toContain('glob_files');
+      expect(names).not.toContain('search_files');
+    } finally {
+      if (prev === undefined) delete process.env.PURE_LEGACY_TOOL_ALIASES;
+      else process.env.PURE_LEGACY_TOOL_ALIASES = prev;
+    }
   });
 
   it('web_public_api answers an FX lookup from the direct API tier', async () => {
@@ -176,6 +193,61 @@ describe('CLI Tier-2/3 web tool wiring', () => {
     expect(result.success).toBe(true);
     expect(String(result.result)).toContain('Main content');
     expect(String(result.result)).not.toContain('Side content');
+  });
+
+  it('P3-5 web_fetch absorbs selector scoping', async () => {
+    mockFetchByUrl({
+      'https://example.com/side-fetch': {
+        body: '<div id="main"><p>Main content</p></div><div id="sidebar"><p>Side content</p></div>',
+        contentType: 'text/html',
+      },
+    });
+    const result = await adapter.execute(call('web_fetch', { url: 'https://example.com/side-fetch', selector: '#main' }));
+    expect(result.success).toBe(true);
+    expect(result.toolName).toBe('web_fetch');
+    expect(String(result.result)).toContain('Main content');
+    expect(String(result.result)).not.toContain('Side content');
+  });
+
+  it('P3-5 web_fetch formats RSS feeds as a numbered list', async () => {
+    mockFetchByUrl({
+      'https://example.com/feed-fetch': {
+        body: '<rss><channel><item><title>One</title><link>https://example.com/1</link><description>Lead one.</description></item></channel></rss>',
+        contentType: 'application/rss+xml',
+      },
+    });
+    const result = await adapter.execute(call('web_fetch', { url: 'https://example.com/feed-fetch' }));
+    expect(result.success).toBe(true);
+    expect(String(result.result)).toContain('1. One');
+    expect(String(result.result)).toContain('Lead one.');
+  });
+
+  it('P3-5 web_fetch pretty-prints JSON payloads', async () => {
+    mockFetchByUrl({
+      'https://api.example.com/data-fetch': { body: { ok: true, items: [1, 2] }, contentType: 'application/json' },
+    });
+    const result = await adapter.execute(call('web_fetch', { url: 'https://api.example.com/data-fetch' }));
+    expect(result.success).toBe(true);
+    expect(String(result.result)).toContain('"ok": true');
+  });
+
+  it('P3-5 web_fetch extracts text directly from a PDF', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const content = 'BT /F1 12 Tf 72 720 Td (Direct PDF fetch extraction) Tj ET';
+    const deflated = deflateSync(new TextEncoder().encode(content));
+    const head = new TextEncoder().encode('%PDF-1.4\n4 0 obj\n<< /Filter /FlateDecode >>\nstream\n');
+    const tail = new TextEncoder().encode('\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF');
+    const pdfBytes = new Uint8Array([...head, ...deflated, ...tail]);
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      if (url.startsWith('https://example.com/paper-fetch.pdf')) {
+        return new Response(pdfBytes, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+      }
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch;
+    const result = await adapter.execute(call('web_fetch', { url: 'https://example.com/paper-fetch.pdf' }));
+    expect(result.success).toBe(true);
+    expect(String(result.result)).toContain('Direct PDF fetch extraction');
   });
 
   it('web_scrape formats RSS feeds as a numbered list', async () => {

@@ -5,6 +5,13 @@
 # 用法：scripts/install-workbuddy-hy4-bridge.sh [--no-activate]
 set -eu
 
+case "$(printf '%s' "${PURE_ENV_WORKBUDDY_BRIDGE:-}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|off)
+    echo '[workbuddy-hy4-bridge] PURE_ENV_WORKBUDDY_BRIDGE 已关闭，跳过安装（如需启用请去掉该环境变量或设为 1）' >&2
+    exit 0
+    ;;
+esac
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 LABEL=com.pure.workbuddy-hy4-bridge
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"

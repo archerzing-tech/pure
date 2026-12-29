@@ -1586,7 +1586,7 @@ fn read_file_impl(
         };
         return Ok(if truncated {
             format!(
-                "[read_file：'{}' 是目录，以下为其内容（前 {} 项）；读具体文件请在 path 补全到文件名。]\n\n{}\n\n[截断] 仅显示前 {} 项；目录还有更多内容，请缩小 path 或使用 glob_files。",
+                "[read_file：'{}' 是目录，以下为其内容（前 {} 项）；读具体文件请在 path 补全到文件名。]\n\n{}\n\n[截断] 仅显示前 {} 项；目录还有更多内容，请缩小 path 或用 list_files 的 pattern 过滤。",
                 path, DIR_LISTING_MAX, listing, DIR_LISTING_MAX
             )
         } else {
@@ -1598,7 +1598,7 @@ fn read_file_impl(
     }
     if meta.len() > MAX_READ_BYTES {
         return Err(format!(
-            "read_file: 文件 {}MB 超过读取上限 64MB；可以改用 search_files 搜索其中的内容，或用 execute_command 分段读取。",
+            "read_file: 文件 {}MB 超过读取上限 64MB；可以改用 code_searcher 搜索其中的内容，或用 execute_command 分段读取。",
             meta.len() / 1024 / 1024
         ));
     }
@@ -3518,8 +3518,9 @@ async fn list_files(
     path: String,
     recursive: Option<bool>,
     max_results: Option<usize>,
+    pattern: Option<String>,
 ) -> Result<String, String> {
-    run_blocking(move || list_files_impl(workspace, path, recursive, max_results)).await
+    run_blocking(move || list_files_impl(workspace, path, recursive, max_results, pattern)).await
 }
 
 fn list_files_impl(
@@ -3527,6 +3528,7 @@ fn list_files_impl(
     path: String,
     recursive: Option<bool>,
     max_results: Option<usize>,
+    pattern: Option<String>,
 ) -> Result<String, String> {
     const DEFAULT_MAX_LIST_RESULTS: usize = 2000;
     const ABSOLUTE_MAX_LIST_RESULTS: usize = 5000;
@@ -3541,7 +3543,7 @@ fn list_files_impl(
     };
     if dir.is_file() {
         return Err(format!(
-            "list_files: '{}' 是文件而不是目录——读取文件内容请用 read_file，按名字查找请用 glob_files。",
+            "list_files: '{}' 是文件而不是目录——读取文件内容请用 read_file，按名字/模式查找请用 list_files 的 pattern 参数。",
             path
         ));
     }
@@ -3552,6 +3554,52 @@ fn list_files_impl(
     let max = max_results
         .unwrap_or(DEFAULT_MAX_LIST_RESULTS)
         .clamp(1, ABSOLUTE_MAX_LIST_RESULTS);
+
+    // P3-5：合并旧 glob_files 入口——带 pattern 时只返回匹配文件，路径相对
+    // 搜索目录（与旧 glob_files 契约一致）。
+    if let Some(pattern) = pattern.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+        let mut pattern = pattern;
+        #[cfg(not(windows))]
+        {
+            pattern = pattern.replace('\\', "/");
+        }
+        let glob_pattern = format!("{}/{}", dir.to_string_lossy(), pattern);
+        let mut results: Vec<String> = Vec::new();
+        let mut truncated = false;
+        for entry in glob::glob(&glob_pattern).map_err(|e| format!("glob: {}", e))? {
+            if results.len() >= max {
+                truncated = true;
+                break;
+            }
+            let entry_path = match entry {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            if !entry_path.is_file() {
+                continue;
+            }
+            let rel_path = entry_path
+                .strip_prefix(&dir)
+                .unwrap_or(&entry_path)
+                .to_string_lossy()
+                .to_string();
+            results.push(rel_path);
+        }
+        results.sort();
+        if results.is_empty() {
+            return Ok(format!("No files matching \"{}\"", pattern));
+        }
+        let listing = results.join("\n");
+        return Ok(if truncated {
+            format!(
+                "{}\n\n[截断] 仅显示前 {} 项；请缩小 pattern 或提高 maxResults。",
+                listing, max
+            )
+        } else {
+            listing
+        });
+    }
+
     let mut items: Vec<String> = Vec::new();
     let mut truncated = false;
 
@@ -3586,7 +3634,7 @@ fn list_files_impl(
         let listing = items.join("\n");
         if truncated {
             Ok(format!(
-                "{}\n\n[截断] 仅显示前 {} 项；目录还有更多内容，请缩小 path 或使用 search_files/glob_files。",
+                "{}\n\n[截断] 仅显示前 {} 项；目录还有更多内容，请缩小 path 或用 list_files 的 pattern 过滤。",
                 listing, max
             ))
         } else {
@@ -8311,7 +8359,7 @@ mod resolve_tests {
         for name in ["a.txt", "b.txt", "c.txt"] {
             fs::write(PathBuf::from(&ws).join(name), "").unwrap();
         }
-        let output = list_files_impl(ws.clone(), ".".into(), Some(false), Some(2)).unwrap();
+        let output = list_files_impl(ws.clone(), ".".into(), Some(false), Some(2), None).unwrap();
         assert!(output.contains("[截断]"));
         assert_eq!(
             output.split("\n\n[截断]").next().unwrap().lines().count(),
@@ -8329,10 +8377,34 @@ mod resolve_tests {
         // find_files / glob_files already do.
         let ws = temp_workspace("list-empty-path");
         fs::write(PathBuf::from(&ws).join("hello.txt"), "").unwrap();
-        let output = list_files_impl(ws.clone(), String::new(), Some(false), None).unwrap();
+        let output = list_files_impl(ws.clone(), String::new(), Some(false), None, None).unwrap();
         assert!(output.contains("hello.txt"));
-        let ws_output = list_files_impl(ws.clone(), "  ".into(), Some(false), None).unwrap();
+        let ws_output = list_files_impl(ws.clone(), "  ".into(), Some(false), None, None).unwrap();
         assert!(ws_output.contains("hello.txt"));
+        fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn list_files_pattern_returns_matching_files_only() {
+        // P3-5：旧 glob_files 入口并入 list_files(pattern)，路径相对搜索目录。
+        let ws = temp_workspace("list-pattern");
+        fs::create_dir_all(PathBuf::from(&ws).join("src")).unwrap();
+        fs::write(PathBuf::from(&ws).join("src/a.ts"), "").unwrap();
+        fs::write(PathBuf::from(&ws).join("src/b.js"), "").unwrap();
+        let output =
+            list_files_impl(ws.clone(), ".".into(), None, None, Some("src/**/*.ts".into()))
+                .unwrap();
+        assert!(output.contains("src/a.ts"), "{}", output);
+        assert!(!output.contains("src/b.js"), "{}", output);
+        let empty = list_files_impl(
+            ws.clone(),
+            ".".into(),
+            None,
+            None,
+            Some("**/*.none".into()),
+        )
+        .unwrap();
+        assert!(empty.contains("No files matching"), "{}", empty);
         fs::remove_dir_all(&ws).unwrap();
     }
 
@@ -12493,13 +12565,15 @@ mod web_tier_2_3_tests {
 async fn web_fetch(
     _workspace: String,
     url: String,
+    selector: Option<String>,
     max_chars: Option<usize>,
     proxy_url: Option<String>,
 ) -> Result<String, String> {
-    let max = max_chars.unwrap_or(20000);
+    let selector = selector.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let max = max_chars.unwrap_or(20000).min(50000);
 
-    // Page cache: same URL + maxChars bucket within the hour.
-    let page_key = page_cache_key(&url, None, max);
+    // Page cache: same URL + selector + maxChars bucket within the hour.
+    let page_key = page_cache_key(&url, selector.as_deref(), max);
     if let Some(hit) = web_cache().lock().unwrap().get(&page_key) {
         return Ok(hit);
     }
@@ -12557,7 +12631,20 @@ async fn web_fetch(
         ));
     }
 
-    let text = strip_html_full(&html);
+    // P3-5：web_fetch 吸收旧 web_scrape 的 feed/JSON/selector 能力；未带
+    // selector 且非 feed/JSON 时保持既有的 strip_html_full 输出不变。
+    let text = if is_feed_body(&html) {
+        format_feed_text(&html)
+    } else if content_type.to_lowercase().contains("json")
+        || html.trim_start().starts_with('{')
+        || html.trim_start().starts_with('[')
+    {
+        format_json_body(&html)
+    } else if selector.is_some() {
+        extract_scrape_text(&html, selector.as_deref())
+    } else {
+        strip_html_full(&html)
+    };
 
     let safe_end = text
         .char_indices()

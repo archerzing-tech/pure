@@ -32,13 +32,12 @@ function fakeAdapter(repo: FakeRepo): ToolAdapter {
       const args = JSON.parse(call.function.arguments || '{}') as { path?: string; pattern?: string };
       switch (call.function.name) {
         case 'list_files': {
+          if (args.pattern) return ok(call, repo.files.join('\n'));
           const path = args.path ?? '.';
           if (path === '.' || path === '') return ok(call, repo.root.join('\n'));
           const listing = repo.dirs[path];
           return listing ? ok(call, listing) : fail(call);
         }
-        case 'glob_files':
-          return ok(call, repo.files.join('\n'));
         case 'read_file': {
           const content = repo.contents[args.path ?? ''];
           return content !== undefined ? ok(call, content) : fail(call);

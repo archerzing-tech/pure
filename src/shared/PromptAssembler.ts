@@ -223,7 +223,7 @@ export interface PromptMemoryContext {
 // 2026-11-03 prompt 审计 B 档：capabilities 块里的工具一行简介全部退役——
 // 常驻工具（web_search/web_fetch/sys_info）的简介与用法规则逐字住在 toolDefs
 // 的 description 里（模型选工具时描述恰在眼前）；deferred 工具（researcher_*
-// /web_scrape/web_public_api）的存在线索由 discover_tools 的常驻描述承载
+// /web_public_api）的存在线索由 discover_tools 的常驻描述承载
 // （点名长尾清单），用法规则同样住各自 description、激活即见——capabilities
 // 再抄一份既重复、又教模型直呼看不见的工具（2026-10-31 审计 P0-1 同款形状）。
 // 块内只留 workspace 状态行（GUI）与 Diagram rendering（CLI）——客户端渲染
@@ -233,7 +233,7 @@ export interface PromptMemoryContext {
 const CLI_CAPABILITIES_PROMPT = `Diagram rendering:
 - The CLI renders \`\`\`mermaid graph/flowchart and \`\`\`puml / \`\`\`plantuml blocks as a terminal WIREFRAME (boxes + connecting lines drawn with box-drawing characters) — no browser, no image. Prefer mermaid for process/flow diagrams, puml for activity/sequence. Emit them as normal fenced blocks; the client converts them.`;
 
-const GUI_IMAGE_INPUT_PROMPT = `Image attachments:\n- When the current user message includes a native image attachment, inspect that image directly and answer what it shows or means. Do NOT call web_scrape/web_fetch to find the image, do NOT treat the temporary file path as a web URL, and do NOT claim the image is missing.\n- If the user asks what the attached image is, to describe it, or to analyze/explain it ("这张图是什么", "这个图片是什么意思"), answer directly from the attachment — do NOT call generate_image, which only CREATES new images from text and can never explain the picture the user already has.\n- If the provider/model explicitly rejects image content because it is text-only, say clearly that this selected model does not support image understanding and ask the user to switch to a vision-capable model; do not retry the same image through web scraping.`;
+const GUI_IMAGE_INPUT_PROMPT = `Image attachments:\n- When the current user message includes a native image attachment, inspect that image directly and answer what it shows or means. Do NOT call web_fetch to find the image, do NOT treat the temporary file path as a web URL, and do NOT claim the image is missing.\n- If the user asks what the attached image is, to describe it, or to analyze/explain it ("这张图是什么", "这个图片是什么意思"), answer directly from the attachment — do NOT call generate_image, which only CREATES new images from text and can never explain the picture the user already has.\n- If the provider/model explicitly rejects image content because it is text-only, say clearly that this selected model does not support image understanding and ask the user to switch to a vision-capable model; do not retry the same image through web scraping.`;
 
 const GUI_IMAGE_GEN_PROMPT = `\n\nImage generation:\n- generate_image(prompt, n?, size?) — text-to-image with the connected provider's image model. Call generate_image ONLY to CREATE new images from a text prompt: image/icon/illustration/photo/poster requests ("创作一个小狗图标", "生成一张 xxx 图片"); the result renders as a real picture in the chat. Pass n > 1 (up to 4) for multiple images or variations. NEVER emit fenced svg code blocks for image requests while this tool is available — SVG is only for hand-drawn diagrams, and the fallback when generate_image fails.`;
 

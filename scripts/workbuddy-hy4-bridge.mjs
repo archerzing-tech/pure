@@ -24,6 +24,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
+// P3-4：环境适配层显式开关，默认保持现状；显式关闭时静默退出。
+const ENV_ADAPTER_FLAG = String(process.env.PURE_ENV_WORKBUDDY_BRIDGE ?? '').trim().toLowerCase();
+if (ENV_ADAPTER_FLAG === '0' || ENV_ADAPTER_FLAG === 'false' || ENV_ADAPTER_FLAG === 'off') {
+  console.error('[workbuddy-hy4-bridge] PURE_ENV_WORKBUDDY_BRIDGE 已关闭，桥不启动');
+  process.exit(0);
+}
+
 const PORT = Number(process.env.WORKBUDDY_BRIDGE_PORT || 18491);
 const HOST = '127.0.0.1';
 const HOME = os.homedir();

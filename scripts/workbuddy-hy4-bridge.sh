@@ -4,6 +4,13 @@
 # 开机自启失效。
 set -eu
 
+case "$(printf '%s' "${PURE_ENV_WORKBUDDY_BRIDGE:-}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|off)
+    echo '[workbuddy-hy4-bridge] PURE_ENV_WORKBUDDY_BRIDGE 已关闭，桥不启动' >&2
+    exit 0
+    ;;
+esac
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 NODE=
 
