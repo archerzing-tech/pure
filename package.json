@@ -40,6 +40,7 @@
     "eval:notes": "bun run scripts/run-evals.ts --notes",
     "eval:snapshot": "bun run scripts/build-baseline-snapshot.ts",
     "eval:compare": "bun run scripts/compare-evals.ts",
+    "eval:harness": "bun run scripts/compare-harness-arms.ts",
     "eval:roles": "bun run scripts/run-role-regression.ts",
     "eval:character": "bun run scripts/run-character-probes.ts",
     "eval:work-order": "bun run scripts/run-work-order-probes.ts",

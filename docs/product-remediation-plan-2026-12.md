@@ -28,7 +28,7 @@
 | P1 | 上下文切换收敛：稳定缓存前缀、延迟工具、机械判据降级 | 已完成（P1-1/P1-2/P1-3/P1-4 已落） | hello 固定成本不回升 + 误判样本可回放 |
 | P2 | 压缩升级：结构化任务状态、异步/成本入账、thrash 保护、历史回取 | 已完成（P2-1..P2-5 已落，待真机读数） | 压缩轮耗时与 token 可解释；反复压缩有停点 |
 | P3 | 功能面收敛：重资产外置、工具入口合并 | 已完成（P3-1..P3-5 已落） | 核心常驻工具/schema 只降不升，使用数据可裁剪 |
-| P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 未开始 | 文件行数上限；同模型同任务三臂基线 |
+| P4 | 工程与验证：拆 `lib.rs` / `NodeToolAdapter.ts`，公开对照评测 | 进行中（P4-1 已落；P4-2 工具已落，真机读数待可用端点） | 文件行数上限；同模型同任务对照工具与读数 |
 
 ## 三、分阶段施工单
 
@@ -130,8 +130,15 @@
 
 ### P4 工程与验证
 
-- **P4-1 拆分巨石**：`src-tauri/src/lib.rs` 按「命令执行/编码/流合并/持久化」拆模块；`NodeToolAdapter.ts` 按 file/command/web 拆分；先移文件不改行为，用现有测试锁。
-- **P4-2 同模型同任务对照评测**：用同一模型与任务集对比 pure / 裸 loop / Claude Code / Codex（至少机制可复现的子集），输出回合数、token、缓存命中、完成率；不做无证据的“更强”宣称。
+- **P4-1 拆分巨石（已落，2026-12-29）**：
+  - `src-tauri/src/lib.rs` 24,355 行按域拆出 17 个同级模块（`http_client` / `mcp_host` / `file_tools` / `encoding` / `command_exec` / `window_ops` / `stream_merge` / `web_io` / `web_cache` / `skills` / `web_scrape` / `workspace_files` / `settings` / `llm_stream` / `persistence` / `system_info` / `desktop_shell`），根文件剩 `run()`、宏/声明与公共接线；每个子模块 `use crate::*;`，条目 `pub(crate)`，根部 `use module::*;` 保持调用点与 `#[tauri::command]` 注册不变。
+  - `src/adapter/node/NodeToolAdapter.ts` 4,192 → 742 行，按 file/command/web/download 拆到 `src/adapter/node/{shared,runtime,webFormat,toolContext,fileTools,commandTools,webTools,downloadTools}.ts`；处理器首位接 `ctx: NodeToolContext`，原导出与实例测试 seam（`downloadChain` / `getRangeBuffer` / `downloadChunked` / `handleCodeSearcherFallback`）原样保留。
+  - 行为保持：无逻辑改写；仅做模块移动与跨模块可见性调整。源扫描测试改读对应拆出模块，断言未被削弱。
+  - 验收：`cargo test --lib` 350 passed / 0 failed / 1 ignored；`bun run typecheck`、`bun test src/adapter/node`（356 pass / 2 skip）、全量 `bun test`（6959 pass / 4 skip / 0 fail）、`bun run lint:conventions` 通过。
+- **P4-2 同模型同任务对照评测（工具与单测已落，2026-12-29；真机读数待可用端点）**：
+  - 新增 `src/evaluation/harnessComparison.ts`：按臂聚合完成率、平均回合/工具调用、平均/总 token、缓存命中率与缓存样本数；未纳入臂与缺失缓存读数输出 `null/—`，不按 0 摊薄，不写「更强」结论。`src/evaluation/bareLoopAgent.ts` 提供最小 ReAct 裸 loop 对照臂（复用同一 `LLMAdapter` 与工具 schema，无 pure 的提示词装配/失败阶梯/压缩/验证闭环）。
+  - 新增 `scripts/compare-harness-arms.ts`（`bun run eval:harness`）：同模型、同任务集、同验收命令、同工具适配器跑 `pure` 与 `bare-loop`，支持 `--tasks` / `--provider` / `--model` / `--base-url` / `--out`。Claude Code / Codex 因无法保证同模型同端点在本机记录为「未纳入」并写明原因，不混入跨模型读数。
+  - 验收：`harnessComparison.test.ts` / `bareLoopAgent.test.ts` 覆盖聚合、缺失缓存、未纳入臂、Markdown 告警与裸 loop 工具循环/上限；本机当前可用端点阻塞（WorkBuddy 上游缺 auth、custom001 欠费、FineStar 不可达），未伪造真机读数，待可用模型端点后直接跑 `eval:harness -- --out ...` 产出正式对照表。
 
 ## 四、当前批次记录
 
@@ -156,6 +163,8 @@
 - 2026-12-29：P3-4 落地（环境适配层：`environmentAdapters.ts` 集中登记 WorkBuddy 桥 / GitHub 加速 / 网络路由三适配与 `PURE_ENV_*` 显式关闭开关；默认保持现状，关闭后分别优雅退出/拒绝安装、GitHub 直连无镜像、网络直连优先且不写学习表）。验证：`bun run typecheck`、`bun run lint:conventions`、`environmentAdapters.test.ts`、`githubAccel.test.ts`、`netRoute.test.ts`、`tauriToolAdapter.test.ts`。
 - 2026-12-29：P3-5 落地（工具入口合并与长尾延迟：`web_scrape` 并入 `web_fetch(selector/feed/JSON/PDF)`、`glob_files` 并入 `list_files(pattern)`，旧别名默认隐藏且可由 `PURE_LEGACY_TOOL_ALIASES=1` 恢复 deferred；`find_files` / `download_file` 退回 `discover_tools` 延迟目录，`PURE_TAIL_TOOLS_RESIDENT=1` 可恢复常驻；常驻 schema 5451 → 4735 token）。验证：`bun run typecheck`、`bun run lint:conventions`、`cargo test --lib list_files`、定向测试（deferredTools / toolDefs / promptToolContract / promptBudgetSnapshot / toolInventory / webTools / thirdPartyScopeTools / NodeToolAdapter / tauriToolAdapter / promptLayers / repoMap / shellEnv / environmentAdapters / githubAccel / netRoute）、全量 `bun test`（6959 pass / 4 skip / 0 fail）。
 - P3 阶段完成；进入 P4（P4-1/P4-2 待排期）。
+- 2026-12-29：P4-1 落地（拆 `lib.rs` 17 域模块 + `NodeToolAdapter.ts` 按 file/command/web/download 拆模块，私有 seam 与 re-export 保留，源扫描测试改读新模块且断言不弱化）。验证：`bun run typecheck`、`cargo test --lib`（350 pass / 1 ignored）、`bun test src/adapter/node`（356 pass / 2 skip）、全量 `bun test`（6959 pass / 4 skip / 0 fail）、`bun run lint:conventions`。
+- 2026-12-29：P4-2 工具落地（同模型 `pure` / `bare-loop` 对照脚本 `eval:harness` 与纯函数聚合/裸 loop 模块；Claude Code/Codex 无法保证同模型同端点，记录为未纳入不混读）。验证：`bun run typecheck`、`bun run lint:conventions`、`harnessComparison.test.ts`、`bareLoopAgent.test.ts`；本机 provider 端点不可用时如实留空，待可用端点补跑真机读数。
 
 ## 五、回退与风险
 

@@ -43,6 +43,20 @@ Puts two suite reports side by side: per-task pass→fail / fail→pass transiti
 
 Every release entry in CHANGELOG.md carries an evaluation-baseline line. Run `bun run eval:notes` and paste its output under the new version heading: it re-measures the control and golden runs on the spot (so the numbers are never copied from an older release) and refuses to emit anything while the fixture sanity gate is red. The emitted `fixtureHash` ties the release to the exact suite state it was measured against. Once real-provider runs are recorded (see Baseline interpretation), add their scores to the same section.
 
+## Same-model harness comparison
+
+```bash
+bun run eval:harness -- --out evals/harness-comparison.json
+bun run eval:harness -- --provider deepseek-openai --model deepseek-v4-flash --tasks fix-take-top-off-by-one,add-normalize-slug,refactor-parse-port
+```
+
+`eval:harness` runs the same fixture set, verification commands, tool adapter, and model through two mechanism-reproducible arms:
+
+- `pure`: the full `CodingAgent` / `Harness` path (assembled system prompt, failure ladder, context management, verification loop);
+- `bare-loop`: a minimal request → execute tool → append result loop over the same `LLMAdapter` and tool schemas, with only a short generic system prompt.
+
+Claude Code and Codex are listed as unavailable rather than mixed in as cross-model readings: their CLIs own their provider credentials/protocol, so they cannot guarantee the same model endpoint here. The report shows completion rate, mean turns, mean tool calls, mean/total tokens, and cache hit rate (with sample counts). Missing cache fields are shown as `—`, not `0%`, and the table is a set of observations—not a claim that one arm is "stronger". Without a working same-model provider endpoint the script exits with honest `agent_error` rows (or no readings), never fabricated numbers.
+
 ## Task protocol
 
 `src/evaluation/codingTaskBaseline.ts` contains the versioned fixtures. Each task has:
