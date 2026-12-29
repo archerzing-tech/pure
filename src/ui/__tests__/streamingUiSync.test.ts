@@ -9,7 +9,7 @@ import { needsStreamingUiSync } from '../streamingUiSync';
 const main = readFileSync(new URL('../main.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const watchdog = readFileSync(new URL('../frameWatchdog.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const chat = readFileSync(new URL('../chat.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const rustLib = readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const rustLib = readFileSync(new URL('../../../src-tauri/src/desktop_shell.rs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
 describe('流式 UI 对账判据', () => {
   it('DOM 呈现与控制器绝对状态不一致才重画', () => {

@@ -52,7 +52,7 @@ describe('llmWarm 预热调度纪律', () => {
   });
 
   it('busy 让路交给 Rust 在飞计数，TS 侧不自己判流式状态', () => {
-    const rust = readSource(new URL('../../../src-tauri/src/lib.rs', import.meta.url));
+    const rust = readSource(new URL('../../../src-tauri/src/http_client.rs', import.meta.url)) + '\n' + readSource(new URL('../../../src-tauri/src/llm_stream.rs', import.meta.url));
     // busy 判定纯函数 + chat_stream 的 RAII 计数守卫。
     expect(rust).toContain('fn warm_skip_reason(inflight: usize, base_url: &str)');
     expect(rust).toContain('LLM_INFLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);\n    let _inflight = LlmInflightGuard;');

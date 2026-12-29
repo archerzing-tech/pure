@@ -87,7 +87,8 @@ function unescapeUnicode(s: string): string {
 }
 
 describe('hijack detection cross-language locks (P2-5b 劫持检测双锁)', () => {
-  const rustSrc = readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  // P4-1 把劫持检测拆到 web_scrape.rs；锁仍覆盖同样源码。
+  const rustSrc = readFileSync(new URL('../../../src-tauri/src/web_scrape.rs', import.meta.url), 'utf8');
 
   it('锁 1a — blockpage 指纹表与 Rust static_regex! 逐条相等且同序', () => {
     // 抽 Rust 侧全部 static_regex!(name, r"...") / r#"..."# 声明。

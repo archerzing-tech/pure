@@ -139,7 +139,7 @@ describe('角标：五种读数各有各的话', () => {
     // 改一边就会静默炸：Rust 侧的排除失效 → 账被当成 manifest 扫进去；或者
     // 扫描排除的其实不是写入的那个名字 → 所有角色永远读成「未记父角色」。
     const rust = readFileSync(
-      join(import.meta.dir, '..', '..', '..', 'src-tauri', 'src', 'lib.rs'), 'utf8');
+      join(import.meta.dir, '..', '..', '..', 'src-tauri', 'src', 'skills.rs'), 'utf8');
     const declared = /TRIAL_MARKER_SUFFIX: &str = "([^"]+)"/.exec(rust)?.[1];
     expect(declared).toBe(TRIAL_MARKER_SUFFIX);
     // 扫描侧必须真的用上了这个常量，而不是又一个内联字面量。

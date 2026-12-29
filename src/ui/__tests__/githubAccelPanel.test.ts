@@ -51,7 +51,7 @@ describe('设置页 · GitHub 加速', () => {
   });
 
   it('Rust 探测结构体跨 IPC 用 camelCase（2026-10-31 判例：snake_case 曾让测速显示 undefined ms）', () => {
-    const rust = read('../../../src-tauri/src/lib.rs');
+    const rust = read('../../../src-tauri/src/http_client.rs') + '\n' + read('../../../src-tauri/src/system_info.rs');
     for (const structName of ['LlmConnectionProbe', 'ProxyProbe', 'GithubMirrorProbe']) {
       const at = rust.indexOf(`struct ${structName}`);
       expect(at).toBeGreaterThan(-1);

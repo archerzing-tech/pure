@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs';
 import { computeMovePosition, moveMismatchNote } from '../windowChrome';
 
 const chromeSource = () => readFileSync(new URL('../windowChrome.ts', import.meta.url), 'utf8');
-const rustSource = () => readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+const rustSource = () =>
+  readFileSync(new URL('../../../src-tauri/src/window_ops.rs', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
 
 describe('computeMovePosition（非模态拖动几何）', () => {
   it('按屏幕位移平移起始位置', () => {

@@ -38,7 +38,7 @@ describe('long-text save destination wiring', () => {
 
   it('backend routes empty workspaceDir back to the app tmp workspace', () => {
     const rust = readFileSync(
-      join(uiDir, '../../src-tauri/src/lib.rs'),
+      join(uiDir, '../../src-tauri/src/workspace_files.rs'),
       'utf8',
     );
     expect(rust).toContain('fn paste_save_dir(session_id: &str, workspace_dir: Option<&str>) -> PathBuf');
