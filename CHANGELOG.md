@@ -4,6 +4,17 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.7
+
+**实时问答上下文瘦身、JSON 紧凑返回，并补齐追问档位与验证守卫边界**
+
+- **实时问答只带必要工具与上下文**：天气/航班/行情/日期这类实时提问被判入任务档后，此前每次模型调用都重发完整 35 个工具 schema（约 1.2 万 token）、仓库 AGENTS.md 约定与完整 `<session_memory>`，一次 6 轮天气问答累计约 15 万 token。新增 `toolProfile: 'live'`：模型只看到联网搜索/抓取、`ask_user` 与 `presentation_guide`，跳过项目约定、技能索引、完整记忆注入、MCP/后台压缩/漂移探针；GUI 与 CLI 同源接线。每次请求固定成本从约 1.8 万降到约 0.8 万 token。
+- **JSON 抓取结果紧凑返回**：`web_fetch`/`web_scrape` 不再把 JSON 缩进美化，`wttr.in j1` 这类载荷字符数约降四成，减少同一份数据在多轮请求里的重复 prefill。
+- **任务档追问档位补口**：追问规则改为记录会话内最近一次任务档（而非只看上一回合），任务→寒暄→追问仍留在任务档，不再掉回轻聊并裁掉工具结果。
+- **验证守卫补口**：补齐 shell/Python 验证脚本运行识别与路径归一化（`cd`/绝对/相对路径归到同一签名），等价写法无法再绕过重复验证守卫；验证守卫 `Interrupted` 事件显式携带本次 handover 正文，CLI 不再从历史反向取到上一回合 assistant 消息重印成结论。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、contextMode/Harness/接线/prompt 预算/Node web 工具定向测试（351 pass / 0 fail）、`cargo test --manifest-path src-tauri/Cargo.toml web_scrape`（40 pass / 0 fail）；全量 `bun test` 6991 pass / 4 skip（修正一条历史源码文本断言后定向复验通过）。
+
 ## v4.15.6
 
 **真机三案例复测修复：CLI 权限确认后输入失效、验证守卫交接静默失败与 Python 验证脚本漏管**
