@@ -8,10 +8,13 @@
 // 感知，何时拆归模型）。阈值 24KB≈两三个中等模块（2026-11-20 用户判例：
 // 「多 agent 激发不够果断」——60KB 时往往已经连写四五个模块，拆分窗口过去
 // 了；提前到第二三个模块，让模型在还有活可拆时抬头看一眼）。单回合至多一条
-// （sticky，读过即清）。
+// （sticky，读过即清）。验收脚本/测试脚手架的写入不计入体量：它们不是可委派
+// 的产品模块（判例 session_1798629717766_1：20KB 游戏 + 5KB verify.mjs 凑出
+// 25KB 误触发零委派提醒）。
 // shared 层不碰存储，也不读 i18n（providerSelfHeal 同构）。
 
 import { buildModelNote, type ModelNote } from './modelVoice';
+import { isVerificationScriptPath } from './verificationHygiene';
 
 const THRESHOLD_BYTES = 24_000;
 
@@ -84,8 +87,12 @@ export function createTurnWriteTracker(): TurnWriteTracker {
       try {
         const parsed: unknown = JSON.parse(args);
         if (parsed && typeof parsed === 'object') {
-          const content = (parsed as { content?: unknown }).content;
-          if (typeof content === 'string') chars = content.length;
+          const obj = parsed as { path?: unknown; content?: unknown };
+          // 验收脚本/测试脚手架不是可委派的产品模块：把它们算进「主线直写
+          // 多少」会让小单文件任务误触发并行处方（判例 session_1798629717766_1：
+          // 20KB 游戏 + 5KB verify.mjs 凑出 25KB 触发零委派提醒）。
+          if (typeof obj.path === 'string' && isVerificationScriptPath(obj.path)) return;
+          if (typeof obj.content === 'string') chars = obj.content.length;
         }
       } catch {
         // 参数残缺不记账：那条走失败/截断救援路径，自有对应文案。

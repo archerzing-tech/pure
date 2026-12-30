@@ -70,4 +70,15 @@ describe('buildTurnHandoffCard (2026-12-24 跨回合交接卡)', () => {
     expect(card).toContain(`${'做'.repeat(HANDOFF_REQUEST_CHARS)}…`);
     expect(card).not.toContain('"继续"');
   });
+
+  it('剥掉宿主注入块再摘录请求，不把 <session_memory> 头当成用户的话', () => {
+    const messages: Message[] = [
+      user('<session_memory>\nProject: /tmp/ws\n</session_memory>\n\n<adaptive_context>\n<adaptive_strategy>routing</adaptive_strategy>\n</adaptive_context>\n\n<task_context>\n[envFacts] unchanged\n</task_context>\n\nUI改的好看一些'),
+      assistant('改好了', [{ name: 'write_file', args: { path: 'game/index.html', content: 'x' } }]),
+    ];
+    const card = buildTurnHandoffCard(messages);
+    expect(card).toContain('request: "UI改的好看一些"');
+    expect(card).not.toContain('session_memory');
+    expect(card).not.toContain('adaptive_strategy');
+  });
 });

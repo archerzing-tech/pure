@@ -468,14 +468,17 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(guard.judge('execute_command', raw).refuse).toBe(false);
   });
 
-  it('只改验证脚本本身不算代码改动：指纹不变、仍可复用', () => {
+  it('只改验证脚本本身不算产品代码改动，但要清掉旧「已通过」让新断言真跑一次', () => {
     const guard = createVerificationReuseGuard(() => false);
     guard.noteWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'A' }));
     guard.noteResult('execute_command', args('node game/verify.mjs'), true);
-    // 只改 verify.mjs（校验脚本）——不能让「已通过」失效。
+    // 只改 verify.mjs（新增检查项）→ 不能回放旧脚本的通过输出。
     guard.noteWrite('edit_file', JSON.stringify({ path: 'game/verify.mjs', oldString: 'a', newString: 'b' }));
+    expect(guard.hasPassed('node game/verify.mjs')).toBe(false);
     const decision = guard.judge('execute_command', args('node game/verify.mjs'));
-    expect(decision.refuse).toBe(true);
+    expect(decision.refuse).toBe(false);
+    guard.noteResult('execute_command', args('node game/verify.mjs'), true, '14 checks passed');
+    expect(guard.judge('execute_command', args('node game/verify.mjs')).replay).toBe('14 checks passed');
   });
 
   it('不同写法命中同一条已通过结论（归一化签名）', () => {
@@ -555,11 +558,11 @@ describe('已通过验证的结论复用（生产判据）', () => {
     // 产品文件不受脚本限额牵连；shell 重定向改写脚本也受管。
     expect(guard.judgeWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'x' })).refuse).toBe(false);
     expect(guard.judgeWrite('execute_command', args("cat > game/verify.mjs <<'EOF'\n1\nEOF")).refuse).toBe(true);
-    // 只改脚本不清产品指纹：已通过结论仍可复用。
+    // 改脚本后旧结论作废，新检查必须真跑一次；产品指纹本身不受影响。
     guard.noteWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'A' }));
     guard.noteResult('execute_command', args('node game/verify.mjs'), true, 'ok');
     guard.noteScriptEdit();
-    expect(guard.hasPassed('node game/verify.mjs')).toBe(true);
-    expect(guard.judge('execute_command', args('node game/verify.mjs')).replay).toBe('ok');
+    expect(guard.hasPassed('node game/verify.mjs')).toBe(false);
+    expect(guard.judge('execute_command', args('node game/verify.mjs')).refuse).toBe(false);
   });
 });

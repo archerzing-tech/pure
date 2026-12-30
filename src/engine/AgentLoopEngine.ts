@@ -2549,8 +2549,8 @@ export class AgentLoopEngine {
             const name = call?.function.name ?? tr.toolName;
             const args = call?.function.arguments;
             if (name === 'write_file' || name === 'edit_file') {
-              // 只改校验脚本不改产品输入指纹：已通过结论继续有效，改脚本次数
-              // 单独记账（超过上限后 judgeWrite 拒绝继续改测试自己）。
+              // 只改校验脚本不改产品输入指纹，但新断言要真跑：作废已通过结论；
+              // 改脚本次数单独记账（超过上限后 judgeWrite 拒绝继续改测试自己）。
               if (isVerificationScriptWrite(name, args)) verifyReuse.noteScriptEdit();
               else verifyReuse.noteWrite(name, args);
               continue;

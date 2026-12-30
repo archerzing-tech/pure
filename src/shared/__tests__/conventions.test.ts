@@ -19,6 +19,7 @@ import {
   conventionsForPaths,
   filePathsFromToolCalls,
   workspaceRelativePath,
+  workspaceConventionPaths,
   conventionsBudgetWarnings,
   CONVENTIONS_LAYER_BUDGET,
   CONVENTIONS_TOTAL_BUDGET,
@@ -585,6 +586,16 @@ describe('nested conventions (mentioned paths)', () => {
     expect(workspaceRelativePath('./src/a.ts', '/ws')).toBe('src/a.ts');
     expect(workspaceRelativePath('/other/dir/a.ts', '/ws')).toBe('/other/dir/a.ts');
     expect(workspaceRelativePath('src/a.ts', null)).toBe('src/a.ts');
+  });
+
+  it('drops absolute paths outside the workspace so host AGENTS.md cannot leak into a session', () => {
+    expect(workspaceConventionPaths([
+      '/ws/packages/web/a.ts',
+      './src/a.ts',
+      '/Users/ericever/.pure/skills/impeccable/reference/init.md',
+      '../sibling/a.ts',
+      'C:\\Users\\me\\outside\\a.ts',
+    ], '/ws')).toEqual(['packages/web/a.ts', 'src/a.ts']);
   });
 
   it('loads nothing when the turn names no path', async () => {

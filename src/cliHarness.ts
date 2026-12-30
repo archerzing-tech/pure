@@ -37,7 +37,7 @@ import { asBranchMergeCommitPort } from './shared/branchMergeCommit';
 import { compileExternalSubagents, isExternalSubagentManifest } from './harness/externalSubagents';
 import { compilePersonaOverlays } from './harness/personaOverlays';
 import { loadOverlayText, overlayGuardPaths, parseOverlayGuardMeta } from './harness/overlayGuard';
-import { conventionsForPaths, workspaceRelativePath } from './shared/conventions';
+import { conventionsForPaths, workspaceConventionPaths } from './shared/conventions';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile as readFileContent } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -339,9 +339,7 @@ function createCliWorkspaceConventions(
 ): (paths: string[]) => Promise<{ source: string; text: string }[]> {
   return async (paths) => {
     try {
-      const rel = paths
-        .map((path) => workspaceRelativePath(path, projectPath))
-        .filter((path) => path && !path.startsWith('..'));
+      const rel = workspaceConventionPaths(paths, projectPath);
       if (rel.length === 0) return [];
       return await conventionsForPaths(
         rel,

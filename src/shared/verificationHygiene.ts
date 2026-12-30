@@ -574,10 +574,11 @@ export function commandWritesFiles(command: string, depth = 0): boolean {
 }
 
 /** shell 命令是否只改写了验证脚本本身（重定向/heredoc 写 verify 脚本，没有其它写操作）。
- *  2026-12-28 复测：`cat > game/verify.mjs <<'EOF'` 修 stub 会把重复验证计数与
- *  已通过结论一起清空，和 write_file/edit_file 走同一口径——只改校验脚本不算产品
- *  代码改动。保守判据：所有重定向目标都必须是验证脚本，且把目标换成 /dev/null 后
- *  不再构成任何写文件操作（tee/sed -i/rm 等仍算写产品文件）。 */
+ *  2026-12-28 复测：`cat > game/verify.mjs <<'EOF'` 修 stub 曾把重复验证计数一起
+ *  清空，和 write_file/edit_file 走同一口径——只改校验脚本不算产品代码改动，不清
+ *  重复计数；但已通过结论要清掉（脚本换了断言，旧输出不再代表新脚本）。保守判据：
+ *  所有重定向目标都必须是验证脚本，且把目标换成 /dev/null 后不再构成任何写文件
+ *  操作（tee/sed -i/rm 等仍算写产品文件）。 */
 export function commandWritesOnlyVerificationScripts(command: string): boolean {
   if (!commandWritesFiles(command)) return false;
   const head = stripHeredocBodies(command);
@@ -856,7 +857,8 @@ export interface VerificationReuseGuard {
  * 文件（路径 + 最后一次写入的参数原文）。同一条验证命令上次已通过、指纹未变
  * → 首次请求不真跑，直接回放缓存的成功输出；模型仍坚持要跑就连续拒绝，达上限
  * 后 windDown 由引擎 handover 收尾（不再「放行一次」重烧整轮重跑）。
- * 验证脚本改写单独限额：修 stub 不是改产品，改超过次数拒绝继续写脚本。
+ * 验证脚本改写单独限额：修 stub 不是改产品，改超过次数拒绝继续写脚本；但脚本
+ * 真改了会作废已通过结论，让新增/收紧的断言真跑一次（不能回放旧脚本的输出）。
  * 实例随一次 run 存活；跨回合命令复用由宿主 sessionReuse 账本负责。
  */
 export function createVerificationReuseGuard(
@@ -880,7 +882,8 @@ export function createVerificationReuseGuard(
     try {
       const parsed = JSON.parse(rawArgs) as { path?: unknown };
       if (typeof parsed.path !== 'string' || !parsed.path.trim()) return null;
-      // 只改校验脚本不改变被测代码：不计入输入指纹，也不清复用拒绝计数。
+      // 只改校验脚本不改变被测代码：不计入产品输入指纹；
+      // 脚本自身变化由 noteWrite/noteScriptEdit 清掉「已通过」结论，避免回放旧检查的输出。
       if (isVerificationScriptPath(parsed.path)) return null;
       return { path: parsed.path.trim().replace(/\\/g, '/'), content: rawArgs };
     } catch {
@@ -926,6 +929,16 @@ export function createVerificationReuseGuard(
     };
   };
 
+  // 校验脚本本身改了（新增/收紧检查项），上次通过的结论就不再代表这次脚本会测什么：
+  // 清掉「已通过/已回放」缓存，让新检查真跑一次。判例 session_1798629717766_1：
+  // 给 verify.mjs 补「击落得分」断言后，守卫仍回放旧输出并连续拒绝，白耗两轮。
+  // 不碰 repeatVerify 的计数：只修测试 stub 的循环仍由它拦住。
+  const invalidatePassed = () => {
+    passed.clear();
+    refusals.clear();
+    replayed.clear();
+  };
+
   return {
     judge(toolName, rawArgs) {
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
@@ -966,6 +979,10 @@ export function createVerificationReuseGuard(
       return refuseScriptEdit();
     },
     noteWrite(toolName, rawArgs) {
+      if (scriptWrite(toolName, rawArgs)) {
+        invalidatePassed();
+        return;
+      }
       const key = writeKey(toolName, rawArgs);
       if (!key) return;
       writes.set(key.path, key.content);
@@ -973,6 +990,7 @@ export function createVerificationReuseGuard(
     },
     noteScriptEdit() {
       scriptEdits += 1;
+      invalidatePassed();
     },
     noteResult(toolName, rawArgs, passedEvidence, output) {
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);

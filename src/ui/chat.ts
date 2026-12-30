@@ -42,6 +42,7 @@ import {
   parseSeedState,
   stripDefaultMarkers,
   upgradeSeededAgentsMd,
+  workspaceConventionPaths,
   workspaceRelativePath,
   type ConventionsDiagnostics,
   type ConventionsImport,
@@ -580,9 +581,7 @@ function guiWorkspaceConventions(
 ): (paths: string[]) => Promise<{ source: string; text: string }[]> {
   return async (paths) => {
     try {
-      const rel = paths
-        .map((path) => workspaceRelativePath(path, workspace))
-        .filter((path) => path && !path.startsWith('..'));
+      const rel = workspaceConventionPaths(paths, workspace);
       if (rel.length === 0) return [];
       const layers = await conventionsForPaths(
         rel,

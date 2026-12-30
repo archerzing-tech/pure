@@ -11,6 +11,7 @@
 // 决策边界：宿主递事实，不做「上一轮做完没有」的裁决；没有写/命令的纯问答
 // 回合返回空串（零注入）。
 
+import { stripInjectionBlocks } from './langDetect';
 import type { Message } from './types';
 
 export const HANDOFF_REQUEST_CHARS = 120;
@@ -64,7 +65,10 @@ export function buildTurnHandoffCard(messages: Message[]): string {
   }
   if (files.size === 0 && commands.length === 0) return '';
 
-  const request = (messages[lastUser].content ?? '').replace(/\s+/g, ' ').trim();
+  // 请求摘录只认真人文本：Harness 首轮会把 <session_memory>/<adaptive_context>
+  // 拼在 user 消息前，直接截断 120 字只会得到注入头，丢掉真正要做什么
+  // （判例 session_1798629717766_1）。
+  const request = stripInjectionBlocks(messages[lastUser].content ?? '').replace(/\s+/g, ' ').trim();
   const reqExcerpt = request.length > HANDOFF_REQUEST_CHARS ? `${request.slice(0, HANDOFF_REQUEST_CHARS)}…` : request;
   const parts: string[] = [
     `TURN HANDOFF (host fact, from the previous turn): request: "${reqExcerpt}"`,

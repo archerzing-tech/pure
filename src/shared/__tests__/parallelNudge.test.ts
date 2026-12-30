@@ -100,4 +100,13 @@ describe('createTurnWriteTracker', () => {
     t.observe('mcp__fs__write_file', call(30_000), true, false);
     expect(takeBuildParallelNudge()).toContain('main_bytes=29KB');
   });
+
+  it('验收脚本不计入主线产品写入，避免小任务靠测试脚手架凑过阈值', () => {
+    const t = createTurnWriteTracker();
+    t.observe('write_file', JSON.stringify({ path: 'game/index.html', content: big(20_000) }), true, false);
+    t.observe('write_file', JSON.stringify({ path: 'game/verify.mjs', content: big(5_000) }), true, false);
+    expect(takeBuildParallelNudge()).toBe('');
+    t.observe('write_file', JSON.stringify({ path: 'game/index.html', content: big(6_000) }), true, false);
+    expect(takeBuildParallelNudge()).toContain('main_writes=2');
+  });
 });

@@ -3277,7 +3277,7 @@ describe('AgentLoopEngine', () => {
     expect(refusals).toHaveLength(0);
   });
 
-  it('改校验脚本只作废引用该脚本的读缓存，不重置已通过结论与产品读缓存 (2026-12-27 audit)', async () => {
+  it('改校验脚本作废引用该脚本的读缓存与已通过结论，但保留产品读缓存 (2026-12-27 audit)', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL, READ_FILE_TOOL]);
     const writeProduct = JSON.stringify({ path: 'game/index.html', content: 'A' });
@@ -3311,13 +3311,11 @@ describe('AgentLoopEngine', () => {
     // 校验脚本改后重读真执行（不拿旧输出冒充新结果）；产品读缓存仍命中。
     expect(readVerifyRuns).toBe(2);
     expect(readProductRuns).toBe(1);
-    // 只改校验脚本不算产品改动：已通过结论继续有效，第二次验证不真跑、回放缓存输出。
-    expect(verifyRuns).toBe(1);
+    // 校验脚本改了就要真跑新断言，不能回放旧脚本的通过输出（与跨回合命令账本同口径）。
+    expect(verifyRuns).toBe(2);
     const replayed = events.filter((e) => e.type === 'ToolResult' && (e.payload as { synthetic?: boolean }).synthetic === true
       && String((e.payload as { result: { result: string } }).result.result).includes('Reused'));
-    expect(replayed).toHaveLength(1);
-    expect((replayed[0]!.payload as { result: { success: boolean } }).result.success).toBe(true);
-    expect(String((replayed[0]!.payload as { result: { result: string } }).result.result)).toContain('already passed');
+    expect(replayed).toHaveLength(0);
     const refusals = events.filter((e) => e.type === 'ToolResult' && (e.payload as { engineRefusal?: boolean }).engineRefusal === true);
     expect(refusals).toHaveLength(0);
   });

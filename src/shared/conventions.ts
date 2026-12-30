@@ -535,6 +535,20 @@ export function workspaceRelativePath(path: string, root: string | null | undefi
   return p.startsWith(`${r}/`) ? p.slice(r.length + 1) : p;
 }
 
+/** 引擎侧「真读触发下层约定」的候选路径：只留工作区内的相对路径。
+ *  workspaceRelativePath 对工作区外的绝对路径原样返回，旧过滤只看 `..`，
+ *  于是模型读到宿主目录里的技能/配置文档时，会把 ~/.pure/AGENTS.md 这类
+ *  宿主应用自己的开发约定当作项目约定灌进无关会话（判例 session_1798629717766_1）。
+ *  与 loadDirConventions 的边界保持同一口径。 */
+export function workspaceConventionPaths(
+  paths: readonly string[],
+  root: string | null | undefined,
+): string[] {
+  return paths
+    .map((path) => workspaceRelativePath(path, root))
+    .filter((path) => path && !path.startsWith('..') && !isAbsolutePath(path));
+}
+
 /** File paths touched by a batch's read/edit calls (paths kept as given — the
  * caller resolves them against its own workspace root). */
 export function filePathsFromToolCalls(
