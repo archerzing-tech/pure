@@ -463,11 +463,14 @@ pub(crate) fn format_feed_text(body: &str) -> String {
         .join("\n\n")
 }
 
-/// Pretty-print a JSON body (capped by the caller). Falls back to the raw
-/// body when it is not valid JSON.
+/// Compact a JSON body (capped by the caller). Falls back to the raw body
+/// when it is not valid JSON. 2026-12-30: was pretty-printed with 2-space
+/// indentation, which inflates the token cost of API payloads (wttr.in j1
+/// 39k chars → 23k chars compact) and fills the model context with whitespace
+/// that re-prefills on every later request.
 pub(crate) fn format_json_body(body: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| body.to_string()),
+        Ok(v) => serde_json::to_string(&v).unwrap_or_else(|_| body.to_string()),
         Err(_) => body.to_string(),
     }
 }
@@ -1391,8 +1394,8 @@ mod web_tier_2_3_tests {
     }
 
     #[test]
-    fn json_body_pretty_prints_and_passes_through_invalid() {
-        assert_eq!(format_json_body("{\"a\":1}"), "{\n  \"a\": 1\n}");
+    fn json_body_compacts_and_passes_through_invalid() {
+        assert_eq!(format_json_body("{\n  \"a\": 1,\n  \"b\": [2, 3]\n}"), "{\"a\":1,\"b\":[2,3]}");
         assert_eq!(format_json_body("not json"), "not json");
     }
 

@@ -58,7 +58,7 @@ import type { EngineEvent, Message, TokenUsage, ToolAdapter, ToolDefinition } fr
 import type { LLMAdapter } from './shared/types';
 import type { UserTurnContext } from './shared/promptLayers';
 import { formatProjectConventionsBlock, wantsHandsOnWorkflow } from './shared/promptLayers';
-import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, projectHistoryForChat, resolveContextMode, type ContextMode } from './shared/contextMode';
+import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, filterToolsForProfile, projectHistoryForChat, resolveContextMode, type ContextMode, type ToolProfile } from './shared/contextMode';
 import { renderBranchLedger, type BranchLedgerEntry } from './shared/branchLedger';
 import { collectRepoMap } from './shared/repoMapSource';
 import { collectVerificationEntry } from './shared/verificationEntrySource';
@@ -332,7 +332,10 @@ async function assembleCliPrompt(
   sessionId = '',
   /** 智能上下文档位（2026-12-26）：chat 只装轻聊 prompt，不带工具/技能/环境。 */
   contextMode: ContextMode = 'work',
+  /** 任务档内的工具面档位（live 只保留实时问答工具，跳过项目约定/技能）。 */
+  toolProfile?: ToolProfile,
 ) {
+  const liveTurn = contextMode !== 'chat' && toolProfile === 'live';
   if (contextMode === 'chat') {
     return promptAssembler.assemble({
       surface: 'cli',
@@ -358,7 +361,9 @@ async function assembleCliPrompt(
     const seedNote = await syncSeededAgentsMd(PURE_DIR, DEFAULT_AGENTS_MD);
     if (seedNote) process.stderr.write(`${seedNote}\n`);
   }
-  const merged = await loadMergedConventionsWithDiagnostics({
+  // 实时问答档（天气/日期等）不背仓库 AGENTS.md 约定：这轮只有联网工具，
+  // 不会读写工作区；约定块可达 7k 字符，6 轮问答重发会白付约 1.5 万 token。
+  const merged = liveTurn ? undefined : await loadMergedConventionsWithDiagnostics({
     appText: DEFAULT_AGENTS_MD,
     globalUserRoot: PURE_DIR,
     userSpaceRoot: userWorkspace,
@@ -366,13 +371,13 @@ async function assembleCliPrompt(
     // (monorepo). Recall-first: a false positive costs a few tokens.
     nestedFrom: userText,
   });
-  const conventions = merged.text;
-  preloadedNestedSources = merged.diagnostics.layers
+  const conventions = merged?.text ?? '';
+  preloadedNestedSources = merged?.diagnostics.layers
     .filter((layer) => layer.name === 'nested')
-    .map((layer) => layer.source);
+    .map((layer) => layer.source) ?? [];
   // Soft-budget warnings print once per process: they are about the file the
   // user maintains, not about this turn.
-  if (!conventionsWarned && merged.diagnostics.warnings.length > 0) {
+  if (merged && !conventionsWarned && merged.diagnostics.warnings.length > 0) {
     conventionsWarned = true;
     for (const warning of merged.diagnostics.warnings) {
       process.stderr.write(`AGENTS.md: ${warning}\n`);
@@ -383,11 +388,11 @@ async function assembleCliPrompt(
   // 仓库符号地图（2026-11-21）：与 GUI 同源。只在动手类回合采集，且由
   // collectRepoMap 自判仓库规模（小仓库返回空串）。扫描走工具面，所以必须
   // 在有工作区工具时才有意义。
-  const handsOnTurn = Boolean(tools) && wantsHandsOnWorkflow(userText, mode);
+  const handsOnTurn = !liveTurn && Boolean(tools) && wantsHandsOnWorkflow(userText, mode);
   const [repoMap, verificationEntry] = handsOnTurn && tools
     ? await Promise.all([collectRepoMap(tools), collectVerificationEntry(tools)])
     : ['', ''];
-  if (process.env.PURE_DEBUG_CONVENTIONS === '1') {
+  if (merged && process.env.PURE_DEBUG_CONVENTIONS === '1') {
     process.stderr.write(`${formatConventionsDiagnostics(merged.diagnostics)}\n`);
   }
   // Only enable the multi_agent protocol when subagent tools are actually in
@@ -395,7 +400,7 @@ async function assembleCliPrompt(
   // toolsDefs and must not be told to delegate.
   const subagentNames = new Set([...BUILT_IN_SUBAGENTS, ...CODING_AGENT_ROLES].map((d) => d.name));
   const hasSubagents = toolsDefs.some((t) => subagentNames.has(t.name));
-  const projectConventions = formatProjectConventionsBlock(conventions);
+  const projectConventions = liveTurn ? '' : formatProjectConventionsBlock(conventions);
   const environmentFacts = buildCliEnvironmentFacts();
   const envFacts = buildCliEnvFacts(repoMap, verificationEntry, renderBranchLedger(delegation?.live ?? []), takeCacheWindowDisclosure(sessionId), takeFailureStatusFacts(sessionId));
   // 四期 4b 分区化：REPL 传入了渲染器就走 diff（同内容回合只发指针）；
@@ -412,23 +417,23 @@ async function assembleCliPrompt(
     environment: buildEnvironmentContext(),
     // hub 条目显式收窄为 PromptSkill 的字段(name/description/body/enabled),
     // 不把 HubSkill 的 hash 带进装配上下文;description 是索引行的唯一内容。
-    skills: [
+    skills: liveTurn ? [] : [
       ...(loadConfig()?.hubSkills ?? []).map(({ name, description, body, enabled }) => ({ name, description, body, enabled })),
       ...loadAppSkills(),
     ],
     // MCP resources share the optional-context tier with skills; the client
     // prefetches on connect and bounds the wait, so a slow server never
     // delays the turn indefinitely.
-    mcpResources: mcpClient ? await mcpClient.collectResourceContext() : undefined,
+    mcpResources: liveTurn ? undefined : mcpClient ? await mcpClient.collectResourceContext() : undefined,
     mode,
     buildTurn,
     budget: promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
     // The CLI merges subagent tools into toolsDefs when it has a workspace, so
     // delegation is possible — enable the multi_agent protocol fragment. Gated
     // on actual subagent tool presence (see hasSubagents above).
-    hasSubagents,
+    hasSubagents: liveTurn ? false : hasSubagents,
     // B3.5：细则的在场判据是「本会话真派过支」，不再看请求措辞。
-    hasDelegationActivity: delegation?.hasDelegated ?? false,
+    hasDelegationActivity: liveTurn ? false : (delegation?.hasDelegated ?? false),
   }, userText, {
     ...context,
     ...renderedEnv,
@@ -1023,6 +1028,7 @@ async function runOneShot(args: CliArgs) {
   // 用户重发。重跑只发生在宿主侧，原始请求/历史不重复打印、不重复入账。
   let contextMode = contextDecision.mode;
   let contextModeReason = contextDecision.reason;
+  let toolProfile: ToolProfile | undefined = contextDecision.toolProfile;
   const availableInputTokens = resolvePromptBudget(
     promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
   ).availableInputTokens;
@@ -1039,9 +1045,10 @@ async function runOneShot(args: CliArgs) {
   for (;;) {
     harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
     harness.setContextModeReason(contextModeReason);
-    const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
-    needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
-    const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
+    harness.setToolProfile(toolProfile);
+    const turnToolsDefs = contextMode === 'chat' ? [] : filterToolsForProfile(toolsDefs, toolProfile);
+    needsDeliveryGate = contextMode !== 'chat' && toolProfile !== 'live' && !!tools && workflow.needsDeliveryGate;
+    const needsIntentProbe = contextMode !== 'chat' && toolProfile !== 'live' && workflow.needsProbe;
     workspaceProfile = undefined;
     let taskContract: TaskContract | undefined;
     if ((needsDeliveryGate || needsIntentProbe) && tools) {
@@ -1058,7 +1065,7 @@ async function runOneShot(args: CliArgs) {
     }, mcpClient, undefined, needsDeliveryGate, tools, {
       live: subagentOrchestrator?.branchView() ?? [],
       hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-    }, sessionId, contextMode);
+    }, sessionId, contextMode, toolProfile);
     systemPrompt = assembly.systemPrompt;
     const userTurn = assembly.userPrompt ?? args.prompt;
     const budgetDiagnostic = formatPromptBudgetDiagnostic(assembly.budget);
@@ -1074,6 +1081,7 @@ async function runOneShot(args: CliArgs) {
       escalationRetried = true;
       contextMode = 'work';
       contextModeReason = 'chat-escalation';
+      toolProfile = undefined;
       continue;
     }
     break;
@@ -1384,6 +1392,7 @@ async function runRepl(args: CliArgs) {
     // 不把标记轮的消息并入历史，也不要求用户重发。
     let contextMode = contextDecision.mode;
     let contextModeReason = contextDecision.reason;
+    let toolProfile: ToolProfile | undefined = contextDecision.toolProfile;
     const availableInputTokens = resolvePromptBudget(
       promptBudgetForProvider(args.customProviders, args.provider, args.model, args.providerOverrides, args.capabilityProbes),
     ).availableInputTokens;
@@ -1397,10 +1406,11 @@ async function runRepl(args: CliArgs) {
     for (;;) {
       harness.setContextMode(contextMode, contextBudgetForMode(contextMode, availableInputTokens));
       harness.setContextModeReason(contextModeReason);
-      const turnToolsDefs = contextMode === 'chat' ? [] : toolsDefs;
-      needsDeliveryGate = contextMode !== 'chat' && !!tools && workflow.needsDeliveryGate;
+      harness.setToolProfile(toolProfile);
+      const turnToolsDefs = contextMode === 'chat' ? [] : filterToolsForProfile(toolsDefs, toolProfile);
+      needsDeliveryGate = contextMode !== 'chat' && toolProfile !== 'live' && !!tools && workflow.needsDeliveryGate;
       workspaceProfile = undefined;
-      const needsIntentProbe = contextMode !== 'chat' && workflow.needsProbe;
+      const needsIntentProbe = contextMode !== 'chat' && toolProfile !== 'live' && workflow.needsProbe;
       let taskContract: TaskContract | undefined;
       if ((needsDeliveryGate || needsIntentProbe) && tools) {
         workspaceProfile = await discoverWorkspace(tools);
@@ -1414,7 +1424,7 @@ async function runRepl(args: CliArgs) {
       }, mcpClient, cliWorldState, needsDeliveryGate, tools, {
         live: subagentOrchestrator?.branchView() ?? [],
         hasDelegated: subagentOrchestrator?.hasDelegated() ?? false,
-      }, sessionId, contextMode);
+      }, sessionId, contextMode, toolProfile);
       systemPrompt = assembly.systemPrompt;
       const userTurn = assembly.userPrompt ?? input;
 
@@ -1433,6 +1443,7 @@ async function runRepl(args: CliArgs) {
         escalationRetried = true;
         contextMode = 'work';
         contextModeReason = 'chat-escalation';
+        toolProfile = undefined;
         continue;
       }
       break;

@@ -26,6 +26,14 @@ import type { Message } from './types';
 
 export type ContextMode = 'chat' | 'work';
 
+/**
+ * 任务档内的工具面档位：full 保留完整工作/编码工具面；live 只给实时问答
+ * 真正会用到的联网/交互/呈现工具。天气这类 live-domain / live-question
+ * 问题不会读写文件或跑命令，但完整工具 schema（35 个工具约 1.2 万 token）
+ * 每次请求都要重发——6 轮问答固定成本就多付 4–5 万 token。
+ */
+export type ToolProfile = 'full' | 'live';
+
 /** 轻聊回合的有效输入预算上限（含人物 prompt；历史另行投影）。 */
 export const CHAT_CONTEXT_BUDGET_TOKENS = 8_000;
 /** 任务回合的有效输入预算上限（provider 窗口更大时也不全量重发）。 */
@@ -51,6 +59,32 @@ export interface ContextModeInput {
 export interface ContextModeDecision {
   mode: ContextMode;
   reason: string;
+  /** 任务档的工具面档位（缺省 full）；live 只保留实时问答工具。 */
+  toolProfile?: ToolProfile;
+}
+
+/** 实时问答档允许暴露给模型的工具：只覆盖联网查询、向用户追问与呈现指南。 */
+export const LIVE_TURN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'web_search',
+  'web_fetch',
+  'researcher_web',
+  'researcher_docs',
+  'web_public_api',
+  'ask_user',
+  'presentation_guide',
+]);
+
+export function toolAllowedForProfile(name: string, profile: ToolProfile | undefined): boolean {
+  return profile !== 'live' || LIVE_TURN_TOOL_NAMES.has(name);
+}
+
+/** 按工具面档位裁剪模型可见工具清单（full 原样返回副本）。 */
+export function filterToolsForProfile<T extends { name: string }>(
+  tools: readonly T[],
+  profile: ToolProfile | undefined,
+): T[] {
+  if (profile !== 'live') return [...tools];
+  return tools.filter((tool) => LIVE_TURN_TOOL_NAMES.has(tool.name));
 }
 
 // ── P1-3 判据分层：正则词表降级为兜底 ───────────────────────────────────
@@ -245,11 +279,18 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
   if (text.length > 200) return { mode: 'work', reason: 'long-form' };
   // 第三层：正则词表兜底（action → domain → live-domain）。
-  if (matchWorkCueRule(text)) return { mode: 'work', reason: 'work-cue' };
+  const cue = matchWorkCueRule(text);
+  if (cue) {
+    return {
+      mode: 'work',
+      reason: 'work-cue',
+      ...(cue.tier === 'live-domain' ? { toolProfile: 'live' as const } : {}),
+    };
+  }
   // 第四层：最低精度兜底——实时指代 + 疑问句式，排除个人寒暄。
   if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text)
     && !PERSONAL_CHAT_RE.test(text) && !EN_PERSONAL_CHAT_RE.test(text)) {
-    return { mode: 'work', reason: 'live-question' };
+    return { mode: 'work', reason: 'live-question', toolProfile: 'live' };
   }
   // 第五层：工作线程追问（2026-12-30 用户反馈：合并文档后问「这个
   // knowledge-cli 是什么？」被判轻聊，轻聊档零工具且历史投影裁掉工具结果，

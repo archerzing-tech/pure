@@ -222,13 +222,13 @@ describe('CLI Tier-2/3 web tool wiring', () => {
     expect(String(result.result)).toContain('Lead one.');
   });
 
-  it('P3-5 web_fetch pretty-prints JSON payloads', async () => {
+  it('P3-5 web_fetch compacts JSON payloads', async () => {
     mockFetchByUrl({
       'https://api.example.com/data-fetch': { body: { ok: true, items: [1, 2] }, contentType: 'application/json' },
     });
     const result = await adapter.execute(call('web_fetch', { url: 'https://api.example.com/data-fetch' }));
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('"ok": true');
+    expect(String(result.result)).toContain('{"ok":true,"items":[1,2]}');
   });
 
   it('P3-5 web_fetch extracts text directly from a PDF', async () => {
@@ -263,13 +263,13 @@ describe('CLI Tier-2/3 web tool wiring', () => {
     expect(String(result.result)).toContain('Lead one.');
   });
 
-  it('web_scrape pretty-prints JSON payloads', async () => {
+  it('web_scrape compacts JSON payloads', async () => {
     mockFetchByUrl({
       'https://api.example.com/data': { body: { ok: true, items: [1, 2] }, contentType: 'application/json' },
     });
     const result = await adapter.execute(call('web_scrape', { url: 'https://api.example.com/data' }));
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('"ok": true');
+    expect(String(result.result)).toContain('{"ok":true,"items":[1,2]}');
   });
 
   it('web_scrape falls back to Jina Reader on HTTP errors', async () => {

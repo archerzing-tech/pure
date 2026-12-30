@@ -34,7 +34,7 @@ describe('fix round status line', () => {
 describe('repo map injection', () => {
   it('只在动手回合采集，且只注入提示词、不弹状态卡', () => {
     const src = readSource(new URL('../chat.ts', import.meta.url));
-    const gate = src.indexOf('const handsOnTurn = !chatTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);');
+    const gate = src.indexOf('const handsOnTurn = !chatTurn && !liveTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);');
     expect(gate).toBeGreaterThan(-1);
     const after = src.slice(gate, gate + 1200);
     // 骨架图与验证入口共用这一道闸门、同一次并行采集：问答轮两者都不进提示词。

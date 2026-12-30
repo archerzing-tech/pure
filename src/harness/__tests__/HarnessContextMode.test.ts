@@ -107,6 +107,55 @@ describe('Harness 智能上下文档位', () => {
     expect(user.content.length).toBeLessThan(400);
   });
 
+  it('实时问答档（toolProfile=live）：只暴露联网/追问/呈现工具，不注入完整 <session_memory>', async () => {
+    const memory = new FakeMemoryStore();
+    await memory.add({
+      type: 'user_preference',
+      content: 'User prefers TypeScript',
+      timestamp: Date.now(),
+      sessionId: 'old',
+      projectPath: '/ws',
+    });
+    await memory.add({
+      type: 'error_pattern',
+      content: 'Known error pattern that should not ride a live turn',
+      timestamp: Date.now(),
+      sessionId: 'old',
+      projectPath: '/ws',
+    });
+    const llm = recordingLLM();
+    const webTool: ToolDefinition = {
+      name: 'web_search',
+      description: 'search the web',
+      input_schema: { type: 'object', properties: {}, required: [] },
+    };
+    const askTool: ToolDefinition = {
+      name: 'ask_user',
+      description: 'ask the user',
+      input_schema: { type: 'object', properties: {}, required: [] },
+    };
+    const harness = new Harness({
+      sessionId: 's-live',
+      llm,
+      tools: TOOLS,
+      toolsDefs: [READ_TOOL, webTool, askTool],
+      budget: BUDGET,
+      memory,
+      projectPath: '/ws',
+      contextMode: 'work',
+      contextModeReason: 'work-cue',
+      toolProfile: 'live',
+    });
+    await drain(harness.run('WORK SYS', '今天天气如何'));
+
+    expect(llm.calls.length).toBe(1);
+    expect(llm.calls[0].tools.map(t => t.name)).toEqual(['web_search', 'ask_user']);
+    const [system, user] = llm.calls[0].messages;
+    expect(system.content).toBe('WORK SYS');
+    expect(user.content).toContain('<chat_memory>');
+    expect(user.content).not.toContain('<session_memory>');
+  });
+
   it('极短偏好摘要最多两条、每条截短、合计 ≤240 字符', async () => {
     const memory = new FakeMemoryStore();
     for (const content of ['偏好一 '.repeat(80), '偏好二 '.repeat(80), '偏好三']) {

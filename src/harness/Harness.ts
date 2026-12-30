@@ -31,7 +31,7 @@ import type {
 import { GLOBAL_MEMORY_SCOPE } from '../shared/types';
 import { stripUserTurnContext } from '../shared/promptLayers';
 import { writeFileOutputLimitDescription } from '../shared/writeTruncation';
-import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, type ContextMode } from '../shared/contextMode';
+import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, filterToolsForProfile, type ContextMode, type ToolProfile } from '../shared/contextMode';
 import { compactSessionMemoryInjection, hasSessionMemoryInjection, isCompactedHistory, stripSessionMemoryInjection } from '../shared/memoryReinjection';
 
 /**
@@ -151,6 +151,8 @@ export interface HarnessConfig {
   contextMode?: ContextMode;
   /** 本轮档位判定的机械 reason（仅用于观测/回放，不参与提示词）。 */
   contextModeReason?: string;
+  /** 任务档内的工具面档位（live 只保留实时问答工具；缺省 full）。 */
+  toolProfile?: ToolProfile;
   /** 有效窗口封顶（任务档/轻聊档由宿主用 contextBudgetForMode 算出）。 */
   contextBudgetCapTokens?: number;
   /** Local-first trace collector; records hashes/metadata, never raw prompts by default. */
@@ -497,6 +499,8 @@ export class Harness {
   private contextMode: ContextMode = 'work';
   /** 本轮档位判定 reason：随 agent_run 落观测，供误判回放与分布统计。 */
   private contextModeReason: string | undefined;
+  /** 任务档工具面档位：live 时模型只看到实时问答工具（见 shared/contextMode）。 */
+  private toolProfile: ToolProfile = 'full';
 
   constructor(config: HarnessConfig) {
     this.engine = new AgentLoopEngine();
@@ -524,6 +528,7 @@ export class Harness {
     this.adaptiveControl = config.adaptiveControlPlane ?? adaptiveControlPlane;
     this.contextMode = config.contextMode ?? 'work';
     this.contextModeReason = config.contextModeReason;
+    this.toolProfile = config.toolProfile ?? 'full';
     if (config.contextEngine && config.promptBudget) {
       const available = resolvePromptBudget(config.promptBudget).availableInputTokens;
       const cap = config.contextBudgetCapTokens
@@ -582,6 +587,11 @@ export class Harness {
     this.contextModeReason = reason;
   }
 
+  /** 记录任务档工具面档位（CLI 同一 Harness 跨回合共用时逐回合调用）。 */
+  setToolProfile(profile: ToolProfile | undefined): void {
+    this.toolProfile = profile ?? 'full';
+  }
+
   getContextMode(): ContextMode {
     return this.contextMode;
   }
@@ -589,7 +599,8 @@ export class Harness {
   private currentToolsDefs(): ToolDefinition[] {
     // 轻聊档不向模型披露任何工具 schema（固定成本里最大的一块）。
     if (this.contextMode === 'chat') return [];
-    const defs = this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
+    const rawDefs = this.config.toolsDefsProvider ? this.config.toolsDefsProvider() : this.config.toolsDefs;
+    const defs = filterToolsForProfile(rawDefs, this.toolProfile);
     // 生成前动态输出预算：write_file 的字符上限跟着本轮 outputReserveTokens
     // 走（预算小的模型照静态 24k 写会被截在半截）。不改原数组/原定义，避免
     // 污染 ToolsRegistry 或共享的 BUILT_IN_TOOL_DEFS。
@@ -704,7 +715,7 @@ export class Harness {
   ): AsyncGenerator<EngineEvent, void, void> {
     this.verificationSummary = 'No project-level verification evidence was recorded.';
     this.verificationPassed = false;
-    if (this.contextMode !== 'chat') this.scheduleMemoryDecay();
+    if (this.contextMode !== 'chat' && this.toolProfile !== 'live') this.scheduleMemoryDecay();
     let runningMessages: Message[] = [];
     let resumed = false;
     if (this.stateMgr) {
@@ -858,7 +869,7 @@ export class Harness {
         // successful completion becomes a successful_pattern memory; failures
         // the policy retried and that eventually succeeded become error_pattern
         // memories. Failures never block the session.
-        if (this.config.memory && this.contextMode !== 'chat') {
+        if (this.config.memory && this.contextMode !== 'chat' && this.toolProfile !== 'live') {
           const drainedFailures = await ledger.flushDeadEnds(memoryUserPrompt);
           if (event.payload.isComplete) {
             // E1.1 — reflection-triggered turns write their lesson through the
@@ -927,7 +938,7 @@ export class Harness {
   ): AsyncGenerator<EngineEvent, void, void> {
     this.verificationSummary = 'No project-level verification evidence was recorded.';
     this.verificationPassed = false;
-    if (this.contextMode !== 'chat') this.scheduleMemoryDecay();
+    if (this.contextMode !== 'chat' && this.toolProfile !== 'live') this.scheduleMemoryDecay();
     // §2.1 cache freeze — do NOT recompose here. Re-searching memory against
     // the follow-up prompt (and re-running the adaptive strategy) rewrites the
     // system prompt between turns, which invalidates provider-side cache
@@ -1058,7 +1069,7 @@ export class Harness {
       }
       // §12.3 retried-error write — NOT gated on stateMgr: the GUI runs
       // continuation turns without a state store but with memory.
-      if (event.type === 'Completed' && this.config.memory && this.contextMode !== 'chat') {
+      if (event.type === 'Completed' && this.config.memory && this.contextMode !== 'chat' && this.toolProfile !== 'live') {
         const drainedFailures = await ledger.flushDeadEnds(memoryTurnPrompt);
         if (event.payload.isComplete) {
           // E1.1 — same Completed seam as run(): reflector for triggered
@@ -1213,7 +1224,11 @@ export class Harness {
   }
 
   private async composeMemoryPrompt(systemPrompt: string, userPrompt: string): Promise<{ systemPrompt: string; injection: string }> {
-    if (this.contextMode === 'chat') return { systemPrompt, injection: await this.composeChatMemorySummary(userPrompt) };
+    // 轻聊档与实时问答档都只注入极短偏好摘要：天气/日期这类实时提问不背
+    // 整块 <session_memory>（工具偏好、机器教训、项目成功做法），也不做反思。
+    if (this.contextMode === 'chat' || this.toolProfile === 'live') {
+      return { systemPrompt, injection: await this.composeChatMemorySummary(userPrompt) };
+    }
     // 检索查询与策略分类只吃用户原话：调用方可能传入带 <task_context> 壳的
     // 装配后 prompt，壳里的环境事实/惯例会稀释检索语义与策略判形。
     const queryText = stripUserTurnContext(userPrompt);

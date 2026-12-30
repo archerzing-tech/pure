@@ -27,7 +27,7 @@ import {
   type ToolQuarantineState,
 } from '../harness/toolQuarantine';
 import { PromptAssembler, type PromptBudgetConfig, type PromptSkill } from '../shared/PromptAssembler';
-import type { ContextMode } from '../shared/contextMode';
+import type { ContextMode, ToolProfile } from '../shared/contextMode';
 import { renderBranchLedger } from '../shared/branchLedger';
 import { branchPathKey, type BranchRawFilePort } from '../shared/branchOverlayPort';
 import type { BranchWorktreePort } from './branchWorktree';
@@ -91,6 +91,8 @@ export interface CodingAgentConfig {
   contextMode?: ContextMode;
   /** 本轮档位判定 reason（随 AgentRunObservation 落盘，供误判回放）。 */
   contextModeReason?: string;
+  /** 任务档内的工具面档位（live 只保留实时问答工具，缺省 full）。 */
+  toolProfile?: ToolProfile;
   /** 当前档位的有效窗口封顶（宿主用 contextBudgetForMode 算出）。 */
   contextBudgetCapTokens?: number;
   /** Optional local trace collector shared by prompt assembly and Harness runs. */
@@ -456,6 +458,7 @@ export class CodingAgent {
       promptBudget: config.promptBudget,
       contextMode: config.contextMode,
       contextModeReason: config.contextModeReason,
+      toolProfile: config.toolProfile,
       contextBudgetCapTokens: config.contextBudgetCapTokens,
       observability: config.observability,
       contextEngine,
@@ -493,7 +496,7 @@ export class CodingAgent {
       // 人格轨道 刀 5 — 长会话人格漂移探针（每个回合免层抽查 + 每 8 轮/命中时
       // 一次黄金探针短调用）。GUI 与 CLI 在这里同源打开，关也关在同一处；
       // 触发时机 / 判定口径 / 成本上界见 src/character/drift.ts。
-      characterDrift: config.contextMode !== 'chat',
+      characterDrift: config.contextMode !== 'chat' && config.toolProfile !== 'live',
     });
   }
 

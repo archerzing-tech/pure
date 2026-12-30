@@ -13,6 +13,7 @@ import { describe, expect, it } from 'bun:test';
 import { PromptAssembler, buildSkills, type PromptAssemblyContext } from '../PromptAssembler';
 import { BUILT_IN_TOOL_DEFS } from '../toolDefs';
 import { DYNAMIC_CAPABILITY_TOOL_DEFS } from '../dynamicCapabilityTools';
+import { filterToolsForProfile } from '../contextMode';
 import { estimatePromptTokens, estimateToolDefinitionTokens } from '../providers';
 
 const assembler = new PromptAssembler();
@@ -117,6 +118,22 @@ describe('prompt 按段 token 预算快照（2026-12-10 实测）', () => {
     // 进一步下降；上限保留不抬高，锁住「只降不升」。
     // 工具 schema 是首轮真正的大头，所以它单独有上限。
     expectWithinBudgets(codingContext, '修复 src/ui/chat.ts 里的空指针', 4800, 15800);
+  });
+
+  it('实时问答档（toolProfile=live）工具 schema 只保留联网/交互/呈现工具', () => {
+    // 2026-12-30 天气会话实测：完整 35 工具 schema ≈ 1.2 万 provider token，
+    // 6 次请求重复重发；live 工具面必须显著更小，且不含文件/命令/子代理工具。
+    const liveDefs = filterToolsForProfile(BUILT_IN_TOOL_DEFS, 'live');
+    const names = liveDefs.map((def) => def.name);
+    expect(names).toContain('web_search');
+    expect(names).toContain('web_fetch');
+    expect(names).not.toContain('read_file');
+    expect(names).not.toContain('write_file');
+    expect(names).not.toContain('execute_command');
+    // 实测 1806（含 researcher_web/docs 与 web_public_api；常驻清单实际只命中
+    // web_search/web_fetch/presentation_guide/ask_user，约 1.5k）；上限按 +5% 锁 1900。
+    const schemaTokens = estimateToolDefinitionTokens(liveDefs);
+    expect(schemaTokens).toBeLessThanOrEqual(1900);
   });
 
   it('技能索引段体积只随技能条数增长，不随正文长度增长（2026-12-10 hub 索引化）', () => {

@@ -158,7 +158,7 @@ import { formatBytes } from '../shared/format';
 import { summarizeToolResult } from '../shared/toolDigest';
 import { showToast } from '../shared/toast';
 import { joinTranscriptWithTurn, mergeTranscriptWithTurn, mergeTurnProgress } from '../shared/conversation';
-import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, detectChatTaskEscalation, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
+import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, detectChatTaskEscalation, filterToolsForProfile, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
 import { t } from '../shared/i18n';
 import { effectiveProxyUrl } from '../shared/proxy';
 import { buildShellContext } from '../shared/shellEnv';
@@ -5943,6 +5943,9 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             previousMode: (this.hasHistory || this.messages.length > 0) ? this.lastWorkContextMode : undefined,
           });
       const chatTurn = contextDecision.mode === 'chat';
+      // 实时问答档（天气/航班/日期等）：工作档的精简工具面，跳过项目约定、
+      // 技能索引、完整记忆注入与后台压缩/探针，避免 6 轮问答反复重发十几 k 固定成本。
+      const liveTurn = !chatTurn && contextDecision.toolProfile === 'live';
       chatEscalationFilter = chatTurn && !opts.forceWork ? new ChatTaskEscalationFilter() : undefined;
       this.activeContextMode = contextDecision.mode;
       if (contextDecision.mode === 'work') this.lastWorkContextMode = 'work';
@@ -5970,7 +5973,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // All setup that could throw synchronously (adapter creation, agent construction)
       // Memory skill toggle: when disabled, skip learning + memory injection.
       const memoryEnabled = config.skills?.memory ?? true;
-      if (memoryEnabled && !chatTurn) {
+      if (memoryEnabled && !chatTurn && !liveTurn) {
         const entries = harvestUserPreferences(userText, {
           sessionId: this.sessionId,
           projectPath: effectiveWorkspace,
@@ -6473,6 +6476,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         ],
         contextMode: contextDecision.mode,
         contextModeReason: contextDecision.reason,
+        toolProfile: contextDecision.toolProfile,
         contextBudgetCapTokens,
         budget: DEFAULT_BUDGET,
         // P3-3 — 同一执行池内在飞读上限（Settings 尚无输入行，
@@ -6489,7 +6493,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 下层 AGENTS.md 的引擎侧通路：模型真读了哪个文件，那个目录的规则
         // 就进下一轮（请求文本里的路径提示仍是提前量）。conventionsDelivered
         // 是会话级「已进转录」账，跨轮复用后长会话不重复注入同一份规则。
-        workspaceConventions: !chatTurn && effectiveWorkspace
+        workspaceConventions: !chatTurn && !liveTurn && effectiveWorkspace
           ? guiWorkspaceConventions(effectiveWorkspace, this.conventionsDelivered)
           : undefined,
         conventionsPreloaded: () => guiPreloadedNestedSources,
@@ -6497,13 +6501,13 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 生产侧并行提醒的回合中途通道（run4 判例：envFacts 只在 send 装配
         // 生效，单 send 长回合必须走引擎内部消息缝）。取走即清——同一处方
         // 只付一次 token；下次过阈会再记。
-        pullTurnParallelNudge: chatTurn ? undefined : () => takeBuildParallelNudge(),
+        pullTurnParallelNudge: chatTurn || liveTurn ? undefined : () => takeBuildParallelNudge(),
         // 并行提醒的回合账在引擎里（2026-11-23 收口）：宿主只回答「这次调用
         // 是不是委派」——委派出现后引擎就不再催拆分。
         isDelegationCall: (toolName) => subagentNames.has(toolName),
         // Cross-session memory: passed only when the Memory skill is enabled;
         // the Harness composes it into the system prompt at session start.
-        memory: memoryEnabled && !chatTurn ? memoryStore : undefined,
+        memory: memoryEnabled && !chatTurn && !liveTurn ? memoryStore : undefined,
         // P0 棘轮 + P3-3 — 进化总开关默认关闭（opt-in）：只有显式 true
         // 才写归因记录、开启 E1.1 反思器与子代理记忆注入；默认路径仍保留
         // 显式技能沉淀、记忆健康分与归因/回滚读取。
@@ -6511,7 +6515,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 轻档不可用的端点直接跳过反思 LLM（模板 lesson 兜底）。
         reflection: { enabled: this.turnAuxLightSupported },
         onAuxUsage: (kind, usage) => this.recordAuxUsage(kind, usage),
-        injectedSkills: chatTurn ? [] : [
+        injectedSkills: chatTurn || liveTurn ? [] : [
           ...(config.hubSkills ?? []).filter((s) => s.enabled).map((s) => s.name),
           ...(await loadAppSkills(effectiveWorkspace)).map((s) => s.name),
         ],
@@ -6528,7 +6532,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // in error_pattern memories escalate the failure ladder immediately.
         // 只读当前项目（无工作区即 '' 桶）——list 不传 projectPath 会返回全项目，
         // A 项目的失败教训会污染 B 项目的失败阶梯（跨项目串台）。
-        failureHistory: memoryEnabled && !chatTurn
+        failureHistory: memoryEnabled && !chatTurn && !liveTurn
           ? failureHistoryFromMemories(memoryStore.list({ type: 'error_pattern', activeOnly: true, projectPath: effectiveWorkspace || '' }))
           : undefined,
         projectPath: effectiveWorkspace || '',
@@ -6543,8 +6547,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         // 那个键——与 main.ts 挂持久化 sink 的是同一个单例，GUI 的记账直接落 JSONL。
         observability: promptObservability,
         promptBudget: promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
-        mcpClient: chatTurn ? undefined : this.mcpClient,
-        mcpServers: chatTurn ? undefined : this.deferredInitDone ? undefined : (config.mcpServers ?? []),
+        mcpClient: chatTurn || liveTurn ? undefined : this.mcpClient,
+        mcpServers: chatTurn || liveTurn ? undefined : this.deferredInitDone ? undefined : (config.mcpServers ?? []),
         mcpExcludedPrefixes: config.mcpExcludedPrefixes,
         proxyUrl: mcpProxyUrl(config),
         permissionManager: this.permissionManager,
@@ -6586,7 +6590,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // before the first model call. A cold stdio server (spawn + initialize)
       // used to spend the full budget serially in front of the first token.
       let mcpConnectPromise: Promise<void> | null = null;
-      if (!this.deferredInitDone && !chatTurn) {
+      if (!this.deferredInitDone && !chatTurn && !liveTurn) {
         this.mcpSessionId = sendSessionId;
         this.mcpConfigSnapshot = JSON.stringify([config.mcpServers ?? [], mcpProxyUrl(config)]);
         this.mcpClient = codingAgent.mcpClient;
@@ -6655,18 +6659,21 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
         this.mcpConfigSnapshot = JSON.stringify([servers, mcpProxyUrl(current)]);
         return { tools: client.getTools(), persisted: true };
       };
-      const promptTools = chatTurn ? [] : effectiveWorkspace
-        ? codingAgent.toolRegistry.getTools()
-        : [
-            ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
-            ...SYS_INFO_DEFS,
-            ...DYNAMIC_CAPABILITY_TOOL_DEFS,
-            // P3-1：无工作区分支没有 discover 通路，显式开关开启时直接把可选工具包
-            // 放进 pinned 清单，否则 GUI 里开了 PURE_DESKTOP_APP_TOOLKIT=1 也看不到工具。
-            ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
-            ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
-          ];
-      const conventions = chatTurn ? '' : await loadGuiConventions(effectiveWorkspace || undefined, userText);
+      const promptTools = chatTurn ? [] : filterToolsForProfile(
+        effectiveWorkspace
+          ? codingAgent.toolRegistry.getTools()
+          : [
+              ...(config.toolBrowser ? WEB_TOOL_DEFS : []),
+              ...SYS_INFO_DEFS,
+              ...DYNAMIC_CAPABILITY_TOOL_DEFS,
+              // P3-1：无工作区分支没有 discover 通路，显式开关开启时直接把可选工具包
+              // 放进 pinned 清单，否则 GUI 里开了 PURE_DESKTOP_APP_TOOLKIT=1 也看不到工具。
+              ...(desktopAppToolkitEnabled() ? DESKTOP_APP_TOOL_DEFS : []),
+              ...(imageGen ? [IMAGE_GEN_TOOL_DEF] : []),
+            ],
+        contextDecision.toolProfile,
+      );
+      const conventions = chatTurn || liveTurn ? '' : await loadGuiConventions(effectiveWorkspace || undefined, userText);
       if (!chatTurn) {
         systemPrompt = buildSystemPrompt(!!effectiveWorkspace, usingTemporaryWorkspace, config, promptTools, imageGen, conventions, (userMessageAttachments?.length ?? 0) > 0);
       }
@@ -7733,24 +7740,27 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       }
       const finalPromptTools = chatTurn
         ? []
-        : effectiveWorkspace
-          ? [
-              ...codingAgent.toolRegistry.getResidentTools(),
-              ...codingAgent.toolRegistry.getSubagentTools(),
-              ...codingAgent.toolRegistry.getActivatedDeferredTools(),
-            ]
-          : promptTools;
+        : filterToolsForProfile(
+            effectiveWorkspace
+              ? [
+                  ...codingAgent.toolRegistry.getResidentTools(),
+                  ...codingAgent.toolRegistry.getSubagentTools(),
+                  ...codingAgent.toolRegistry.getActivatedDeferredTools(),
+                ]
+              : promptTools,
+            contextDecision.toolProfile,
+          );
       // App skills (~/.pure/skills, installed by the capability-gap protocol)
       // join the enabled Skill Hub skills in the system prompt. TTL-cached: a
       // skill installed mid-session shows up within 30s, not after a restart.
-      const appSkills = chatTurn ? [] : await loadAppSkills(effectiveWorkspace);
+      const appSkills = chatTurn || liveTurn ? [] : await loadAppSkills(effectiveWorkspace);
       // MCP resources join the same optional-context tier as skills. The
       // client prefetches them on connect and caches the rendered body, so a
       // slow server costs at most one bounded wait on the post-connect turn.
       // Hoisted out of the assemble() literal below so the wait lands in the
       // turn's contextMs bucket (first-token observability).
       const mcpResourceStartMs = performance.now();
-      const mcpResourceContext = !chatTurn && this.mcpClient
+      const mcpResourceContext = !chatTurn && !liveTurn && this.mcpClient
         ? await this.mcpClient.collectResourceContext({ waitMs: MCP_RESOURCE_FIRST_TURN_BUDGET_MS })
         : undefined;
       turnTiming.contextMs = (turnTiming.contextMs ?? 0) + Math.round(performance.now() - mcpResourceStartMs);
@@ -7774,7 +7784,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 本身按清单指纹缓存，同一仓库首回合之后只是一次 list_files。
       // 验证入口与骨架图同一回合收集、并行跑：两者都走工具面，都不阻断回合
       // （失败返回空串）。
-      const handsOnTurn = !chatTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);
+      const handsOnTurn = !chatTurn && !liveTurn && effectiveWorkspace && wantsHandsOnWorkflow(userText, analysis.mode);
       const [repoMap, verificationEntry] = handsOnTurn
         ? await Promise.all([
             collectRepoMap(codingAgent.toolRegistry, { signal: this.abortController?.signal }),
@@ -7784,7 +7794,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
       // 骨架图只进 envFacts，不再画探索气泡（2026-12-27）：动手回合每轮都弹,
       // 连缓存命中的图也重弹一张卡片，占对话流却不给用户新信息。
       // B3.1：分支事实账本随 envFacts 进模型上下文（有在飞支才非空）。
-      const branchLedger = chatTurn ? '' : renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
+      const branchLedger = chatTurn || liveTurn ? '' : renderBranchLedger(codingAgent.subagentOrchestrator.branchView());
       const assembly = chatTurn
         ? promptAssembler.assemble({
             surface: 'gui',
@@ -7807,7 +7817,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // 晚改:此前整退全文内联,hello 回合为技能正文多背 ≈10k tokens)。
             // hub 技能同样只出索引行,正文走 read_agent_skill(config.json 混
             // apiKey,路径不能交给 read_file)。
-            skills: [
+            skills: chatTurn || liveTurn ? [] : [
               ...(config.hubSkills ?? []),
               ...(effectiveWorkspace
                 ? appSkills
@@ -7823,11 +7833,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             // (finalPromptTools above), so the multi_agent protocol should only
             // fire when delegation is actually possible. Without a workspace there
             // are no subagent tools — don't tell the model to delegate.
-            hasSubagents: !!effectiveWorkspace,
+            hasSubagents: !!effectiveWorkspace && !liveTurn,
             // B3.5（2026-12）：机制段不再由请求措辞的规模正则决定，而是由
             // 「本会话真的派过支」这个宿主事实决定——派过之后每一轮都需要它
             // 来编排/改向；首次委派的形状由委派工具描述承载。
-            hasDelegationActivity: codingAgent.subagentOrchestrator.hasDelegated(),
+            hasDelegationActivity: liveTurn ? false : codingAgent.subagentOrchestrator.hasDelegated(),
           }, userText, {
             // 四期 4b 分区化：世界状态分区走 diff 渲染——与上一回合相同的分区
             // 只发一行指针（近零 token），变了自然全量重发。buildProtocol/plan/
@@ -9363,7 +9373,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // history in the idle window so the next send is not blocked.
               this.preCompactedMessages = null;
               this.preCompactSourceMessages = null;
-              if (!chatTurn) this.preCompactInBackground(systemPrompt, completionMessages, gen, codingAgent, this.messages);
+              if (!chatTurn && !liveTurn) this.preCompactInBackground(systemPrompt, completionMessages, gen, codingAgent, this.messages);
             }
             // Merge this turn's billing usage into the session totals, then
             // persist + refresh the right-panel 统计 tab. 修 5：同一份 per-turn
@@ -9588,7 +9598,7 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
               // benefits from the already-trimmed window just the same.
               this.preCompactedMessages = null;
               this.preCompactSourceMessages = null;
-              if (!chatTurn) this.preCompactInBackground(systemPrompt, event.payload.messages, gen, codingAgent, this.messages);
+              if (!chatTurn && !liveTurn) this.preCompactInBackground(systemPrompt, event.payload.messages, gen, codingAgent, this.messages);
             }
             // Stop any in-flight throttled render so a late tick can't race
             // the finalization below, and resolve any "calling…" pending tool

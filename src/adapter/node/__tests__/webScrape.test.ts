@@ -93,8 +93,8 @@ describe('feed detection and formatting', () => {
 });
 
 describe('formatJsonBody', () => {
-  it('pretty-prints valid JSON', () => {
-    expect(formatJsonBody('{"a":1,"b":[2,3]}')).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
+  it('compacts valid JSON without indentation', () => {
+    expect(formatJsonBody('{\n  "a": 1,\n  "b": [2, 3]\n}')).toBe('{"a":1,"b":[2,3]}');
   });
 
   it('passes through invalid JSON untouched', () => {

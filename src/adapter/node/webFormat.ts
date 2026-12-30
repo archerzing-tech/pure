@@ -80,7 +80,7 @@ export function extractReadableText(html: string): string {
 }
 
 /** Format a fetched body for the fallback chain: RSS/Atom → numbered list,
- * JSON → pretty-printed, otherwise noise-stripped readable text with an
+ * JSON → compacted, otherwise noise-stripped readable text with an
  * optional selector. Shared by the direct and Wayback tiers. */
 export function formatPageBody(html: string, contentType: string, selector?: string): string {
   if (isFeedBody(html)) return formatFeedText(html);

@@ -7,9 +7,11 @@ import {
   CHAT_HISTORY_BUDGET_TOKENS,
   CHAT_TASK_ESCALATION_MARKER,
   ChatTaskEscalationFilter,
+  LIVE_TURN_TOOL_NAMES,
   WORK_CONTEXT_BUDGET_TOKENS,
   contextBudgetForMode,
   detectChatTaskEscalation,
+  filterToolsForProfile,
   projectHistoryForChat,
   resolveContextMode,
 } from '../contextMode';
@@ -84,6 +86,43 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
     ]) {
       expect(resolveContextMode({ userText: text }).mode).toBe('work');
     }
+  });
+
+  it('实时问答档只给联网/交互/呈现工具面，工程请求保持完整工具面', () => {
+    // 2026-12-30 天气会话：hello → 天气 → 西安 → 抓取/出图 6 次请求重复携带
+    // 35 个工具 schema（约 1.2 万 token），总输入约 15–16 万 token。
+    for (const text of ['今天天气如何', '西安今天空气质量怎么样', '明天会下雨吗', '今天星期几', '今天适合穿什么']) {
+      const decision = resolveContextMode({ userText: text });
+      expect(decision.mode).toBe('work');
+      expect(decision.toolProfile, text).toBe('live');
+    }
+    for (const text of ['修复登录超时并补回归测试', '读一下 README.md', '帮我做一个待办事项网站', '搜索一下最新的 React 版本']) {
+      const decision = resolveContextMode({ userText: text });
+      expect(decision.mode).toBe('work');
+      expect(decision.toolProfile, text).toBeUndefined();
+    }
+    expect(resolveContextMode({ userText: 'hello' }).toolProfile).toBeUndefined();
+    // 实时问答白名单：保留联网、追问与呈现指南，去掉编码/文件/子代理工具。
+    for (const name of ['web_search', 'web_fetch', 'researcher_web', 'researcher_docs', 'ask_user', 'presentation_guide']) {
+      expect(LIVE_TURN_TOOL_NAMES.has(name), name).toBe(true);
+    }
+    for (const name of ['read_file', 'write_file', 'edit_file', 'execute_command', 'task_planner', 'task_list']) {
+      expect(LIVE_TURN_TOOL_NAMES.has(name), name).toBe(false);
+    }
+    const defs = [
+      { name: 'web_search' },
+      { name: 'web_fetch' },
+      { name: 'ask_user' },
+      { name: 'presentation_guide' },
+      { name: 'read_file' },
+      { name: 'write_file' },
+      { name: 'execute_command' },
+      { name: 'task_planner' },
+    ];
+    expect(filterToolsForProfile(defs, 'live').map((tool) => tool.name))
+      .toEqual(['web_search', 'web_fetch', 'ask_user', 'presentation_guide']);
+    expect(filterToolsForProfile(defs, undefined)).toHaveLength(defs.length);
+    expect(filterToolsForProfile(defs, 'full')).toHaveLength(defs.length);
   });
 
   it('会话态信号（活动计划/继续/附件/图片/显式模式）强制任务档', () => {

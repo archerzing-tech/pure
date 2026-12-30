@@ -168,6 +168,7 @@ describe('上下文判据分层契约（P1-3）', () => {
     expect(matchWorkCueRule('这个页面打不开')?.tier).toBe('domain');
     expect(matchWorkCueRule('明天会下雨吗')?.tier).toBe('live-domain');
     expect(matchWorkCueRule('今天适合穿什么')).toBeUndefined();
-    expect(resolveContextMode({ userText: '今天适合穿什么' })).toEqual({ mode: 'work', reason: 'live-question' });
+    expect(resolveContextMode({ userText: '今天适合穿什么' }))
+      .toEqual({ mode: 'work', reason: 'live-question', toolProfile: 'live' });
   });
 });

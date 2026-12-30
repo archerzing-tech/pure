@@ -6,7 +6,7 @@
 // Extraction pipeline, in order:
 //   1. HTML → noise-tag stripping (nav/header/footer/aside/form/…), optional
 //      selector scoping (#id / .class / tag), then tag-strip + entity-decode.
-//   2. JSON → pretty-printed, truncated.
+//   2. JSON → compacted, truncated.
 //   3. RSS/Atom → parsed item list (title/link/date/description).
 //   4. Jina Reader (r.jina.ai) fallback for blocked, JS-heavy, or binary
 //      pages — free tier, no key required (PURE_JINA_API_KEY raises limits).
@@ -97,7 +97,9 @@ export function extractScrapeText(html: string, selector?: string): string {
  * body when it is not valid JSON. */
 export function formatJsonBody(body: string): string {
   try {
-    return JSON.stringify(JSON.parse(body), null, 2);
+    // Compact (no indentation) — pretty JSON inflates token cost and stays in
+    // history for every later request (see Rust format_json_body 2026-12-30).
+    return JSON.stringify(JSON.parse(body));
   } catch {
     return body;
   }
