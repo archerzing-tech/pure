@@ -4,6 +4,17 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.10
+
+**真机会话对照后的四处验证与上下文收口**
+
+- **验证脚本改动后真跑新增断言**：此前改写 `verify.mjs` 补检查项后，复用守卫仍按产品文件指纹命中旧通过输出并回放、拒绝重跑，新增断言从未执行。现在脚本改写作废本回合「已通过」结论，让新检查真跑一次；重复验证计数口径不变，继续拦只修测试 stub 的循环。
+- **工作区外的 AGENTS.md 不再漏进会话**：真读触发下层约定的路径过滤原先只看 `..`，工作区外的绝对路径被放行，模型读到宿主目录里的技能文档时会把 `~/.pure/AGENTS.md` 这类宿主应用自身的开发约定灌进无关会话。现在 GUI 与 CLI 统一只认工作区内相对路径。
+- **并行提醒不再把验收脚本算作产品体量**：20KB 单文件作品加 5KB `verify.mjs` 凑过 24KB 阈值会误报「零委派」，现在验收脚本与测试脚手架的写入不计入主线直写体量。
+- **交接卡摘录只认真人请求**：跨回合交接卡此前直接截取 user 消息前 120 字，Harness 的 `<session_memory>` 等注入头会把真正请求挤出卡片。现在先剥掉宿主注入块再摘录。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun test`（7002 pass / 0 fail）、`bun run build`。
+
 ## v4.15.9
 
 **内置供应商卡片可删除，删除后可恢复**
