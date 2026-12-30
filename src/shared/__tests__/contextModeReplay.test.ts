@@ -13,6 +13,8 @@ interface ReplayCase {
   context?: Omit<ContextModeInput, 'userText'>;
   expected: ContextMode;
   reason: string;
+  /** 任务档工具面档位（缺省不校验；'full' 表示不得进 live）。 */
+  toolProfile?: 'live' | 'full';
   note: string;
 }
 
@@ -61,7 +63,12 @@ const REPLAY_CASES: readonly ReplayCase[] = [
   { id: 'LIVE_rain_cn', text: '明天会下雨吗', expected: 'work', reason: 'work-cue', note: '降雨词' },
   { id: 'LIVE_temp_cn', text: '今天多少度', expected: 'work', reason: 'work-cue', note: '温度问法' },
   { id: 'LIVE_air_cn', text: '西安今天空气质量怎么样', expected: 'work', reason: 'work-cue', note: '空气质量' },
-  { id: 'LIVE_flight_cn', text: '帮我查一下明天去上海的航班', expected: 'work', reason: 'work-cue', note: '航班查询' },
+  { id: 'LIVE_flight_cn', text: '帮我查一下明天去上海的航班', expected: 'work', reason: 'work-cue', toolProfile: 'live', note: '航班查询：查一下 + 实时词仍走 live' },
+  { id: 'LIVE_weather_check', text: '帮我查一下西安天气', expected: 'work', reason: 'work-cue', toolProfile: 'live', note: '2026-12-30 GUI 复测：查一下天气曾被 action-read 抢走完整工具面' },
+  { id: 'LIVE_weather_look', text: '看看今天天气怎么样', expected: 'work', reason: 'work-cue', toolProfile: 'live', note: '看看 + 天气仍走 live' },
+  { id: 'LIVE_news_search', text: '搜一下今天的热点新闻', expected: 'work', reason: 'work-cue', toolProfile: 'live', note: '搜一下 + 新闻仍走 live' },
+  { id: 'WORK_weather_code', text: '帮我查一下这个天气接口的报错', expected: 'work', reason: 'work-cue', toolProfile: 'full', note: '实时词 + 工程对象（接口/报错）仍走完整工具面' },
+  { id: 'WORK_weather_write', text: '帮我查一下西安天气并写进文件', expected: 'work', reason: 'work-cue', toolProfile: 'full', note: '实时词 + 产物动作（写/文件）仍走完整工具面' },
   { id: 'LIVE_weather_en', text: 'will it rain tomorrow?', expected: 'work', reason: 'work-cue', note: '英文降雨' },
   { id: 'LIVE_temp_en', text: "what's the temperature today", expected: 'work', reason: 'work-cue', note: '英文温度' },
   { id: 'LIVE_outfit', text: '今天适合穿什么', expected: 'work', reason: 'live-question', note: '实时指代 + 疑问兜底' },
@@ -116,6 +123,9 @@ describe('上下文档位误判回放集（P1-1）', () => {
       const decision = resolveContextMode({ userText: sample.text, ...sample.context });
       expect(decision.mode).toBe(sample.expected);
       expect(decision.reason).toBe(sample.reason);
+      if (sample.toolProfile) {
+        expect(decision.toolProfile ?? 'full', sample.id).toBe(sample.toolProfile);
+      }
     });
   }
 

@@ -1,7 +1,7 @@
 import type { EngineEvent, RequestTokenComposition, TokenUsage, ToolResult, VerificationSummary } from './types';
 import { isGreenEvidenceCommand } from './stopAtGreen';
 import type { AdaptiveStrategy } from './adaptiveControl';
-import type { ContextMode } from './contextMode';
+import type { ContextMode, ToolProfile } from './contextMode';
 
 export interface VerificationObservation {
   status: VerificationSummary['status'];
@@ -194,6 +194,8 @@ export interface AgentRunObservation {
    *  reason，不记用户文本；旧记录缺席=无数据，不按 work 补齐。 */
   contextMode?: ContextMode;
   contextModeReason?: string;
+  /** 任务档内的工具面档位（live/full）；旧记录缺席=无数据。 */
+  toolProfile?: ToolProfile;
   /** P1-2 稳定前缀观测（可选；旧记录缺席=无数据）。 */
   prefix?: PrefixObservation;
 }
@@ -307,6 +309,7 @@ export interface AgentRunObservationInput {
   memoryInjection?: MemoryInjectionObservation;
   contextMode?: ContextMode;
   contextModeReason?: string;
+  toolProfile?: ToolProfile;
   prefix?: PrefixObservation;
 }
 
@@ -505,6 +508,7 @@ export class PromptObservability {
     if (input.memoryInjection) record.memoryInjection = input.memoryInjection;
     if (input.contextMode !== undefined) record.contextMode = input.contextMode;
     if (input.contextModeReason !== undefined) record.contextModeReason = input.contextModeReason;
+    if (input.toolProfile !== undefined) record.toolProfile = input.toolProfile;
     if (input.prefix) record.prefix = input.prefix;
     this.roundState.set(traceId, { reasoningThisRound: 0, wentGreen: false, postGreen: 0, toolArgs: new Map() });
     this.activeRuns.set(traceId, record);

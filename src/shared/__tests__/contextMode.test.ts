@@ -91,12 +91,31 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
   it('实时问答档只给联网/交互/呈现工具面，工程请求保持完整工具面', () => {
     // 2026-12-30 天气会话：hello → 天气 → 西安 → 抓取/出图 6 次请求重复携带
     // 35 个工具 schema（约 1.2 万 token），总输入约 15–16 万 token。
-    for (const text of ['今天天气如何', '西安今天空气质量怎么样', '明天会下雨吗', '今天星期几', '今天适合穿什么']) {
+    for (const text of [
+      '今天天气如何',
+      '西安今天空气质量怎么样',
+      '明天会下雨吗',
+      '今天星期几',
+      '今天适合穿什么',
+      // 2026-12-30 GUI 复测：带「查一下/看看/搜一下」的实时问法不能先被 action-read 抢走。
+      '帮我查一下西安天气',
+      '看看今天天气怎么样',
+      '搜一下今天的热点新闻',
+      '帮我查一下明天去上海的航班',
+    ]) {
       const decision = resolveContextMode({ userText: text });
       expect(decision.mode).toBe('work');
       expect(decision.toolProfile, text).toBe('live');
     }
-    for (const text of ['修复登录超时并补回归测试', '读一下 README.md', '帮我做一个待办事项网站', '搜索一下最新的 React 版本']) {
+    for (const text of [
+      '修复登录超时并补回归测试',
+      '读一下 README.md',
+      '帮我做一个待办事项网站',
+      '搜索一下最新的 React 版本',
+      // 实时词与工程对象/产物动作同时出现：仍必须拿完整工具面。
+      '帮我查一下这个天气接口的报错',
+      '帮我查一下西安天气并写进文件',
+    ]) {
       const decision = resolveContextMode({ userText: text });
       expect(decision.mode).toBe('work');
       expect(decision.toolProfile, text).toBeUndefined();

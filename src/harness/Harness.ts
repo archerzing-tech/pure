@@ -816,6 +816,7 @@ export class Harness {
       memoryInjection: this.currentMemoryInjection,
       contextMode: this.contextMode,
       contextModeReason: this.contextModeReason,
+      toolProfile: this.toolProfile,
       prefix: this.observePrefix(effectiveSystemPrompt),
     });
     let traceFinished = false;
@@ -1032,6 +1033,7 @@ export class Harness {
       memoryInjection: this.currentMemoryInjection,
       contextMode: this.contextMode,
       contextModeReason: this.contextModeReason,
+      toolProfile: this.toolProfile,
       prefix: this.observePrefix(effectiveSystemPrompt),
     });
     let traceFinished = false;

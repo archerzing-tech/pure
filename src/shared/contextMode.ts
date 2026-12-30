@@ -279,6 +279,15 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   // 长描述通常携带任务约束/多步要求；轻聊提示词也容不下长篇任务上下文。
   if (text.length > 200) return { mode: 'work', reason: 'long-form' };
   // 第三层：正则词表兜底（action → domain → live-domain）。
+  // 2026-12-30 真机复测：「帮我查一下西安天气」「看看今天天气怎么样」「搜一下
+  // 今天的热点新闻」先命中 action-read，拿到完整 35 工具面（schema ≈1.2 万 token），
+  // live 工具面失效。实时领域词命中且其余命中项只有只读动作（或没有）时优先
+  // 走 live；同时出现工程对象/产物动作（文件、项目、代码、写/保存等）仍走完整面。
+  const liveCue = WORK_CUE_RULES.find((rule) => rule.tier === 'live-domain' && rule.pattern.test(text));
+  const nonLiveCues = WORK_CUE_RULES.filter((rule) => rule.tier !== 'live-domain' && rule.pattern.test(text));
+  if (liveCue && nonLiveCues.every((rule) => rule.id === 'action-read')) {
+    return { mode: 'work', reason: 'work-cue', toolProfile: 'live' };
+  }
   const cue = matchWorkCueRule(text);
   if (cue) {
     return {
