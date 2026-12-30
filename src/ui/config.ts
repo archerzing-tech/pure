@@ -41,6 +41,8 @@ export interface PureConfig {
    * so this map only ever holds entries for the built-ins.
    */
   providerOverrides: Record<string, ProviderOverride>;
+  /** 用户在设置页删除的内置供应商 id（自定义条目删除即从 customProviders 移除，不记录在这里）。 */
+  hiddenProviders?: string[];
   /** W1b-1 自探测的缓存（shared/capabilityProbe 产出，键 provider::model，
    * 条目含端点快照——换端点即失效）。manifest 没档的模型组合从这里拿
    * 端点自述的窗口；设置面连通性测试顺延写入，agent 可按键删改。 */
@@ -458,6 +460,7 @@ export function defaults(): PureConfig {
     providerModels: {},
     providerModelNames: {},
     providerOverrides: {},
+    hiddenProviders: [],
     proxy: normalizeProxyConfig({ enabled: false, llmEnabled: false, toolsEnabled: false, url: '', username: '', password: '', hasPassword: false, bypassProviders: [] }),
     githubMirror: DEFAULT_GITHUB_MIRROR,
     customGithubMirror: '',
@@ -613,6 +616,10 @@ export function hasConfiguredKey(cfg: PureConfig | null): cfg is PureConfig {
  * 回合，请求不带鉴权头。判据：显式 keyRequired===false，或本地预设/loopback
  * 端点（这两类天生免 key）。
  */
+export function isProviderHidden(cfg: Pick<PureConfig, 'hiddenProviders'>, id: string): boolean {
+  return (cfg.hiddenProviders ?? []).includes(id);
+}
+
 export function providerKeyOptional(cfg: PureConfig, id: string): boolean {
   const custom = customProviderFor(cfg.customProviders ?? [], id);
   if (custom) {
@@ -858,6 +865,9 @@ export function loadConfig(): PureConfig | null {  if (configCache !== undefined
     if (raw) {
       const parsed = JSON.parse(raw);
       const cfg: PureConfig = { ...defaults(), ...parsed };
+      cfg.hiddenProviders = Array.isArray(cfg.hiddenProviders)
+        ? [...new Set(cfg.hiddenProviders.filter((id): id is string => typeof id === 'string' && isProviderId(id)))]
+        : [];
       // Both migrations below mutate `cfg` and mark it dirty; the single write
       // at the end persists the result ONCE. Doing the writes inline would be
       // wrong in the Tauri case: a pre-scrub localStorage.setItem(cfg) could

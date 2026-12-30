@@ -968,8 +968,9 @@ function modelOptionsForConfig(cfg: PureConfig): Array<ModelEntry & { value: str
       out.push({ value: `${provider}::${index}`, provider, model, providerLabel });
     });
   };
+  const hidden = new Set(cfg.hiddenProviders ?? []);
   for (const p of PROVIDERS) {
-    if (!providerHasKey(cfg, p.id)) continue;
+    if (hidden.has(p.id) || !providerHasKey(cfg, p.id)) continue;
     appendProvider(p.id, t(p.i18nKey));
   }
   for (const c of cfg.customProviders ?? []) {

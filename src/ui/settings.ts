@@ -861,6 +861,10 @@ export class SettingsPanel {
         this.removeProvider(id);
         return;
       }
+      if (target.closest('[data-restore-providers]')) {
+        this.restoreHiddenProviders();
+        return;
+      }
       if (target.closest('[data-close-panel]')) { this.collapseProviderPanel(); return; }
       if (target.closest('[data-save-panel]')) { this.saveAndCollapsePanel(); return; }
       const toggleKey = target.closest('#cfg-toggle-key');
@@ -1864,6 +1868,7 @@ export class SettingsPanel {
     const cfg = loadConfig() ?? defaults();
     const customs = cfg.customProviders ?? [];
     const overrides = cfg.providerOverrides ?? {};
+    const hidden = new Set(cfg.hiddenProviders ?? []);
     const cards: string[] = [];
     const editing = this.editingProvider;
 
@@ -1880,12 +1885,11 @@ export class SettingsPanel {
           ? override.protocol
           : providerDef(id)?.protocol ?? protocolForURL(customBaseURL(customs, id, overrides)));
       const protocolBadge = `<span class="llm-provider-card-protocol">${escapeHtml(t(`llm.protocol.${resolvedProtocol}`))}</span>`;
-      // 删除钮只给删得掉的卡：纯内置供应商来自注册表常量、永远会重渲回来，
-      // 给它 × 就是弹「已删除」而卡还在（2026-10-09 用户实测）。有同名自建
-      // 条目的内置卡（custom=true）删的是那条自建记录，× 保留。
-      const deletable = custom || !providerDef(id);
+      // 所有卡片都可删：自定义条目从 customProviders 移除，内置供应商记入
+      // hiddenProviders（2026-12-30 用户反馈内置卡删不掉——此前内置卡没有 ×，
+      // removeProvider 也静默返回）。隐藏后可经「恢复内置供应商」找回。
       return `<button type="button" class="llm-provider-card" data-provider="${escapeHtml(id)}" title="${t('llm.card.open')}">
-        ${deletable ? `<span class="llm-provider-card-del" data-del-provider="${escapeHtml(id)}" role="button" aria-label="${escapeHtml(t('llm.custom.delete'))}" title="${escapeHtml(t('llm.custom.delete'))}">×</span>` : ''}
+        <span class="llm-provider-card-del" data-del-provider="${escapeHtml(id)}" role="button" aria-label="${escapeHtml(t('llm.custom.delete'))}" title="${escapeHtml(t('llm.custom.delete'))}">×</span>
         <span class="llm-provider-card-top">
           <span class="provider-card-mark ${markClass}">${escapeHtml(mark)}</span>
           <span class="llm-provider-card-status${hasKey ? '' : ' llm-provider-card-status-empty'}">${escapeHtml(status)}</span>
@@ -1899,6 +1903,7 @@ export class SettingsPanel {
 
     // Built-ins first (registry order), then custom providers, then the add card.
     for (const def of PROVIDERS) {
+      if (hidden.has(def.id)) continue;
       const custom = customProviderFor(customs, def.id);
       const override = providerOverrideFor(overrides, def.id);
       const label = custom?.name ?? override?.name ?? t(def.i18nKey);
@@ -1917,6 +1922,7 @@ export class SettingsPanel {
       ));
     }
     for (const c of customs) {
+      if (hidden.has(c.id)) continue;
       cards.push(cardOrPanel(
         c.id,
         c.name,
@@ -1932,11 +1938,25 @@ export class SettingsPanel {
       <span class="llm-provider-add-label" data-i18n="llm.addProvider">＋ 新增供应商</span>
       <span class="llm-provider-add-hint" data-i18n="llm.addProvider.hint">添加 OpenAI 兼容的自定义端点</span>
     </button>`);
+    if (hidden.size > 0) {
+      const hiddenBuiltins = [...hidden].filter(id => !!providerDef(id) && !customProviderFor(customs, id));
+      if (hiddenBuiltins.length > 0) {
+        cards.push(`<button type="button" class="llm-provider-card llm-provider-add-card llm-provider-restore-card" data-restore-providers>
+          <span class="llm-provider-add-plus" aria-hidden="true">↺</span>
+          <span class="llm-provider-add-label">${escapeHtml(t('llm.restoreProviders'))}</span>
+          <span class="llm-provider-add-hint">${escapeHtml(t('llm.restoreProviders.hint'))}</span>
+        </button>`);
+      }
+    }
 
     grid.innerHTML = cards.join('');
     enhanceAppSelects(grid);
     const count = document.getElementById('llm-provider-count');
-    if (count) count.textContent = String(PROVIDERS.length + customs.length);
+    if (count) {
+      const visibleBuiltins = PROVIDERS.filter((p) => !hidden.has(p.id)).length;
+      const visibleCustoms = customs.filter((c) => !hidden.has(c.id)).length;
+      count.textContent = String(visibleBuiltins + visibleCustoms);
+    }
     if (editing) this.renderModelList(editing);
     applyTranslations();
   }
@@ -2314,8 +2334,10 @@ export class SettingsPanel {
     if (!menu) return;
     const cfg = loadConfig() ?? defaults();
     const customs = cfg.customProviders ?? [];
+    const hidden = new Set(cfg.hiddenProviders ?? []);
     const groups: Array<{ id: string; label: string; models: string[] }> = [];
     for (const def of PROVIDERS) {
+      if (hidden.has(def.id)) continue;
       const custom = customProviderFor(customs, def.id);
       const override = providerOverrideFor(cfg.providerOverrides, def.id);
       const label = custom?.name ?? override?.name ?? t(def.i18nKey);
@@ -2323,6 +2345,7 @@ export class SettingsPanel {
       if (models.length > 0) groups.push({ id: def.id, label, models });
     }
     for (const c of customs) {
+      if (hidden.has(c.id)) continue;
       const models = modelListForProvider(cfg, c.id);
       if (models.length > 0) groups.push({ id: c.id, label: c.name, models });
     }
@@ -5186,34 +5209,46 @@ export class SettingsPanel {
     this.toast(t('llm.custom.addedConfig').replace('{name}', preset.name));
   }
 
-  /** 按 id 删除自定义供应商卡片（卡片 × 与配置卡删除按钮共用）。若删除的是
-   *  当前选中的供应商，回退到 DeepSeek 默认配置；否则保持当前选择。删除后
-   *  表单回填新活动供应商的配置，避免残留被删卡片的字段值被后续保存误写。 */
+  /** 按 id 删除供应商卡片：自定义条目从 customProviders 移除，内置供应商记入
+   *  hiddenProviders 隐藏（配置、模型库与已存密钥一并清理）。若删除的是当前
+   *  选中的供应商，回退到下一个可见供应商；否则保持当前选择。 */
   private removeProvider(id: string): void {
     const prev = loadConfig() ?? defaults();
     const removed = customProviderFor(prev.customProviders ?? [], id);
-    // 删除只服务自定义条目（渲染层已不给纯内置卡 ×）：到达这里的纯内置 id
-    // 一律静默返回——弹「已删除」而卡永远重渲回来，就是说谎的 UI（2026-10-09
-    // 用户实测：内置卡 × 弹已删除但删不掉）。内置卡的用户覆盖走各字段的
-    // 编辑/清除，不走删除。
-    if (!removed) return;
-    if (removed && isTauriRuntime() && removed.hasApiKey) {
-      void revokeCustomSecretFromRust(removed.id);
+    const builtin = providerDef(id);
+    if (!removed && !builtin) return;
+    const override = providerOverrideFor(prev.providerOverrides, id);
+    const hasStoredSecret = removed?.hasApiKey === true || override?.hasApiKey === true
+      || (prev.provider === id && prev.hasApiKey === true);
+    if (isTauriRuntime() && hasStoredSecret) {
+      void revokeCustomSecretFromRust(id);
     }
     const wasSelected = prev.provider === id;
     const remainingCustoms = removed
       ? (prev.customProviders ?? []).filter(p => p.id !== id)
       : (prev.customProviders ?? []);
+    const hiddenProviders = builtin
+      ? [...new Set([...(prev.hiddenProviders ?? []), id])]
+      : [...(prev.hiddenProviders ?? [])];
     const providerOverrides = { ...(prev.providerOverrides ?? {}) };
     delete providerOverrides[id];
     const providerModels = { ...(prev.providerModels ?? {}) };
     delete providerModels[id];
+    const providerModelNames = { ...(prev.providerModelNames ?? {}) };
+    delete providerModelNames[id];
+    const hiddenAfter = new Set(hiddenProviders);
+    const fallbackProvider = wasSelected
+      ? ([...PROVIDERS.map(p => p.id), ...remainingCustoms.map(c => c.id)]
+          .find(candidate => candidate !== id && !hiddenAfter.has(candidate)) ?? '')
+      : prev.provider;
     const cfg: PureConfig = {
       ...prev,
+      hiddenProviders,
       customProviders: remainingCustoms,
       providerOverrides,
       providerModels,
-      provider: wasSelected ? 'deepseek-openai' : prev.provider,
+      providerModelNames,
+      provider: wasSelected ? fallbackProvider : prev.provider,
       model: wasSelected ? '' : prev.model,
       baseURL: wasSelected ? '' : prev.baseURL,
       apiKey: wasSelected ? '' : prev.apiKey,
@@ -5225,6 +5260,18 @@ export class SettingsPanel {
     this.renderProviderGrid();
     this.renderDefaultBar();
     this.toast(t('llm.custom.deleted'));
+  }
+
+  /** 恢复被删除（隐藏）的内置供应商卡片。 */
+  private restoreHiddenProviders(): void {
+    const prev = loadConfig() ?? defaults();
+    if ((prev.hiddenProviders ?? []).length === 0) return;
+    const cfg: PureConfig = { ...prev, hiddenProviders: [] };
+    persistConfig(cfg);
+    invalidateConfigCache();
+    this.renderProviderGrid();
+    this.renderDefaultBar();
+    this.toast(t('llm.restoreProviders.done'));
   }
 
   // ── Gather form values ──
@@ -5277,6 +5324,7 @@ export class SettingsPanel {
       providerModels: this.gatherProviderModels(),
       providerModelNames: this.gatherProviderModelNames(),
       providerOverrides: this.gatherProviderOverrides(),
+      hiddenProviders: prev.hiddenProviders ?? [],
       apiKey: editingActive ? apiKey : prev.apiKey,
       model: editingActive ? model : prev.model,
       phaseModels: this.gatherPhaseModels(),

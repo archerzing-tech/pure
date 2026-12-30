@@ -36,6 +36,19 @@ afterEach(() => {
   invalidateConfigCache();
 });
 
+describe('hiddenProviders — 删除内置供应商后的隐藏列表', () => {
+  it('读取配置时只保留合法内置供应商 id 并去重', () => {
+    seedConfig({ hiddenProviders: ['glm', 'glm', 'not-a-provider', 42] });
+    const cfg = loadConfig()!;
+    expect(cfg.hiddenProviders).toEqual(['glm']);
+  });
+
+  it('旧配置缺少该字段时归一化为空列表', () => {
+    seedConfig({ provider: 'deepseek-openai' });
+    expect(loadConfig()!.hiddenProviders).toEqual([]);
+  });
+});
+
 describe('config v10 migration — legacy global Base URL', () => {
   it('drops a stale global Base URL that matches a registry default (the hijack bug)', () => {
     // The exact regression: a DashScope URL left in the global field made

@@ -84,6 +84,10 @@ describe('LLM page layout (default-model bar + provider grid)', () => {
     expect(settings).toContain('data-del-provider');
     expect(settings).not.toContain('id="provider-delete-btn"');
     expect(settings).toContain("private removeProvider(id: string): void");
+    // 内置供应商卡片也可删除：记入 hiddenProviders，并可一键恢复。
+    expect(settings).toContain('hiddenProviders');
+    expect(settings).toContain('data-restore-providers');
+    expect(settings).toContain("private restoreHiddenProviders(): void");
   });
 
   it('renders the expanded panel as a vertical form: name → base URL → API key + verify → model list', () => {
