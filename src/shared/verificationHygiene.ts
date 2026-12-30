@@ -82,12 +82,12 @@ export function shouldReuseVerification(previous: VerificationOutcome | undefine
 
 /** 自建验证脚本命令（含 /tmp 下的诊断脚本）：node/deno/tsx/bun 跑一个带
  *  verify/e2e/smoke/acceptance/check/diag/test 名字的脚本文件。 */
-const SCRIPT_VERIFICATION = /(?:^|\/)(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+const SCRIPT_VERIFICATION = /(?:^|\/)(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts|py|sh|bash|zsh|ps1)$/i;
 /** 验证脚本文件名（用于落点判定：只有验证脚本才管落点，普通临时文件不管）。
  *  2026-12-26 探针：旧表只认 `verify…` 这种前缀，`run_tests.mjs`、`my-verify.js`
  *  写进 /tmp 不拦。改为「文件名里作为独立段出现的验证词」：`checkout.js`、
  *  `module.test.js` 都算，`checkout.js` 不算（check 后没有分隔符）。 */
-const VERIFICATION_SCRIPT_NAME = /^(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag(?:nos\w*)?|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+const VERIFICATION_SCRIPT_NAME = /^(?:[\w.-]*[._-])?(?:verify|e2e|smoke|acceptance|check|diag(?:nos\w*)?|tests?)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts|py|sh|bash|zsh|ps1)$/i;
 
 /** shell 包装器：剥掉后才是真正的验证命令（`bash -c 'node verify.mjs'`）。 */
 const SHELL_WRAPPER = /^(?:bash|sh|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh)$/i;
@@ -139,7 +139,7 @@ function segmentIsVerification(segment: string, depth = 0): boolean {
     if (flagIdx > i) return segmentIsVerification(text.slice(flagIdx + 1).join(' '), depth + 1);
     return false;
   }
-  if (!/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) return false;
+  if (!/^(?:node|deno|tsx|ts-node|bun|python|python3|py)$/.test(runner)) return false;
   const args = text.slice(i + 1);
   // 测试运行器：`node --test …`、`bun test …` 选哪些文件都算验证命令。旧实现要
   // 求参数像个脚本路径，`node --test 'tests/*.test.mjs'` 的通配符不匹配，整条
@@ -174,9 +174,11 @@ export function isVerificationScriptCommand(command: string): boolean {
 const VERIFICATION_SCRIPT_DIR = /^(?:tests?|__tests__|specs?|e2e|verify|verification|smoke|scripts?|tmp)$/i;
 /** 非验证目录里只认明确的验证动词前缀：verify/e2e/smoke/acceptance/diag；
  *  不认裸 check/test（太容易撞上产品源码 check.ts / test-util.ts）。 */
-const VERIFICATION_SCRIPT_STRICT_NAME = /^(?:verify|e2e|smoke|acceptance|diag)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts)$/i;
+const VERIFICATION_SCRIPT_STRICT_NAME = /^(?:verify|e2e|smoke|acceptance|diag)(?:[._-][\w.-]*)?\.(?:mjs|cjs|js|mts|cts|ts|py|sh|bash|zsh|ps1)$/i;
 
-/** 写入目标是不是验证脚本本身（与落点判据同一张表）。
+/* * 写入目标是不是验证脚本本身（与落点判据同一张表；2026-12-30 真机判例：
+ * 砖块游戏 51 回合、2.7M prompt，模型对 brick-breaker/verify.py 连改 20 次
+ * 未触发限额，因原表只认 JS/TS 后缀——Python/shell 验证脚本同样要计数）。
  *  只改校验脚本不算产品代码改动：守卫的计数/指纹不因它重置（2026-12-25 复测：
  *  模型反复改 verify.mjs 再重跑，同一脚本 8 次里 7 次在修测试自己）。 */
 export function isVerificationScriptPath(path: string): boolean {

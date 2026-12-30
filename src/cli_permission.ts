@@ -116,6 +116,20 @@ export interface CliPermissionOptions {
   authorizeVerificationCommands?: boolean;
 }
 
+// REPL 主 readline 是否正在等待输入。权限确认临时开的 readline 调 close()
+// 会把 process.stdin 暂停，主 REPL 的下一轮 rl.question 于是永远收不到行
+// （2026-12-30 真机判例：经历一次 Allow? 后，第二轮输入只回显不执行）。
+// 只在 REPL 会话里恢复，避免一次性 CLI 因 stdin 保持流动而不退出。
+let cliReplInputActive = false;
+export function setCliReplInputActive(active: boolean): void {
+  cliReplInputActive = active;
+}
+
+function closePromptReadline(rl: readline.Interface): void {
+  rl.close();
+  if (cliReplInputActive) process.stdin.resume();
+}
+
 export function createCliPermissionHandler(autoApprove = false, options: CliPermissionOptions = {}): PermissionRequestHandler {
   return async (info: PermissionRequestInfo): Promise<PermissionDecision> => {
     // Already-aborted signal: addEventListener on an aborted signal never
@@ -158,7 +172,7 @@ export function createCliPermissionHandler(autoApprove = false, options: CliPerm
         resolve(raw);
       });
     });
-    rl.close();
+    closePromptReadline(rl);
 
     process.stdout.write('\n');
     if (aborted) {
@@ -236,7 +250,7 @@ export function createCliHookGate(store: HookApprovalStore): UserHookGate {
     const answer = await new Promise<string>(resolve => {
       rl.question(`  Allow this hook? ${bold('y')}es (this session) / ${bold('a')}lways / ${bold('n')}o: `, resolve);
     });
-    rl.close();
+    closePromptReadline(rl);
     process.stdout.write('\n');
 
     const parsed = parseHookApprovalAnswer(answer);

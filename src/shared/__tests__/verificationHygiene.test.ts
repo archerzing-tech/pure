@@ -39,6 +39,8 @@ describe('临时路径与验证脚本落点', () => {
   it('验证脚本路径判定收紧：产品源码 check.ts / test-util.ts 不算校验脚本', () => {
     expect(isVerificationScriptPath('tests/verify_sum.js')).toBe(true);
     expect(isVerificationScriptPath('game/verify.mjs')).toBe(true);
+    expect(isVerificationScriptPath('brick-breaker/verify.py')).toBe(true);
+    expect(isVerificationScriptPath('scripts/check.sh')).toBe(true);
     expect(isVerificationScriptPath('/tmp/e2e_dungeon.js')).toBe(true);
     expect(isVerificationScriptPath('scripts/e2e/smoke.mjs')).toBe(true);
     expect(isVerificationScriptPath('src/check.ts')).toBe(false);
@@ -89,6 +91,8 @@ describe('验证命令识别与重复验证守卫', () => {
     expect(isVerificationScriptCommand('node /tmp/verify_dungeon.js')).toBe(true);
     expect(isVerificationScriptCommand('node /tmp/diag_gen.js 2>&1 | head -35')).toBe(true);
     expect(isVerificationScriptCommand('bun run tests/verify.mjs')).toBe(true);
+    expect(isVerificationScriptCommand('python3 brick-breaker/verify.py')).toBe(true);
+    expect(isVerificationScriptCommand('python3 -u tests/verify.py 2>&1 | tail -20')).toBe(true);
     expect(isVerificationScriptCommand('node -e "console.log(1)"')).toBe(false);
     expect(isVerificationScriptCommand('git status')).toBe(false);
   });

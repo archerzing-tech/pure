@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.6
+
+**真机三案例复测修复：CLI 权限确认后输入失效、验证守卫交接静默失败与 Python 验证脚本漏管**
+
+本机用三档案例（待办清单、贪吃蛇两轮修改、问候→打砖块项目→天气→回游戏两轮修改）实测，发现并修复三类问题：
+
+- **CLI REPL 权限确认后下一轮输入失效**：权限确认临时创建的 readline 在 close 时暂停了 process.stdin，主 REPL 下一次 `rl.question` 只回显不执行（真机表现：第一次 Allow? 后，第二轮指令永远不启动）。现在仅在 REPL 会话内于临时 readline 关闭后恢复 stdin，一次性 CLI 行为不变。
+- **验证守卫 windDown 交接静默且丢失转录**：验证脚本改写超限触发交接时，引擎已生成 handover 总结，但 CLI 不展示、把回合标成 `❌` 且不合并 messages，用户看不到结论、下一轮还丢上下文。现在 CLI 展示交接总结、将验证守卫停止视为受控收尾并保留本轮转录；其它失败回合也保留已发生的转录。
+- **Python/shell 验证脚本未纳入守卫**：原判据只认 JS/TS 后缀，实战里模型对 `brick-breaker/verify.py` 连改 20 次未触发限额（单轮 51 回合、2.7M prompt）。现在 `.py/.sh/.bash/.zsh/.ps1` 验证脚本与 `python3 verify.py` 命令都计入脚本改写限额与重复验证守卫。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun test src/shared/__tests__/verificationHygiene.test.ts src/__tests__/cli-permission.test.ts src/engine/__tests__/AgentLoopEngine.test.ts`（221 pass / 0 fail）；三个案例产物脚本独立复跑通过（待办 HTML、`tests/verify_snake.py`、`brick-breaker/verify.py` 26 项检查）。
+
 ## v4.15.5
 
 **修复任务回合后的追问被误判为轻聊档**

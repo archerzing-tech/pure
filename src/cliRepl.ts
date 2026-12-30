@@ -24,7 +24,7 @@ import { currentTimeContext, formatTimeContextLine } from './shared/timeContext'
 import type { IntentAssessment, TaskMode } from './coding-agent/types';
 import { ToolRegistry } from './coding-agent/ToolRegistry';
 import { PermissionManager } from './coding-agent/PermissionManager';
-import { createCliPermissionHandler } from './cli_permission';
+import { createCliPermissionHandler, setCliReplInputActive } from './cli_permission';
 import { shutdownBrowserSession } from './tools/impl/browser';
 import { isBareWorkspace } from './shared/delivery';
 import { BUILT_IN_SUBAGENTS, CODING_AGENT_ROLES } from './coding-agent/SubagentOrchestrator';
@@ -799,6 +799,18 @@ async function consumeTurn(
           endThinking();
           streamMgr.stop();
           process.stdout.write(`\n  ${yellow('⏹')}  ${dim(event.payload.reason)}\n`);
+          // 验证守卫 windDown 是引擎主动交接：handover assistant 只入账不流式，
+          // CLI 若不补印，用户只看到一条 ⏹ 后接 ❌、拿不到任何结论（2026-12-30
+          // 真机判例：改测试脚本超限后静默失败）。按正常收尾保留转录并标记成功。
+          if (event.payload.reasonCode === 'verification_guard_stop') {
+            const msgs = event.payload.messages ?? [];
+            const handover = [...msgs].reverse().find(m => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim());
+            if (handover && typeof handover.content === 'string') {
+              process.stdout.write(`\n${handover.content.trim()}\n`);
+            }
+            ok = true;
+            break;
+          }
           // 刀一 CLI 生产端（2026-11-05 审视补齐）：此前 CLI 只有消费端
           // （buildCliEnvFacts 读处方）没有生产端——纯 CLI 跑模型失效时处方
           // 永不入账，消费端是死接线。与 GUI 面同判同记：命中「模型没了」
@@ -1155,6 +1167,7 @@ async function runRepl(args: CliArgs) {
   let isFirstPrompt = true;
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  setCliReplInputActive(true);
 
   // ── 输入历史（↑/↓ 翻回之前发过的指令，shell 口径）──
   // 会话内的上下翻是 readline 自带的；这里补的是跨会话那份：
@@ -1513,11 +1526,23 @@ async function runRepl(args: CliArgs) {
       process.stdout.write('\n');
       process.stdout.write(`  ${yellow('⏹')}  ${dim(`Cancelled (${Date.now() - startTime}ms)`)}\n`);
     } else {
+      // 失败回合同样保留已经发生的转录（工具结果、交接说明）：此前只有成功/
+      // 主动取消合并 messages，守卫或失败阶梯中断后下一轮会丢掉整段工作记忆
+      // （2026-12-30 真机判例）。
+      if (turnMessages.length > 0) {
+        messages = firstTurn
+          ? turnMessages
+          : mergeTranscriptWithTurn(messages, turnMessages, input);
+        await harness.saveTranscriptCheckpoint(messages, result.turnCount);
+        firstTurn = false;
+        turnNum++;
+      }
       process.stdout.write('\n');
       process.stdout.write(`  ${red('❌')} ${dim(`${Date.now() - startTime}ms`)}\n`);
     }
   }
 
+  setCliReplInputActive(false);
   rl.close();
 }
 

@@ -45,6 +45,7 @@
 
 | 文档 | 一句话 |
 |---|---|
+| [eval-2026-12-30-real-machine-cases.md](eval-2026-12-30-real-machine-cases.md) | 三档真机案例复测（2026-12-30，v4.15.6）：CLI 权限确认后输入失效、验证守卫交接静默丢转录、Python/shell 验证脚本漏管；含纯 CLI 实测数据与 Freebuff 对照受限说明 |
 | [audit-2026-12-24-gui-game-eval.md](audit-2026-12-24-gui-game-eval.md) | 游戏返工真机案例复盘（2026-12-24）：三批机制已落地（上游短阶梯、60k 裁剪、编号契约、交接卡、验证卫生/守卫、模糊反馈先问、用量观测；第三批修「回合落定后界面停在正在生成」、模型切换披露与恢复入口、验证落点拒写/已通过复用），低缓存命中排查结论见 §6.3 |
 | [agent-comparison-2026-12.md](agent-comparison-2026-12.md) | pure 与 opencode / Hermes / Codex / Claude Code 的机制面横向对照（2026-12-01，v4.11.7） |
 | [product-remediation-plan-2026-12.md](product-remediation-plan-2026-12.md) | 收敛与优化落地计划（2026-12-28，进行中，基线 `e7c264f5`）：P0 观测/基线 → P1 上下文切换 → P2 压缩升级 → P3 功能面收敛 → P4 工程与评测 |
