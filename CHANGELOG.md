@@ -4,6 +4,15 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.9
+
+**内置供应商卡片可删除，删除后可恢复**
+
+- **内置供应商卡片可删除**：此前内置供应商卡片没有删除按钮，`removeProvider()` 遇到内置 id 也直接返回，造成“点不了 ×”或“删了又回来”。现在内置卡片和自定义卡片一样可删：删除时把内置 id 记入 `hiddenProviders`，并清理其覆盖配置、模型库、模型名和已保存密钥；删的是当前默认供应商时自动切到下一个可见供应商。
+- **恢复内置供应商**：隐藏后网格底部出现“恢复内置供应商”按钮，一键恢复全部隐藏的内置卡片。`hiddenProviders` 默认空数组，加载时只保留合法内置 id 并去重。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`modelEditorLayout` / `configMigration` 定向测试（41 pass / 0 fail）。
+
 ## v4.15.8
 
 **实时问法优先拿到精简工具面，并记录每轮工具面档位**
