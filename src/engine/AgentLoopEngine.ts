@@ -962,7 +962,7 @@ export class AgentLoopEngine {
       // report instead of a bare reason string. If the LLM itself is dead
       // (the common stop cause is TOOL failures, not the model), the plain
       // stop reason still lands unchanged.
-      const emitHandover = async function* (reason: string): AsyncGenerator<EngineEvent, void, void> {
+      const emitHandover = async function* (reason: string): AsyncGenerator<EngineEvent, string, void> {
         try {
           // 在飞支账本（2026-12 B3.1）：HANDOVER 是「此刻状态」的总结，支还
           // 没回来时把它当成已完成是最典型的假完成。账本由宿主给（与
@@ -997,8 +997,10 @@ export class AgentLoopEngine {
           // 两条 assistant（模型上下文因此多付一遍）。改为只入账不流式：
           // GUI 侧 Interrupted 合并仍能从 messages 拿到这份正文渲染。
           if (text) messages.push({ role: 'assistant' as const, content: text });
+          return text;
         } catch {
           // LLM unavailable — fall through to the plain stop reason.
+          return '';
         }
       };
       // Stop-time salvage (2026-10-29 会话楔死修复, 刀3): a stop that leaves the
@@ -2668,8 +2670,8 @@ export class AgentLoopEngine {
         // 验证守卫连续拒绝达上限：模型仍坚持重跑同一验证/改同一测试脚本，
         // 再送拒绝只会无限循环。放在 transcript 配对之后走 handover 收尾。
         if (verifyWindDownReason) {
-          yield* emitHandover(verifyWindDownReason);
-          yield { type: 'Interrupted', payload: { reason: verifyWindDownReason, reasonCode: 'verification_guard_stop', lastState: 'ACT', completedSteps, messages, turnCount }, timestamp: Date.now() };
+          const handover = yield* emitHandover(verifyWindDownReason);
+          yield { type: 'Interrupted', payload: { reason: verifyWindDownReason, reasonCode: 'verification_guard_stop', ...(handover ? { handover } : {}), lastState: 'ACT', completedSteps, messages, turnCount }, timestamp: Date.now() };
           interrupted = true; break;
         }
 

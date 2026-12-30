@@ -93,8 +93,20 @@ describe('验证命令识别与重复验证守卫', () => {
     expect(isVerificationScriptCommand('bun run tests/verify.mjs')).toBe(true);
     expect(isVerificationScriptCommand('python3 brick-breaker/verify.py')).toBe(true);
     expect(isVerificationScriptCommand('python3 -u tests/verify.py 2>&1 | tail -20')).toBe(true);
+    expect(isVerificationScriptCommand('bash tests/verify.sh')).toBe(true);
+    expect(isVerificationScriptCommand('sh -e scripts/check.sh')).toBe(true);
+    expect(isVerificationScriptCommand('./tests/verify.sh')).toBe(true);
+    expect(isVerificationScriptCommand('scripts/verify.py')).toBe(true);
     expect(isVerificationScriptCommand('node -e "console.log(1)"')).toBe(false);
     expect(isVerificationScriptCommand('git status')).toBe(false);
+  });
+
+  it('Python/shell 验证命令跨写法归一：cd 前缀、绝对路径与相对路径同签名', () => {
+    expect(normalizeVerificationCommand('cd /ws && python3 verify.py')).toBe('python3 /ws/verify.py');
+    expect(normalizeVerificationCommand('python3 /ws/verify.py')).toBe('python3 /ws/verify.py');
+    expect(normalizeVerificationCommand('cd /ws && bash tests/verify.sh')).toBe('bash /ws/tests/verify.sh');
+    expect(normalizeVerificationCommand('/ws/tests/verify.sh')).toBe('/ws/tests/verify.sh');
+    expect(normalizeVerificationCommand('cd /ws && ./tests/verify.sh')).toBe('/ws/tests/verify.sh');
   });
 
   it('同命令无代码改动跑到第三次起被拦，连续拒绝达上限后 windDown 收尾（不再放行重跑）', () => {

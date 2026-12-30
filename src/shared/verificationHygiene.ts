@@ -133,12 +133,18 @@ function segmentIsVerification(segment: string, depth = 0): boolean {
   const text = segment.trim().split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter(Boolean);
   let i = 0;
   while (i < text.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text[i]!) || ['time', 'nohup', 'sudo', 'env', 'command'].includes(text[i]!))) i++;
-  const runner = (text[i] ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  const rawRunner = (text[i] ?? '').replace(/\\/g, '/');
+  const runner = rawRunner.split('/').pop() ?? '';
   if (SHELL_WRAPPER.test(runner) && depth < 2) {
     const flagIdx = text.findIndex((token, index) => index > i && SHELL_INLINE_FLAG.test(token));
     if (flagIdx > i) return segmentIsVerification(text.slice(flagIdx + 1).join(' '), depth + 1);
-    return false;
+    // `bash tests/verify.sh` / `sh -e verify.sh`：不带 -c 的 shell 包装器
+    // 跑的是脚本本身，按脚本文件参数判定（2026-12-30 复测：只认 node/python
+    // 会让 shell 验证脚本绕开重复验证守卫与复用账本）。
+    return text.slice(i + 1).some((arg) => !arg.startsWith('-') && SCRIPT_VERIFICATION.test(arg.replace(/\\/g, '/')));
   }
+  // 直接执行带 shebang 的验证脚本：`./tests/verify.sh`、`scripts/verify.py`。
+  if (SCRIPT_VERIFICATION.test(rawRunner)) return true;
   if (!/^(?:node|deno|tsx|ts-node|bun|python|python3|py)$/.test(runner)) return false;
   const args = text.slice(i + 1);
   // 测试运行器：`node --test …`、`bun test …` 选哪些文件都算验证命令。旧实现要
@@ -307,9 +313,12 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
     // 链中间又包了一层 shell（`cd x && bash -c 'node verify.mjs'`）。
     if (SHELL_WRAPPER.test(commandWord)) {
       const flagIdx = tokens.findIndex((token, index) => index > i && SHELL_INLINE_FLAG.test(token));
-      const inner = flagIdx > i ? normalizeVerificationCommand(tokens.slice(flagIdx + 1).join(' '), dir, depth + 1) : '';
-      if (inner) normalizedSegments.push(inner);
-      continue;
+      if (flagIdx > i) {
+        const inner = normalizeVerificationCommand(tokens.slice(flagIdx + 1).join(' '), dir, depth + 1);
+        if (inner) normalizedSegments.push(inner);
+        continue;
+      }
+      // 不带 -c 的 `bash verify.sh` 落到下面的脚本参数归一化，不能整段丢掉。
     }
     // 输出噪音尾巴（echo BOTH_PASSED / printf / true）不改验证结果，却曾改变
     // 签名绕开复用守卫（2026-12-25 复测第 7 轮判例）。保留验证链上的每一段
@@ -329,7 +338,10 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
       normalizedSegments.push([commandWord, 'test', ...normalizeTestRunnerArgs(rest.slice(1), dir)].join(' '));
       continue;
     }
-    if (/^(?:node|deno|tsx|ts-node|bun)$/.test(runner)) {
+    // Python 与 shell 脚本和 node/bun 同口径：`cd /ws && python3 verify.py` 与
+    // `python3 /ws/verify.py` 必须归一成同一签名，否则换写法就能绕开复用与重复
+    // 验证计数（2026-12-30 复测：Python 分支只加了识别没接路径归一化）。
+    if (/^(?:node|deno|tsx|ts-node|bun|python|python3|py)$/.test(runner) || SHELL_WRAPPER.test(runner)) {
       for (let j = i + 1; j < tokens.length; j++) {
         const arg = tokens[j]!;
         if (arg.startsWith('-')) continue;
@@ -338,6 +350,9 @@ export function normalizeVerificationCommand(command: string, workdir?: string, 
         }
         break;
       }
+    } else if (SCRIPT_VERIFICATION.test(tokens[i]!.replace(/\\/g, '/'))) {
+      // 直接执行 `./tests/verify.sh`：路径在命令词本身，同样按 dir 归一。
+      tokens[i] = resolveRelative(dir, tokens[i]!.replace(/\\/g, '/'));
     }
     normalizedSegments.push(tokens.join(' '));
   }

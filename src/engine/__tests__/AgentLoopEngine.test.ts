@@ -3679,6 +3679,7 @@ describe('AgentLoopEngine', () => {
     expect(interrupted).toBeDefined();
     if (interrupted && interrupted.type === 'Interrupted') {
       expect(interrupted.payload.reasonCode).toBe('verification_guard_stop');
+      expect(interrupted.payload.handover).toBe('Handover summary.');
       expect(interrupted.payload.messages?.some((m) => m.role === 'assistant' && m.content === 'Handover summary.')).toBe(true);
     }
     const completed = events.find((e) => e.type === 'Completed');

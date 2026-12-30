@@ -44,7 +44,7 @@ export interface ContextModeInput {
   continuing?: boolean;
   /** 首轮之后的继续词（继续 / continue）需要保留工作能力。 */
   hasHistory?: boolean;
-  /** 上一回合实际走的档位（会话态）：任务回合后的追问不能掉进轻聊。 */
+  /** 会话中最近一次任务档回合的档位（不因中途轻聊清零）：任务后的追问不能掉进轻聊。 */
   previousMode?: ContextMode;
 }
 
@@ -253,8 +253,9 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   }
   // 第五层：工作线程追问（2026-12-30 用户反馈：合并文档后问「这个
   // knowledge-cli 是什么？」被判轻聊，轻聊档零工具且历史投影裁掉工具结果，
-  // 模型看不到上一轮文档内容，等于失忆）。上一回合是任务档且这句在指代
-  // 上一轮内容或点名具体标识符时留在任务档；纯寒暄仍回轻聊。
+  // 模型看不到上一轮文档内容，等于失忆）。会话里最近一次任务档且这句在
+  // 指代上一轮内容或点名具体标识符时留在任务档（中途夹一句寒暄不清零）；
+  // 纯寒暄仍回轻聊。
   if (input.previousMode === 'work' && input.hasHistory !== false
     && !isPureLightChat(text)
     && !PERSONAL_CHAT_RE.test(text) && !EN_PERSONAL_CHAT_RE.test(text)

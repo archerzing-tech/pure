@@ -803,11 +803,10 @@ async function consumeTurn(
           // CLI 若不补印，用户只看到一条 ⏹ 后接 ❌、拿不到任何结论（2026-12-30
           // 真机判例：改测试脚本超限后静默失败）。按正常收尾保留转录并标记成功。
           if (event.payload.reasonCode === 'verification_guard_stop') {
-            const msgs = event.payload.messages ?? [];
-            const handover = [...msgs].reverse().find(m => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim());
-            if (handover && typeof handover.content === 'string') {
-              process.stdout.write(`\n${handover.content.trim()}\n`);
-            }
+            // 只印本次 handover 的正文字段：从 messages 反向取最后一条 assistant
+            // 在交接 LLM 失败时会误把上一回合的旧回复当结论重印一遍。
+            const handover = event.payload.handover?.trim();
+            if (handover) process.stdout.write(`\n${handover}\n`);
             ok = true;
             break;
           }
@@ -1158,7 +1157,7 @@ async function runRepl(args: CliArgs) {
   let turnNum = 1;
   let firstTurn = true;
   let lastMode: TaskMode = 'yolo';
-  let lastContextMode: ContextMode | undefined;
+  let lastWorkContextMode: ContextMode | undefined;
   let generating = false;
   let currentAbort: AbortController | null = null;
   // First prompt prints tight against the header banner; from turn 2 onward
@@ -1379,7 +1378,7 @@ async function runRepl(args: CliArgs) {
       userText: turnInput,
       forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
       hasHistory: messages.length > 0,
-      previousMode: messages.length > 0 ? lastContextMode : undefined,
+      previousMode: messages.length > 0 ? lastWorkContextMode : undefined,
     });
     // P1-4：chat 档模型返回升级标记时，用任务档把同一句请求自动重跑一次，
     // 不把标记轮的消息并入历史，也不要求用户重发。
@@ -1438,7 +1437,7 @@ async function runRepl(args: CliArgs) {
       }
       break;
     }
-    lastContextMode = contextMode;
+    if (contextMode === 'work') lastWorkContextMode = 'work';
     let turnOk = result.ok;
     let turnMessages = result.messages;
     if (needsDeliveryGate && tools && !currentAbort.signal.aborted) {

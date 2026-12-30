@@ -2566,6 +2566,8 @@ export class ChatController {
   };
   /** 最近一回合的上下文档位（chat 轻聊 / work 任务），后台预压与手动压缩按它取预算。 */
   private activeContextMode: ContextMode = 'work';
+  /** 本会话最近一次任务档回合计位：中途夹一句寒暄不能把工作线程追问的路由清掉。 */
+  private lastWorkContextMode: ContextMode | undefined;
   private preCompactedMessages: Message[] | null = null;
   private lastPreemptiveCompactToastAt = 0;
   private preCompactSourceMessages: Message[] | null = null;
@@ -5936,12 +5938,14 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             activePlan: !activePlanFinished && this.activeComplexPlan !== null,
             continuing: confirmationReplyExpected,
             hasHistory: this.hasHistory || this.messages.length > 0,
-            // 上一回合档位：任务回合后的追问留在任务档，不因短句被判轻聊而失忆。
-            previousMode: (this.hasHistory || this.messages.length > 0) ? this.activeContextMode : undefined,
+            // 最近一次任务档计入会话态（不只看上一回合）：任务→谢谢→追问仍要
+            // 留在任务档，否则轻聊投影裁掉工具结果导致失忆。
+            previousMode: (this.hasHistory || this.messages.length > 0) ? this.lastWorkContextMode : undefined,
           });
       const chatTurn = contextDecision.mode === 'chat';
       chatEscalationFilter = chatTurn && !opts.forceWork ? new ChatTaskEscalationFilter() : undefined;
       this.activeContextMode = contextDecision.mode;
+      if (contextDecision.mode === 'work') this.lastWorkContextMode = 'work';
       const availableInputTokens = resolvePromptBudget(
         promptBudgetForProvider(config.customProviders, config.provider, config.model, config.providerOverrides, config.capabilityProbes),
       ).availableInputTokens;

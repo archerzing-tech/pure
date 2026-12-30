@@ -123,22 +123,24 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
     expect(resolveContextMode({ userText: 'good-bye', ...workCtx }).mode).toBe('chat');
     expect(resolveContextMode({ userText: 'help me translate this sentence', ...workCtx }).mode).toBe('chat');
     expect(resolveContextMode({ userText: '什么是闭包', ...workCtx }).mode).toBe('chat');
-    // 上一回合本身是轻聊时不触发追问规则；首轮没有历史也不触发。
+    // 会话中从未有过任务档时不触发追问规则；首轮没有历史也不触发。
     expect(resolveContextMode({ userText: '这个 knowledge-cli 是什么？', hasHistory: true, previousMode: 'chat' }).mode).toBe('chat');
     expect(resolveContextMode({ userText: '这个 knowledge-cli 是什么？', hasHistory: false, previousMode: 'work' }).mode).toBe('chat');
   });
 
   it('用户会话回放：hello → 合并文档 → 追问 knowledge-cli → 致谢，档位随回合切换', () => {
-    let previousMode: 'chat' | 'work' | undefined;
+    let lastWorkMode: 'chat' | 'work' | undefined;
     const decide = (userText: string, hasHistory: boolean) => {
-      const decision = resolveContextMode({ userText, hasHistory, previousMode });
-      previousMode = decision.mode;
+      const decision = resolveContextMode({ userText, hasHistory, previousMode: lastWorkMode });
+      if (decision.mode === 'work') lastWorkMode = 'work';
       return decision;
     };
     expect(decide('hello', false)).toEqual({ mode: 'chat', reason: 'light-chat' });
     expect(decide('帮我把 a.md 和 b.md 两个文档合并、组织成一份', true).mode).toBe('work');
     expect(decide('这个 knowledge-cli 是什么？', true)).toEqual({ mode: 'work', reason: 'work-follow-up' });
     expect(decide('谢谢', true)).toEqual({ mode: 'chat', reason: 'light-chat' });
+    // 寒暄夹在任务与追问之间也不能把工作线程路由清掉（2026-12-30 复测补口）。
+    expect(decide('这个 knowledge-cli 是什么？', true)).toEqual({ mode: 'work', reason: 'work-follow-up' });
   });
 });
 
