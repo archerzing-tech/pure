@@ -4,6 +4,15 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.8
+
+**实时问法优先拿到精简工具面，并记录每轮工具面档位**
+
+- **实时问法工具面优先级**：「帮我查一下西安天气」「看看今天天气怎么样」「搜一下今天的热点新闻」这类带只读动作的实时问法，此前先命中 `action-read`，仍拿到完整 35 工具面（工具 schema 约 1.2 万 token）。现在实时领域词命中且其余命中项只有只读动作时优先走 `live`（4 个工具，schema 约 0.15 万 token）；同时出现工程对象或产物动作（文件、项目、接口、写/保存等）时仍走完整工具面。实测单请求固定成本从约 1.8 万降到约 0.7 万 token。
+- **观测记录工具面档位**：`agent_run` 观测新增 `toolProfile` 字段，事后可审计每轮实际走的是 `live` 还是 `full`；旧记录缺席按无数据处理。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`contextMode` / `contextModeReplay` / `promptObservability` 定向测试（133 pass / 0 fail）；GUI 真机用 `WorkBuddy hy4.1-flash-free` 对照复测同一组问法与编码任务，live 固定前缀不变、编码任务固定前缀不变，`帮我查一下西安天气` 由 35 工具面 61,189 prompt token 降至 live 4 工具面 38,105。
+
 ## v4.15.7
 
 **实时问答上下文瘦身、JSON 紧凑返回，并补齐追问档位与验证守卫边界**
