@@ -1146,6 +1146,7 @@ async function runRepl(args: CliArgs) {
   let turnNum = 1;
   let firstTurn = true;
   let lastMode: TaskMode = 'yolo';
+  let lastContextMode: ContextMode | undefined;
   let generating = false;
   let currentAbort: AbortController | null = null;
   // First prompt prints tight against the header banner; from turn 2 onward
@@ -1365,6 +1366,7 @@ async function runRepl(args: CliArgs) {
       userText: turnInput,
       forcedMode: analysis.mode !== 'yolo' ? analysis.mode : undefined,
       hasHistory: messages.length > 0,
+      previousMode: messages.length > 0 ? lastContextMode : undefined,
     });
     // P1-4：chat 档模型返回升级标记时，用任务档把同一句请求自动重跑一次，
     // 不把标记轮的消息并入历史，也不要求用户重发。
@@ -1423,6 +1425,7 @@ async function runRepl(args: CliArgs) {
       }
       break;
     }
+    lastContextMode = contextMode;
     let turnOk = result.ok;
     let turnMessages = result.messages;
     if (needsDeliveryGate && tools && !currentAbort.signal.aborted) {

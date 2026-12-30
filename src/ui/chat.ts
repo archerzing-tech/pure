@@ -5936,6 +5936,8 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             activePlan: !activePlanFinished && this.activeComplexPlan !== null,
             continuing: confirmationReplyExpected,
             hasHistory: this.hasHistory || this.messages.length > 0,
+            // 上一回合档位：任务回合后的追问留在任务档，不因短句被判轻聊而失忆。
+            previousMode: (this.hasHistory || this.messages.length > 0) ? this.activeContextMode : undefined,
           });
       const chatTurn = contextDecision.mode === 'chat';
       chatEscalationFilter = chatTurn && !opts.forceWork ? new ChatTaskEscalationFilter() : undefined;

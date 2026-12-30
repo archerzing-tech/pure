@@ -44,6 +44,8 @@ export interface ContextModeInput {
   continuing?: boolean;
   /** 首轮之后的继续词（继续 / continue）需要保留工作能力。 */
   hasHistory?: boolean;
+  /** 上一回合实际走的档位（会话态）：任务回合后的追问不能掉进轻聊。 */
+  previousMode?: ContextMode;
 }
 
 export interface ContextModeDecision {
@@ -196,6 +198,29 @@ const PERSONAL_CHAT_RE = /(?:(?:你|您)(?:今天|今日|今晚|现在|目前|�
  */
 const EN_PERSONAL_CHAT_RE = /\b(?:how\s+are\s+you(?:\s+(?:doing|feeling|holding\s+up))?(?:\s+(?:today|now|tonight|recently))?|how(?:'s|\s+is)\s+(?:it\s+going|your\s+(?:day|mood|feeling))|what\s+are\s+you\s+(?:doing|up\s+to)(?:\s+(?:today|now|tonight|recently))?|are\s+you\s+(?:ok|okay|happy|busy|tired)(?:\s+(?:today|now|tonight|recently))?)\b/i;
 
+// 工作线程追问的机械形态：指代上一轮内容（这/那个/它/刚才…）或点名一个
+// 具体标识符（反引号、引号、带连字符的名字如 knowledge-cli）。两条都只认
+// 形态，不猜语义；句首纯寒暄/致谢/纯文本创作仍按轻聊处理。
+const FOLLOW_UP_REF_RE = /(?:这(?:个|些|段|份|篇|张|里|是|块|行|条|种|本|节|处|部分)|那(?:个|些|段|份|篇|里|是|块|行|条|种|本|节|处|部分)|它们?|上面|上述|前面|刚才|刚刚|其中|里面|之间|区别|第[一二三四五六七八九十百两\d]+(?:段|节|部分|章|条|点|页|行|版|块|句)|(?:结果|内容|输出)[里中]|\b(?:this|that|these|those|it|its|above|previous|earlier)\b)/i;
+const ARTIFACT_IDENT_RE = /(?:`[^`\n]+`|"[^"\n]+"|“[^”\n]+”|「[^」\n]+」|\b[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+\b)/;
+const LIGHT_CHAT_RE = /^(?:你好|您好|hi\b|hello\b|hey\b|嗨|哈喽|在吗|谢谢|多谢|感谢|thanks?\b|thank\s+you\b|thx\b|好的|好吧|嗯|ok\b|okay\b|收到|明白了?|知道了|讲个笑话|来个笑话|说个笑话|来个段子|帮我?翻译|翻译一?下|帮我?写一?首?诗|写一?首?诗|good-?bye\b|bye\b|help\s+me\s+translate\b|translate\s+(?:this|that|it)\b)/i;
+/**
+ * 纯寒暄/致谢即使含有「这个/that」也不能吞掉紧随其后的工作追问：
+ * 「好的，那这个怎么改」去掉句首寒暄后仍在指代 + 提问，应走追问规则；
+ * 「谢谢，这个太有用了」「thanks, that helps a lot」去掉句首后没有工作动作，
+ * 仍按轻聊处理，保住按回合计费的节省。
+ */
+function isPureLightChat(text: string): boolean {
+  const match = LIGHT_CHAT_RE.exec(text);
+  if (!match) return false;
+  const rest = text.slice(match[0].length).replace(/^[\s，,。.!！?？、~～]+/, '');
+  if (!rest) return true;
+  const referencesTurn = FOLLOW_UP_REF_RE.test(rest) || ARTIFACT_IDENT_RE.test(rest);
+  const asksOrActs = QUESTION_FORM_RE.test(rest) || /(?:怎么|如何|为什么|为啥|啥)/.test(rest)
+    || matchWorkCueRule(rest) !== undefined;
+  return !(referencesTurn && asksOrActs);
+}
+
 /** 代码块 / URL / 路径形态：短句也能装下真工作。 */
 const CODE_BLOCK_RE = /```/;
 const URL_RE = /https?:\/\//;
@@ -225,6 +250,16 @@ export function resolveContextMode(input: ContextModeInput): ContextModeDecision
   if (LIVE_DEICTIC_RE.test(text) && QUESTION_FORM_RE.test(text)
     && !PERSONAL_CHAT_RE.test(text) && !EN_PERSONAL_CHAT_RE.test(text)) {
     return { mode: 'work', reason: 'live-question' };
+  }
+  // 第五层：工作线程追问（2026-12-30 用户反馈：合并文档后问「这个
+  // knowledge-cli 是什么？」被判轻聊，轻聊档零工具且历史投影裁掉工具结果，
+  // 模型看不到上一轮文档内容，等于失忆）。上一回合是任务档且这句在指代
+  // 上一轮内容或点名具体标识符时留在任务档；纯寒暄仍回轻聊。
+  if (input.previousMode === 'work' && input.hasHistory !== false
+    && !isPureLightChat(text)
+    && !PERSONAL_CHAT_RE.test(text) && !EN_PERSONAL_CHAT_RE.test(text)
+    && (FOLLOW_UP_REF_RE.test(text) || ARTIFACT_IDENT_RE.test(text))) {
+    return { mode: 'work', reason: 'work-follow-up' };
   }
   return { mode: 'chat', reason: 'light-chat' };
 }

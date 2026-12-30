@@ -101,6 +101,45 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
     // 项目做完后回到寒暄不因历史用过工具就强制背全量编码上下文。
     expect(resolveContextMode({ userText: '谢谢', hasHistory: true }).mode).toBe('chat');
   });
+
+  it('任务回合后的追问留在任务档：指代上一轮内容或点名标识符', () => {
+    // 2026-12-30 真机误判：合并文档后追问「这个 knowledge-cli 是什么？」
+    // 被判轻聊，工具结果被裁掉，模型看不懂上一轮文档在说什么。
+    const workCtx = { hasHistory: true, previousMode: 'work' as const };
+    expect(resolveContextMode({ userText: '这个 knowledge-cli 是什么？', ...workCtx }))
+      .toEqual({ mode: 'work', reason: 'work-follow-up' });
+    expect(resolveContextMode({ userText: '刚才那个部分是什么意思', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'what is `knowledge-cli`?', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'knowledge-cli 在哪里定义的？', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: '第二段讲的什么', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: '结果里还有哪些问题', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: '好的，那这个怎么改', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: '「知识图谱」这一节是什么意思', ...workCtx }).mode).toBe('work');
+    expect(resolveContextMode({ userText: 'what does it mean?', ...workCtx }).mode).toBe('work');
+    // 纯寒暄/致谢/通用知识问答仍回轻聊，不因上一轮是任务档就背全量上下文。
+    expect(resolveContextMode({ userText: '谢谢', ...workCtx }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: '谢谢，这个太有用了', ...workCtx }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: 'hello', ...workCtx }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: 'good-bye', ...workCtx }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: 'help me translate this sentence', ...workCtx }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: '什么是闭包', ...workCtx }).mode).toBe('chat');
+    // 上一回合本身是轻聊时不触发追问规则；首轮没有历史也不触发。
+    expect(resolveContextMode({ userText: '这个 knowledge-cli 是什么？', hasHistory: true, previousMode: 'chat' }).mode).toBe('chat');
+    expect(resolveContextMode({ userText: '这个 knowledge-cli 是什么？', hasHistory: false, previousMode: 'work' }).mode).toBe('chat');
+  });
+
+  it('用户会话回放：hello → 合并文档 → 追问 knowledge-cli → 致谢，档位随回合切换', () => {
+    let previousMode: 'chat' | 'work' | undefined;
+    const decide = (userText: string, hasHistory: boolean) => {
+      const decision = resolveContextMode({ userText, hasHistory, previousMode });
+      previousMode = decision.mode;
+      return decision;
+    };
+    expect(decide('hello', false)).toEqual({ mode: 'chat', reason: 'light-chat' });
+    expect(decide('帮我把 a.md 和 b.md 两个文档合并、组织成一份', true).mode).toBe('work');
+    expect(decide('这个 knowledge-cli 是什么？', true)).toEqual({ mode: 'work', reason: 'work-follow-up' });
+    expect(decide('谢谢', true)).toEqual({ mode: 'chat', reason: 'light-chat' });
+  });
 });
 
 describe('chat 档中间态出口标记（P1-4）', () => {

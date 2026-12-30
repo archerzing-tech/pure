@@ -4,6 +4,16 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.5
+
+**修复任务回合后的追问被误判为轻聊档**
+
+同一会话里先问候、再让纯合并文档，随后追问「这个 knowledge-cli 是什么？」时，上一版把它判成轻聊档：轻聊档零工具、历史投影会裁掉工具结果，模型看不到上一轮文档内容而答非所问。现在 `resolveContextMode` 接收上一回合档位，任务档之后的追问只要指代上一轮内容（这个/刚才/上面/第X段/结果里……）或点名具体标识符（反引号、引号、带连字符的名字）就留在任务档；纯寒暄、致谢、翻译与通用知识问答仍走轻聊。GUI 与 CLI REPL 均传入上一回合档位。
+
+同步补齐回放样本与单测（含句首寒暄后仍在追问、纯致谢带指代词、英文翻译与告别短语等边界）；`work-follow-up` 判据已写入本机 `/Applications/pure.app`。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`contextMode` / `contextModeReplay` / `contextModeWiring` / `HarnessContextMode` 定向测试（106 pass / 0 fail）通过。
+
 ## v4.15.4
 
 **富呈现优先设置项、技能更新反馈与 Windows 测试隔离修复**

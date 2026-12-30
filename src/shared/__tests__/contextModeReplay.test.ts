@@ -73,6 +73,21 @@ const REPLAY_CASES: readonly ReplayCase[] = [
   { id: 'LIVE_lunar', text: '今天是农历几月几', expected: 'work', reason: 'live-question', note: '农历问法' },
   { id: 'LIVE_date_en', text: "what's the date today", expected: 'work', reason: 'live-question', note: '英文日期问法' },
 
+  // ── 工作线程追问：2026-12-30 用户反馈合并文档后追问被误判轻聊 ──
+  { id: 'WORK_followup_knowledge_cli', text: '这个 knowledge-cli 是什么？', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '任务回合后追问上一轮产物（指代 + 标识符）' },
+  { id: 'WORK_followup_ident_def', text: 'knowledge-cli 在哪里定义的？', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '只点名标识符、不带指代词' },
+  { id: 'WORK_followup_deictic', text: '刚才那个部分是什么意思', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '指代上一轮内容' },
+  { id: 'WORK_followup_ordinal', text: '第二段讲的什么', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '用序号指代上一轮文档段落' },
+  { id: 'WORK_followup_result_ref', text: '结果里还有哪些问题', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '指代上一轮产物结果' },
+  { id: 'WORK_followup_ack_then_question', text: '好的，那这个怎么改', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '句首寒暄后仍在追问上一轮' },
+  { id: 'WORK_followup_quoted_term', text: '「知识图谱」这一节是什么意思', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '引号点名上一轮术语' },
+  { id: 'WORK_followup_en_pronoun', text: 'what does it mean?', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '英文代词追问' },
+  { id: 'WORK_followup_ident_en', text: 'what is `knowledge-cli`?', context: { hasHistory: true, previousMode: 'work' }, expected: 'work', reason: 'work-follow-up', note: '英文点名具体标识符' },
+  { id: 'CHAT_thanks_previous_work', text: '谢谢', context: { hasHistory: true, previousMode: 'work' }, expected: 'chat', reason: 'light-chat', note: '任务后纯致谢仍走轻聊' },
+  { id: 'CHAT_thanks_after_work_deictic', text: '谢谢，这个太有用了', context: { hasHistory: true, previousMode: 'work' }, expected: 'chat', reason: 'light-chat', note: '带指代词的纯致谢仍走轻聊' },
+  { id: 'CHAT_translate_en_after_work', text: 'help me translate this sentence', context: { hasHistory: true, previousMode: 'work' }, expected: 'chat', reason: 'light-chat', note: '英文翻译请求不因 this 被当追问' },
+  { id: 'CHAT_bye_after_work', text: 'good-bye', context: { hasHistory: true, previousMode: 'work' }, expected: 'chat', reason: 'light-chat', note: '英文告别不因连字符被当标识符' },
+
   // ── 轻聊：寒暄/常识/纯文本创作 ──
   { id: 'CHAT_hello', text: 'hello', expected: 'chat', reason: 'light-chat', note: '问候' },
   { id: 'CHAT_hi_en', text: 'hi, how are you?', expected: 'chat', reason: 'light-chat', note: '英文寒暄' },
