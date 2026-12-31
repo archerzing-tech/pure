@@ -246,7 +246,11 @@ export function summarizeFixedContext(
   const cacheDenominator = cacheHitTokens + cacheMissTokens;
   const hitRatePct = cacheDenominator > 0 ? round1((cacheHitTokens / cacheDenominator) * 100) : null;
   const readWriteDenominator = cacheHitTokens + cacheCreationTokens;
-  const readWriteHitRatePct = cacheCreationRequestCount > 0 && readWriteDenominator > 0
+  // 真机判例（2026-12-31 CLI 新会话）：OpenAI 兼容端点会显式上报
+  // cacheCreationTokens=0 且 miss 很大。若只看「字段存在」就把
+  // hit/(hit+creation) 当成读/写口径，会得到 100% 并误触发「阶段 1 可跳过」。
+  // 只有确实发生缓存写入（creation > 0）时读/写拆分才有意义；否则回退 hit/miss。
+  const readWriteHitRatePct = cacheCreationRequestCount > 0 && cacheCreationTokens > 0 && readWriteDenominator > 0
     ? round1((cacheHitTokens / readWriteDenominator) * 100)
     : null;
 

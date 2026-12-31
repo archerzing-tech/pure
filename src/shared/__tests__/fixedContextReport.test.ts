@@ -167,6 +167,45 @@ describe('fixedContextReport（阶段 0 基线聚合）', () => {
     expect(text).toContain('决策门');
   });
 
+  it('cache_creation 全为 0 时不伪造读写口径命中率，决策门回退 hit/miss', () => {
+    const records: PromptObservation[] = [
+      run({
+        traceId: 'r-zero-write',
+        contextMode: 'work',
+        requestCompositions: [
+          composition({
+            requestIndex: 1,
+            timestamp: 10_000,
+            usage: {
+              promptTokens: 1000,
+              completionTokens: 100,
+              cacheHitTokens: 25,
+              cacheMissTokens: 975,
+              cacheCreationTokens: 0,
+            },
+          }),
+          composition({
+            requestIndex: 2,
+            timestamp: 11_000,
+            usage: {
+              promptTokens: 1000,
+              completionTokens: 100,
+              cacheHitTokens: 25,
+              cacheMissTokens: 975,
+              cacheCreationTokens: 0,
+            },
+          }),
+        ],
+      }),
+    ];
+    const summary = summarizeFixedContext(records, { ttlSeconds: 300, now: 100_000 });
+    expect(summary.tokens.cacheCreationRequestCount).toBe(2);
+    expect(summary.cache.readWriteHitRatePct).toBeNull();
+    expect(summary.cache.hitRatePct).toBe(2.5);
+    expect(summary.decisionGate.cacheReadSharePct).toBe(2.5);
+    expect(summary.decisionGate.phase1CanSkip).toBe(false);
+  });
+
   it('sinceDays 过滤旧 run，缺 timestamp 的记录不进入间隔样本', () => {
     const now = 10 * 24 * 60 * 60 * 1000;
     const records: PromptObservation[] = [
