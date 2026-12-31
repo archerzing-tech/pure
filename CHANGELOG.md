@@ -4,6 +4,18 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.12
+
+**固定上下文观测、粘贴修复与真机多轮验证**
+
+- **固定上下文逐请求观测与基线报告**：把 `cache_creation` 从 miss 中单列，按请求记录 system/inject 分段估算、usage 费用、时间戳与相邻间隔，并新增 `report:fixed-context` 聚合脚本；总量与缓存读写以 provider usage 为准。
+- **缓存读写口径修正**：仅在 `cache_creation > 0` 时采用读写口径计算命中率，否则回退 `hit/(hit+miss)`，避免端点显式上报 `cache_creation=0` 时把命中率误算成 100%。
+- **稳定前缀与环境事实锁测试**：补齐同会话连续两轮 system/tools 序列化逐字节一致、deferred 工具只追加尾部、跨重启静态环境事实归一化与相邻回合间隔分布测试；GUI/CLI 环境事实拼装统一到 `shared/environmentProbe`，prefix 观测新增 `environmentHash`。
+- **修复 Word/PPT 短文本粘贴**：剪贴板同时带纯文本与图片预览时改为文本优先，十来字短文本直接进入输入框，只有无纯文本时才保存为图片附件。
+- **GUI 真机多轮验证**：用 `hy4` 与 `hy4.1` 各跑任务看板和记账本两个三续轮案例，全部通过模型自测脚本与独立 Playwright 验收。
+
+验证：`bun run typecheck`、固定上下文/前缀稳定性/粘贴 chip 相关定向测试通过。
+
 ## v4.15.11
 
 **联网检索效率改造批次 1：结构化快路、live 工具面与失败噪音收口**
