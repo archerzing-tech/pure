@@ -170,9 +170,37 @@
 - 2026-12-29：真机验证（`/Applications/pure.app` 4.15.3，GUI，WorkBuddy / hy4-flash-free，deepseek-openai 作备用端点）：① hello 落 chat/light-chat、toolCount 0（prefix 指纹落观测）；② `how are you doing today?` 落 chat/light-chat（英文寒暄误判修复有效）；③ chat 档 `你好，帮我列一下我桌面上的东西` 触发 `<switch_to_task/>` → 同会话自动任务档重跑并列出桌面文件，观测 chat→work、reason `chat-escalation`、prefix 报表记 1 次档位切换断裂；④ 工作档 `write_file` + `execute_command` 创建文件并写入统计结果正确（work/path）；⑤ `list_files(pattern)` 与 `find_files`（经 `discover_tools` 激活）成功；⑥ `web_fetch` 抓 `https://example.com` 得标题 Example Domain；⑦ `report:tools --since 1` 与 `report:prefix --since 1` 输出正常。P2 压缩未在本次真机触发（GUI 进程环境变量水位未生效时 compactions=0；CLI 非 TTY 下 `execute_command` 按设计拒绝、改走 Python 落盘；CLI 侧暂无 aux 账可观测）。
 - 2026-12-29：跨平台修复（真实机复现 GUI 环境开关不生效，根因一为 WebView 无 process.env、二为 Vite 把字面量 process.env 构建期替换成常量）：新增 `src/ui/boot.ts` 启动垫片经 `pure_env_flags` 注入 `PURE_*` 变量、`src/shared/hostEnv.ts` 统一经 `globalThis.process.env` 读取；`compare-harness-arms.ts` 改 `fileURLToPath`；Node `list_files(pattern)` 非 Windows 归一化反斜杠、Rust 相对路径 Windows 统一 `/`；`environmentAdapters` 桥脚本测试在 Windows 跳过；无工作区分支开启桌面工具包时把可选工具加入 pinned 清单。验证：`typecheck`、`lint:conventions`、定向测试、`cargo test --lib list_files`、`cargo check --target x86_64-pc-windows-gnu`；重建替换 `/Applications/pure.app` 后 GUI 实测 `open --env PURE_DESKTOP_APP_TOOLKIT=1` 时 `discover_tools` 能搜到并激活 `app_probe`/`binary_query` 等 7 个工具，默认启动搜不到。
 - 2026-12-29：P4-2 真机读数补齐（deepseek-openai / deepseek-flash，pure 3/3 平均 5.3 回合 vs bare-loop 3/3 平均 7.0 回合；报告落 `evals/harness-comparison.json`）。Freebuff CLI 对照因单会话限制（本会话占用中）未跑。
+- 2026-12-31：会话总消耗口径对齐（`shared/usage.ts` 新增 `totalSessionUsage`，统计面板、导出 JSON/Markdown/CSV、整档导出与左侧栏统一读「主账 usage + auxUsage 分账」，旧档无 aux 不重复计；GUI 升级标记丢弃的 chat 轮在 `Completed` 收口也调 `recordEngineRun` 并入总账）。验证：`bun run typecheck`、`bun run lint:conventions`、`usage.test.ts` / `statsPanelUsage.test.ts` / `store.test.ts`（107 pass / 0 fail）。
 
 ## 五、回退与风险
 
 - 观测字段全部可选，旧记录解析保持逐字节兼容；统计聚合把缺席当「无数据」而不是零。
 - 任何工具外置若影响真机任务，按开关恢复常驻路径，不删能力实现。
 - 压缩与切换行为改动必须保持原始转录与 `session.json` 完整，只改发送给模型的投影/窗口。
+
+---
+
+## 五、写入截断问题记录（2026-12-31，调查，未修复）
+
+### 问题现象
+- pure 做代码修正时，`write_file` 多次被截断；截断后的参数非法 JSON，但工具仍返回 `✓`，并写出名为 `undefined`、内容 `undefined` 的文件；请求的目标文件未写入，模型反复重试。
+
+### 根因
+1. CLI / 浏览器开发模式走 JS 适配器（`OpenAICompatibleAdapter` / `DeepSeekAnthropicAdapter`），`stream()` 不读 `finish_reason` / `stop_reason`，发出的 `done` 块没有 `truncated` 字段。引擎因此无法把截断写入送入 `truncatedCalls` 救援链路（GUI Tauri 走 Rust 适配器，已有 `truncated`）。
+2. `safeParseArgs()` 解析失败时静默返回 `{}`，`handleWriteFile` 再把缺失字段 `String()` 成 `"undefined"`，把截断写成一次成功写盘，掩盖失败。
+3. 截断救援 `salvageTruncatedWriteArgs` 丢弃 `append:true` / `overwrite:true`：续写被截断时，救援会把残段当整文件覆盖已有内容。
+4. 输出 token 共享推理预算：WorkBuddy hy4.1 为 32768（未知模型回退档 8192），推理占用过多时留给写入的空间不足。
+
+### 实机证据
+- 真实端点（127.0.0.1:18491，WorkBuddy / hy4.1-flash-free），`max_tokens=800`：上游 `finish_reason=length`，参数 JSON 解析失败；JS 适配器 `done` 无 `truncated`。
+- 真实 CLI（临时 `HOME`、`outputReserveTokens=250`）：19 次 `write_file: ✓`，工作区没有 `notes.txt`，只多出 `undefined` 文件（内容 `undefined`）。
+
+### 修复方案（待实现）
+1. JS 适配器捕获 `finish_reason=length`（Anthropic 为 `stop_reason=max_tokens`），在 `done` 块带 `truncated: true`。
+2. `write_file` / `handleWriteFile` 拒绝缺失或非字符串的 `path`/`content`，不能把空参数写成 `undefined` 文件；`safeParseArgs` 的 `{}` 兜底不能在写工具上静默放行。
+3. 截断救援保留 `append` / `overwrite` 标记，避免续写截断反把文件覆盖成残段。
+4. 可选：对推理/写入预算做更明确的分档，减少大文件一次写入被截断的概率。
+
+### 验收（待做）
+- 截断场景下 CLI 不再写 `undefined` 文件，工具返回截断错误，并触发救援链路。
+- 跨层测试：适配器 `truncated` 透传、写工具缺字段拒绝、救援保留 `append`。

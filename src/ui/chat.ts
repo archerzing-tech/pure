@@ -3451,9 +3451,10 @@ export class ChatController {
     }
   }
 
-  /** 后台辅助调用记账（2026-12-26 backlog 5）：反思/旁答的调用次数与 token
-   *  单独成账，不进主回合 usage——用来确认轻档适配器是否真的按预期生效，
-   *  以及长思考有没有在后台调用里抬头。 */
+  /** 后台辅助调用记账（2026-12-26 backlog 5）：反思/旁答/压缩摘要的调用次数与
+   *  token 单独成账，不进主回合 usage——用来确认轻档适配器是否真的按预期生效，
+   *  以及长思考有没有在后台调用里抬头。展示与导出的「总消耗」由
+   *  totalSessionUsage 把两本账合起来读，见 main.ts / sessionSidebar.ts。 */
   private recordAuxUsage(kind: 'reflect' | 'sideAnswer' | 'compaction', usage?: TokenUsage): void {
     const calls = this.sessionStats.auxCalls ?? (this.sessionStats.auxCalls = {});
     calls[kind] = (calls[kind] ?? 0) + 1;
@@ -8951,6 +8952,11 @@ ${this.buildInsertionContext(images).slice(0, 2_000)}
             if (completedEscalation) {
               endThinking('answer');
               this.settleInterjectEchoPending();
+              // 虽然这段 chat 回复被升级标记丢弃、稍后会用任务档重跑同一请求，
+              // 这次模型调用已经真实消耗 token，必须并入会话总账。
+              if (event.payload.usage) {
+                this.recordEngineRun(event.payload.turnCount, event.payload.usage);
+              }
               chatEscalationRequest = {
                 userText,
                 userImages,

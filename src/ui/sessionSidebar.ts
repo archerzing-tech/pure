@@ -12,7 +12,7 @@ import { showToast } from '../shared/toast';
 import { isTauriRuntime } from '../shared/tauri';
 import { relativeTime } from '../shared/format';
 import { copyTextToClipboard } from '../shared/clipboard';
-import { estimateCostUsd, formatCostUsd, formatTokensCompact } from '../shared/usage';
+import { estimateCostUsd, formatCostUsd, formatTokensCompact, totalSessionUsage } from '../shared/usage';
 import {
   deleteAllSessions,
   deleteSession,
@@ -495,10 +495,11 @@ export class SessionSidebar {
       if (seq !== this.renderSeq) return;
       const usageLine = (s: SessionMeta): string => {
         const stats: SessionStats | undefined = statsMap.get(s.id);
-        if (!stats?.usage) return '';
+        const usage = stats ? totalSessionUsage(stats.usage, stats.auxUsage) : undefined;
+        if (!usage) return '';
         const total =
-          (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0);
-        const cost = estimateCostUsd(stats.usage, stats.provider ?? 'deepseek-openai');
+          (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0);
+        const cost = estimateCostUsd(usage, stats?.provider ?? 'deepseek-openai');
         const line = `${formatTokensCompact(total)} tok · ${formatCostUsd(cost)}`;
         return `<span class="sidebar-session-item-usage">${line}</span>`;
       };

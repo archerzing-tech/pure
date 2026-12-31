@@ -111,6 +111,22 @@ export function mergeTokenUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | un
   };
 }
 
+/** 会话展示总消耗 = 主回合/委派/修复收尾 usage + 后台辅助调用 auxUsage 分账。
+ *  auxUsage 单独成账便于核对轻档调用，但左卡与右栏读数是「实际花掉的 token」，
+ *  必须把反思/旁答/压缩摘要并进来；旧档的 stats.usage 未含 aux，也不会重复。 */
+export function totalSessionUsage(
+  usage?: TokenUsage,
+  auxUsage?: Record<string, TokenUsage | undefined>,
+): TokenUsage | undefined {
+  let total = usage;
+  if (auxUsage) {
+    for (const aux of Object.values(auxUsage)) {
+      total = mergeTokenUsage(total, aux);
+    }
+  }
+  return total;
+}
+
 /**
  * 委派工具结果里的 token 用量（B4 结账）。
  *

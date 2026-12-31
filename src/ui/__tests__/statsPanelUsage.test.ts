@@ -9,19 +9,20 @@ import { readFileSync } from 'node:fs';
 const main = readFileSync(`${import.meta.dir}/../main.ts`, 'utf8');
 const html = readFileSync(`${import.meta.dir}/../../../index.html`, 'utf8');
 const chat = readFileSync(`${import.meta.dir}/../chat.ts`, 'utf8');
+const sidebar = readFileSync(`${import.meta.dir}/../sessionSidebar.ts`, 'utf8');
 const store = readFileSync(`${import.meta.dir}/../store.ts`, 'utf8');
 const i18n = readFileSync(`${import.meta.dir}/../../shared/i18n.ts`, 'utf8');
 
 describe('统计面板的用量读数', () => {
   it('输入/输出与缓存命中按 usageKnown 门控：未知画「—」，不拿 0 顶账', () => {
-    expect(main).toContain('const usageKnown = stats.usage !== undefined');
-    expect(main).toContain("setText('stat-input', usageKnown ? formatTokens(stats.usage?.promptTokens) : '—');");
-    expect(main).toContain("setText('stat-output', usageKnown ? formatTokens(stats.usage?.completionTokens) : '—');");
+    expect(main).toContain('const usageKnown = usage !== undefined');
+    expect(main).toContain("setText('stat-input', usageKnown ? formatTokens(usage?.promptTokens) : '—');");
+    expect(main).toContain("setText('stat-output', usageKnown ? formatTokens(usage?.completionTokens) : '—');");
     expect(main).toContain("setText('stat-cache-hit', usageKnown ? formatTokens(hit) : '—');");
   });
 
   it('命中率仍是 hit/(hit+miss)，miss 缺省时用 prompt−hit 回算（与 CLI 同一口径）', () => {
-    expect(main).toContain('const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);');
+    expect(main).toContain('const miss = usage?.cacheMissTokens ?? Math.max(0, (usage?.promptTokens ?? 0) - hit);');
     expect(main).toContain('const rate = total > 0 ? Math.round((hit / total) * 100) : null;');
   });
 
@@ -41,9 +42,23 @@ describe('统计面板的用量读数', () => {
   });
 
   it('导出报告的 usage 字段在未知时也画「—」，不拿 0 顶账', () => {
-    expect(main).toContain('const usageKnown = stats.usage !== undefined');
+    expect(main).toContain('const usageKnown = usage !== undefined');
     expect(main).toContain("const tokens = (n: number | undefined): string => (usageKnown ? formatTokens(n) : '—');");
     expect(main).toContain("'## 逐回合缓存'");
+  });
+
+  it('面板、导出与左栏都按真实总消耗读（usage + auxUsage 分账合并）', () => {
+    expect(main).toContain('const usage = totalSessionUsage(stats.usage, stats.auxUsage);');
+    expect(main).toContain('const cost = estimateCostUsd(usage, provider);');
+    expect(sidebar).toContain('const usage = stats ? totalSessionUsage(stats.usage, stats.auxUsage) : undefined;');
+    expect(sidebar).toContain('estimateCostUsd(usage, stats?.provider');
+  });
+
+  it('升级标记丢弃的 chat 回复也把这次模型调用的 usage 并入总账', () => {
+    const idx = chat.indexOf('if (completedEscalation) {');
+    expect(idx).toBeGreaterThan(-1);
+    const block = chat.slice(idx, idx + 900);
+    expect(block).toContain('this.recordEngineRun(event.payload.turnCount, event.payload.usage);');
   });
 });
 

@@ -22,7 +22,7 @@ import { groupFileWrites, type BranchEventRecord, type SessionSnapshotV2, type T
 import { projectCanonicalSession } from './sessionEvents';
 import { findInterruptedDelegations } from '../shared/detachedResume';
 import type { TranscriptReplayBlock } from './transcriptProjection';
-import { estimateCostUsd, formatCostUsd, formatTokens } from '../shared/usage';
+import { estimateCostUsd, formatCostUsd, formatTokens, totalSessionUsage } from '../shared/usage';
 import { formatCacheDigest, formatTurnUsageLine, summarizeTurnCache } from '../shared/turnCache';
 import { escapeHtml } from '../shared/html';
 import { buildExportSavedToast } from './statsExportToast';
@@ -1354,7 +1354,10 @@ function deferToIdle(fn: () => void): void {
         notify: showToast,
       });
       // Stats panel: subscribe to per-session updates + draw the empty state.
-      chat.onSessionStatsChanged(() => renderSessionStats());
+      chat.onSessionStatsChanged(() => {
+        renderSessionStats();
+        sessionSidebar.refreshIdle();
+      });
       chat.onWorkspaceSnapshotChanged((available) => {
         document.querySelectorAll<HTMLButtonElement>('.undo-write-btn').forEach((button) => {
           button.hidden = !available;
@@ -2794,7 +2797,9 @@ function branchRowLabel(e: BranchEventRecord): string {
 function renderSessionStats() {
   const stats = chat.getSessionStats();
   const provider = stats.provider ?? loadConfig()?.provider ?? 'deepseek-openai';
-  const cost = estimateCostUsd(stats.usage, provider);
+  // 输入/输出展示真实总消耗：后台辅助调用单独记在 auxUsage，但也是花掉的 token。
+  const usage = totalSessionUsage(stats.usage, stats.auxUsage);
+  const cost = estimateCostUsd(usage, provider);
   const setText = (id: string, v: string): void => {
     const el = document.getElementById(id);
     if (el) el.textContent = v;
@@ -2803,15 +2808,15 @@ function renderSessionStats() {
   // 端点不报 usage 时，面板原本把输入/输出写成 0——读起来像「这轮没花钱」，
   // 实际是「不知道」。与 CLI 的「provider reported none」保持同一口径：未知
   // 就画「—」，不拿 0 顶账（2026-12-03 双视图对照判例）。
-  const usageKnown = stats.usage !== undefined
-    && (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0) > 0;
+  const usageKnown = usage !== undefined
+    && (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0) > 0;
   setText('stat-turns', String(stats.totalTurns ?? stats.turns ?? 0));
-  setText('stat-input', usageKnown ? formatTokens(stats.usage?.promptTokens) : '—');
-  setText('stat-output', usageKnown ? formatTokens(stats.usage?.completionTokens) : '—');
+  setText('stat-input', usageKnown ? formatTokens(usage?.promptTokens) : '—');
+  setText('stat-output', usageKnown ? formatTokens(usage?.completionTokens) : '—');
   setText('stat-cost', formatCostUsd(cost));
 
-  const hit = stats.usage?.cacheHitTokens ?? 0;
-  const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);
+  const hit = usage?.cacheHitTokens ?? 0;
+  const miss = usage?.cacheMissTokens ?? Math.max(0, (usage?.promptTokens ?? 0) - hit);
   const total = hit + miss;
   const rate = total > 0 ? Math.round((hit / total) * 100) : null;
   setText('stat-cache-rate', rate === null ? '—' : `${rate}%`);
@@ -2907,7 +2912,7 @@ function renderSessionStats() {
       reuseHits: stats.commandReuseHits ?? 0,
       subagentReuseHits: stats.subagentCommandReuseHits ?? 0,
       compactions: stats.compactions ?? 0,
-      usage: stats.usage,
+      usage,
       turns: stats.totalTurns,
     }));
   }
@@ -3069,9 +3074,10 @@ function formatTs(ts: number): string {
 }
 
 function buildStatsExportJson(stats: SessionStats, provider: string, meta?: SessionMeta): string {
-  const cost = estimateCostUsd(stats.usage, provider);
-  const hit = stats.usage?.cacheHitTokens ?? 0;
-  const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);
+  const usage = totalSessionUsage(stats.usage, stats.auxUsage);
+  const cost = estimateCostUsd(usage, provider);
+  const hit = usage?.cacheHitTokens ?? 0;
+  const miss = usage?.cacheMissTokens ?? Math.max(0, (usage?.promptTokens ?? 0) - hit);
   const total = hit + miss;
   return JSON.stringify(
     {
@@ -3080,10 +3086,10 @@ function buildStatsExportJson(stats: SessionStats, provider: string, meta?: Sess
       title: meta?.title,
       createdAt: meta?.createdAt,
       provider,
-      usage: stats.usage ?? null,
+      usage: usage ?? null,
       turns: stats.turns ?? 0,
       totalTurns: stats.totalTurns ?? stats.turns ?? 0,
-      totalTokens: (stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0),
+      totalTokens: (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0),
       cacheHitRate: total > 0 ? Math.round((hit / total) * 1000) / 10 : null,
       turnTimings: stats.turnTimings ?? [],
       costUsd: cost,
@@ -3099,15 +3105,16 @@ function buildStatsExportJson(stats: SessionStats, provider: string, meta?: Sess
 }
 
 function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: SessionMeta): string {
-  const cost = estimateCostUsd(stats.usage, provider);
-  const hit = stats.usage?.cacheHitTokens ?? 0;
-  const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);
+  const usage = totalSessionUsage(stats.usage, stats.auxUsage);
+  const cost = estimateCostUsd(usage, provider);
+  const hit = usage?.cacheHitTokens ?? 0;
+  const miss = usage?.cacheMissTokens ?? Math.max(0, (usage?.promptTokens ?? 0) - hit);
   const total = hit + miss;
   const rate = total > 0 ? `${Math.round((hit / total) * 100)}%` : '—';
   // 报告里的用量字段也不能拿 0 顶「不知道」（与面板同一口径）：端点没报
   // usage 时写「—」，否则 0 会让报告读者以为这一场没花 token。
-  const usageKnown = stats.usage !== undefined
-    && (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0) > 0;
+  const usageKnown = usage !== undefined
+    && (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0) > 0;
   const tokens = (n: number | undefined): string => (usageKnown ? formatTokens(n) : '—');
   const cacheSamples = summarizeTurnCache(stats.turnTimings ?? []);
   const { avgTtftMs, last } = summarizeTurnTimings(stats.turnTimings ?? []);
@@ -3123,11 +3130,11 @@ function buildStatsExportMarkdown(stats: SessionStats, provider: string, meta?: 
     ...(meta?.title || meta?.createdAt ? [''] : []),
     `- **Provider**: \`${provider}\``,
     `- **模型交互轮次**: ${stats.totalTurns ?? stats.turns ?? 0}（单次运行峰值 ${stats.turns ?? 0}）`,
-    `- **输入 tokens**: ${tokens(stats.usage?.promptTokens)}`,
-    `- **输出 tokens**: ${tokens(stats.usage?.completionTokens)}`,
+    `- **输入 tokens**: ${tokens(usage?.promptTokens)}`,
+    `- **输出 tokens**: ${tokens(usage?.completionTokens)}`,
     `- **缓存命中**: ${usageKnown ? `${formatTokens(hit)}（${rate}）` : '—'}（provider 未报用量）`,
     `- **缓存未命中**: ${usageKnown ? formatTokens(miss) : '—'}`,
-    `- **总 tokens**: ${usageKnown ? formatTokens((stats.usage?.promptTokens ?? 0) + (stats.usage?.completionTokens ?? 0)) : '—'}`,
+    `- **总 tokens**: ${usageKnown ? formatTokens((usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0)) : '—'}`,
     `- **估算花费**: ${usageKnown ? formatCostUsd(cost) : '—'}`,
     `- **首字延迟均值**: ${avgTtftMs === null ? '—' : formatLatencyMs(avgTtftMs)}`,
     // 通知跟做（审计 §8.5）：与面板同一份读数，导出报告里也要能回答
@@ -3210,10 +3217,11 @@ function csvField(value: string): string {
  * encoding correctly instead of showing mojibake for the CJK column names.
  */
 function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: SessionMeta): string {
-  const hit = stats.usage?.cacheHitTokens ?? 0;
-  const miss = stats.usage?.cacheMissTokens ?? Math.max(0, (stats.usage?.promptTokens ?? 0) - hit);
+  const usage = totalSessionUsage(stats.usage, stats.auxUsage);
+  const hit = usage?.cacheHitTokens ?? 0;
+  const miss = usage?.cacheMissTokens ?? Math.max(0, (usage?.promptTokens ?? 0) - hit);
   const total = hit + miss;
-  const cost = estimateCostUsd(stats.usage, provider);
+  const cost = estimateCostUsd(usage, provider);
   const rows: string[] = [];
   const header = ['category', 'time', 'status', 'detail'].map(csvField).join(',');
 
@@ -3224,8 +3232,8 @@ function buildStatsExportCsv(stats: SessionStats, provider: string, meta?: Sessi
   rows.push(['summary', 'provider', '', provider].map(csvField).join(','));
   rows.push(['summary', 'llm_turns', '', String(stats.totalTurns ?? stats.turns ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'llm_turns_peak', '', String(stats.turns ?? 0)].map(csvField).join(','));
-  rows.push(['summary', 'input_tokens', '', String(stats.usage?.promptTokens ?? 0)].map(csvField).join(','));
-  rows.push(['summary', 'output_tokens', '', String(stats.usage?.completionTokens ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'input_tokens', '', String(usage?.promptTokens ?? 0)].map(csvField).join(','));
+  rows.push(['summary', 'output_tokens', '', String(usage?.completionTokens ?? 0)].map(csvField).join(','));
   rows.push(['summary', 'cache_hit_tokens', '', String(hit)].map(csvField).join(','));
   rows.push(['summary', 'cache_miss_tokens', '', String(miss)].map(csvField).join(','));
   rows.push(['summary', 'cache_hit_rate', '', total > 0 ? `${Math.round((hit / total) * 100)}%` : ''].map(csvField).join(','));
@@ -3398,7 +3406,8 @@ async function exportAllSessionStatsZip(): Promise<void> {
 
   for (const session of list) {
     const stats = statsMap.get(session.id);
-    if (!stats?.usage) continue; // no usage recorded → nothing worth archiving
+    const usage = stats ? totalSessionUsage(stats.usage, stats.auxUsage) : undefined;
+    if (!stats || !usage) continue; // no usage recorded → nothing worth archiving
     const sessProvider = stats.provider ?? provider;
     const content = buildStatsExportJson(stats, sessProvider, session);
     const safeTitle = (session.title || session.id).replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 60);
@@ -3406,8 +3415,8 @@ async function exportAllSessionStatsZip(): Promise<void> {
     summary.push({
       id: session.id,
       title: session.title,
-      totalTokens: (stats.usage.promptTokens ?? 0) + (stats.usage.completionTokens ?? 0),
-      costUsd: estimateCostUsd(stats.usage, sessProvider),
+      totalTokens: (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0),
+      costUsd: estimateCostUsd(usage, sessProvider),
     });
     exported++;
   }

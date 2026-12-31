@@ -7,6 +7,7 @@ import {
   formatTokens,
   formatTokensCompact,
   readDelegationUsage,
+  totalSessionUsage,
 } from '../usage';
 
 describe('normalizeTokenUsage', () => {
@@ -180,5 +181,35 @@ describe('readDelegationUsage（B4 委派结账）', () => {
     const parent = { promptTokens: 1000, completionTokens: 200, cacheHitTokens: 500, cacheMissTokens: 500 };
     const delegation = readDelegationUsage({ usage: { promptTokens: 300, completionTokens: 90, cacheHitTokens: 100, cacheMissTokens: 200 } });
     expect(mergeTokenUsage(parent, delegation)).toEqual({ promptTokens: 1300, completionTokens: 290, cacheHitTokens: 600, cacheMissTokens: 700 });
+  });
+});
+
+describe('totalSessionUsage（展示总消耗合并 aux 分账）', () => {
+  it('主账 + 各 aux 栏逐项相加', () => {
+    const usage = { promptTokens: 1000, completionTokens: 200, cacheHitTokens: 600, cacheMissTokens: 400 };
+    const auxUsage = {
+      reflect: { promptTokens: 100, completionTokens: 20, cacheHitTokens: 50, cacheMissTokens: 50 },
+      compaction: { promptTokens: 300, completionTokens: 40, cacheHitTokens: 200, cacheMissTokens: 100 },
+    };
+    expect(totalSessionUsage(usage, auxUsage)).toEqual({
+      promptTokens: 1400,
+      completionTokens: 260,
+      cacheHitTokens: 850,
+      cacheMissTokens: 550,
+    });
+  });
+
+  it('没有 aux 分账时原样返回主账，主账缺省但只有 aux 时也能读出来', () => {
+    const usage = { promptTokens: 10, completionTokens: 2 };
+    expect(totalSessionUsage(usage, undefined)).toEqual(usage);
+    expect(totalSessionUsage(usage, {})).toEqual(usage);
+    expect(totalSessionUsage(undefined, { sideAnswer: { promptTokens: 5, completionTokens: 1 } }))
+      .toEqual({ promptTokens: 5, completionTokens: 1, cacheHitTokens: undefined, cacheMissTokens: undefined });
+  });
+
+  it('aux 栏里缺席/未报用量的项不编造零', () => {
+    const usage = { promptTokens: 10, completionTokens: 2 };
+    expect(totalSessionUsage(usage, { reflect: undefined, compaction: undefined })).toEqual(usage);
+    expect(totalSessionUsage(undefined, { reflect: undefined })).toBeUndefined();
   });
 });
