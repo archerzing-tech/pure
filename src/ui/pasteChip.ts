@@ -466,11 +466,55 @@ export class PasteChipManager {
 
   /**
    * Intercept a paste on a prompt textarea. Returns true when the paste was
-   * consumed (turned into a chip) — the caller must not insert it. Images
-   * (screenshots) always win; oversized text falls back to the file chip.
+   * consumed (turned into a chip) — the caller must not insert it. Text wins
+   * when the clipboard carries plain text; image-only payloads become chips.
+   * Oversized text falls back to the file chip.
    */
   consumePaste(e: ClipboardEvent): boolean {
-    // 1) Image paste: any image/* file in the clipboard becomes a thumbnail
+    // 1) 文本优先：Word/PPT 复制文字时会在纯文本之外附带图片预览（如 public.png），
+    //    先判图片会把 10 来字的短文本错存成图片文件。只要剪贴板里有非空白纯文本，
+    //    就按文本走；只有纯文本为空（截图、复制图片）才落到图片分支。
+    const text = e.clipboardData?.getData('text') ?? '';
+    if (text.trim().length > 0) {
+      // 短文本交回浏览器默认粘贴（textarea 只会插入纯文本）。
+      if ([...text].length <= PASTE_FILE_THRESHOLD) return false;
+      // 2) Oversized text paste → file chip (sync path, disk write async).
+      e.preventDefault();
+      // A random suffix keeps two pastes inside the same second from colliding
+      // on disk (the second save would otherwise overwrite the first).
+      const id = `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const name = purePasteName();
+      const att: PasteAttachment = { id, name, size: text.length, content: text, path: '', kind: 'text', dataUrl: '' };
+      this.attachments.push(att);
+      this.render();
+      this.onChanged();
+      // Capture the session id NOW — a session switch before the write completes
+      // must not redirect the file into the newly-opened session's tmp dir.
+      // Same for the user-selected workspace: when one is already chosen it wins
+      // over the application tmp workspace; empty → backend default applies.
+      const sessionId = this.getSessionId();
+      const workspaceDir = this.getWorkspace().trim();
+      if (isTauriRuntime()) {
+        const pending = (async () => {
+          try {
+            const core = await loadTauriCore();
+            const path = await core?.invoke<string>('save_paste_file', { sessionId, name, content: text, workspaceDir });
+            if (path) {
+              att.path = path;
+              this.render();
+              this.onChanged();
+            }
+          } catch (err) {
+            // Keep the chip (memory copy still works) — just no disk file.
+            console.error('[pure] save_paste_file failed:', err);
+          }
+        })();
+        this.pendingReads.add(pending);
+        void pending.finally(() => this.pendingReads.delete(pending)).catch(() => {});
+      }
+      return true;
+    }
+    // 3) Image paste: any image/* file in the clipboard becomes a thumbnail
     // chip. No size threshold — a textarea cannot hold a picture at all.
     const images = imageFilesOf(e.clipboardData);
     if (images.length > 0) {
@@ -478,43 +522,7 @@ export class PasteChipManager {
       this.handleImagePaste(images);
       return true;
     }
-    // 2) Oversized text paste → file chip (sync path, disk write async).
-    const text = e.clipboardData?.getData('text') ?? '';
-    if ([...text].length <= PASTE_FILE_THRESHOLD) return false;
-    e.preventDefault();
-    // A random suffix keeps two pastes inside the same second from colliding
-    // on disk (the second save would otherwise overwrite the first).
-    const id = `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const name = purePasteName();
-    const att: PasteAttachment = { id, name, size: text.length, content: text, path: '', kind: 'text', dataUrl: '' };
-    this.attachments.push(att);
-    this.render();
-    this.onChanged();
-    // Capture the session id NOW — a session switch before the write completes
-    // must not redirect the file into the newly-opened session's tmp dir.
-    // Same for the user-selected workspace: when one is already chosen it wins
-    // over the application tmp workspace; empty → backend default applies.
-    const sessionId = this.getSessionId();
-    const workspaceDir = this.getWorkspace().trim();
-    if (isTauriRuntime()) {
-      const pending = (async () => {
-        try {
-          const core = await loadTauriCore();
-          const path = await core?.invoke<string>('save_paste_file', { sessionId, name, content: text, workspaceDir });
-          if (path) {
-            att.path = path;
-            this.render();
-            this.onChanged();
-          }
-        } catch (err) {
-          // Keep the chip (memory copy still works) — just no disk file.
-          console.error('[pure] save_paste_file failed:', err);
-        }
-      })();
-      this.pendingReads.add(pending);
-      void pending.finally(() => this.pendingReads.delete(pending)).catch(() => {});
-    }
-    return true;
+    return false;
   }
 
   /** Add files supplied by a browser drop. Tauri drops use addImportedFile after Rust copies them. */

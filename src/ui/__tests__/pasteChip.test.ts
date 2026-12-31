@@ -276,3 +276,48 @@ describe('paste threshold', () => {
     expect(PASTE_FILE_THRESHOLD).toBe(800);
   });
 });
+
+describe('PasteChipManager.consumePaste 文本优先（Word/PPT 附带图片预览）', () => {
+  function makeEvent(text: string, withImage: boolean) {
+    const file = new File(['fake-png'], 'preview.png', { type: 'image/png' });
+    const items = withImage ? [{ kind: 'file', type: 'image/png', getAsFile: () => file }] : [];
+    let prevented = false;
+    const cd = {
+      items,
+      files: withImage ? [file] : [],
+      getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+    };
+    const event = {
+      clipboardData: cd,
+      preventDefault: () => { prevented = true; },
+    } as unknown as ClipboardEvent;
+    return { event, isPrevented: () => prevented };
+  }
+
+  it('短文本即使夹带图片项也按文本粘贴，不生成临时文件', () => {
+    const mgr = new PasteChipManager(() => 'session-paste');
+    const { event, isPrevented } = makeEvent('项目周报要点', true);
+    expect(mgr.consumePaste(event)).toBe(false);
+    expect(isPrevented()).toBe(false);
+    expect(mgr.getAttachments().length).toBe(0);
+  });
+
+  it('纯文本为空（截图/复制图片）时仍按图片处理', () => {
+    const mgr = new PasteChipManager(() => 'session-paste');
+    const { event, isPrevented } = makeEvent('  \n ', true);
+    expect(mgr.consumePaste(event)).toBe(true);
+    expect(isPrevented()).toBe(true);
+    expect(mgr.getAttachments()[0]?.kind).toBe('image');
+  });
+
+  it('长文本同样优先于附带图片，保存为文本 chip', () => {
+    const mgr = new PasteChipManager(() => 'session-paste');
+    const long = '文'.repeat(PASTE_FILE_THRESHOLD + 1);
+    const { event, isPrevented } = makeEvent(long, true);
+    expect(mgr.consumePaste(event)).toBe(true);
+    expect(isPrevented()).toBe(true);
+    const att = mgr.getAttachments()[0];
+    expect(att?.kind).toBe('text');
+    expect(att?.content).toBe(long);
+  });
+});
