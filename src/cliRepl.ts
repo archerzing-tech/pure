@@ -39,7 +39,7 @@ import {
   syncSeededAgentsMd,
 } from './shared/conventions';
 import { DEFAULT_AGENTS_MD } from './shared/defaultAgentsMd';
-import { buildShellContext } from './shared/shellEnv';
+import { formatStaticEnvironmentFacts } from './shared/environmentProbe';
 import { parseSkillMarkdown } from './shared/skillFiles';
 import { mergeTranscriptWithTurn } from './shared/conversation';
 import { formatCliIntentAssessment, resolveCliAutoApprove } from './cliIntent';
@@ -249,9 +249,9 @@ function buildEnvironmentContext(): string {
 // sys_info() and the prompt always report identical versions. CLI runs inside
 // Bun, so the spawn is synchronous — cheap, one-time, at first prompt build.
 let cachedRuntimes: string | null = null;
-function buildRuntimesContext(): string {
+function probeCliRuntimes(): string {
   if (cachedRuntimes === null) cachedRuntimes = detectRuntimeVersions().join('  ');
-  return `\nEnvironment runtimes (installed on this machine): ${cachedRuntimes}. Use the actual versions above when the task depends on a runtime or tool version (e.g. writing a package.json engines field, a requirements.txt, or a CI/git workflow), and assume a tool is NOT installed when it is absent from this list.`;
+  return cachedRuntimes;
 }
 
 // Network environment pre-seed, mirroring the GUI: sync detection (system
@@ -259,16 +259,9 @@ function buildRuntimesContext(): string {
 // reachability stays in sys_info(), which the NodeToolAdapter reports on
 // demand.
 let cachedNetwork: string | null = null;
-function buildNetworkContext(): string {
+function probeCliNetwork(): string {
   if (cachedNetwork === null) cachedNetwork = detectNetworkSummary();
-  return `\nEnvironment network (this machine): ${cachedNetwork}. Use it to choose what will actually work: if international is blocked, prefer domestic search engines (cn.bing.com / sogou / baidu / 360) and domestic sources, and expect Google/DuckDuckGo to fail; if a system/env proxy is listed, requests route through it when proxy is enabled.`;
-}
-
-// OS/shell pre-seed mirroring the GUI: the CLI backend (NodeToolAdapter)
-// executes through PowerShell on Windows and `sh -c` elsewhere, so the model
-// gets the matching command syntax instead of guessing `mkdir -p` on Windows.
-function buildShellContextLine(): string {
-  return buildShellContext(`${process.platform} ${process.arch}`);
+  return cachedNetwork;
 }
 
 /** Scan the app skills directory (~/.pure/skills/<name>/SKILL.md) and the
@@ -477,12 +470,15 @@ function buildCliEnvironmentFacts(): string {
       '</non_interactive_mode>',
     ].join('\n'));
   }
-  const runtimes = buildRuntimesContext().trim();
-  const network = buildNetworkContext().trim();
-  const shell = buildShellContextLine().trim();
-  if (runtimes) parts.push(runtimes);
-  if (network) parts.push(network);
-  if (shell) parts.push(shell);
+  // 与 GUI 共用同一归一化/排版（surface='cli' 保留 CLI 无设置页的代理提示）。
+  // CLI 后端（NodeToolAdapter）在 Windows 走 PowerShell、其余走 sh -c，shell
+  // 事实按 platform/arch 给出匹配的命令语法，模型不必猜 `mkdir -p`。
+  const staticFacts = formatStaticEnvironmentFacts({
+    runtimes: probeCliRuntimes(),
+    network: probeCliNetwork(),
+    os: `${process.platform} ${process.arch}`,
+  }, { surface: 'cli' });
+  if (staticFacts) parts.push(staticFacts);
   return parts.join('\n\n');
 }
 

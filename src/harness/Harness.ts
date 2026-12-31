@@ -33,6 +33,7 @@ import { stripUserTurnContext } from '../shared/promptLayers';
 import { writeFileOutputLimitDescription } from '../shared/writeTruncation';
 import { CHAT_CONTEXT_BUDGET_TOKENS, contextBudgetForMode, filterToolsForProfile, type ContextMode, type ToolProfile } from '../shared/contextMode';
 import { compactSessionMemoryInjection, hasSessionMemoryInjection, isCompactedHistory, stripSessionMemoryInjection } from '../shared/memoryReinjection';
+import { extractStaticEnvironmentFacts } from '../shared/environmentProbe';
 
 /**
  * [2026-11-13 真机判例] continueTurn/run 的 messages 形状守卫。
@@ -823,7 +824,7 @@ export class Harness {
       contextMode: this.contextMode,
       contextModeReason: this.contextModeReason,
       toolProfile: this.toolProfile,
-      prefix: this.observePrefix(effectiveSystemPrompt),
+      prefix: this.observePrefix(effectiveSystemPrompt, turnUserPrompt),
     });
     let traceFinished = false;
     const finishTrace = () => {
@@ -1043,7 +1044,7 @@ export class Harness {
       contextMode: this.contextMode,
       contextModeReason: this.contextModeReason,
       toolProfile: this.toolProfile,
-      prefix: this.observePrefix(effectiveSystemPrompt),
+      prefix: this.observePrefix(effectiveSystemPrompt, turnUserPrompt),
     });
     let traceFinished = false;
     const finishTrace = () => {
@@ -1146,9 +1147,10 @@ export class Harness {
 
   /** P1-2：记录本次请求的稳定前缀指纹（system + 常驻工具；激活追加的尾部
    *  不计入前缀）。只读当前状态，不改发送内容。 */
-  private observePrefix(systemPrompt: string): PrefixObservation {
+  private observePrefix(systemPrompt: string, userPrompt?: string): PrefixObservation {
     const activated = this.config.tools?.getActivatedDeferredNames?.() ?? [];
-    return observePromptPrefix(systemPrompt, this.currentToolsDefs(), activated);
+    const environmentFacts = userPrompt ? extractStaticEnvironmentFacts(userPrompt) : undefined;
+    return observePromptPrefix(systemPrompt, this.currentToolsDefs(), activated, environmentFacts);
   }
 
   private recordRuntimeAssembly(systemPrompt: string, userPrompt: string, baseSystemPrompt: string): string {

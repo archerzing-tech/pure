@@ -178,6 +178,22 @@ describe('deferred tool table (framework-reform phase 3)', () => {
     expect(after.slice(before.length)).toEqual(['git_log']);
   });
 
+  it('阶段 1：两份独立注册表序列化逐字节一致，激活 deferred 只追加尾部不改写既有字节', () => {
+    const a = new ToolRegistry(noopExecutor);
+    const b = new ToolRegistry(noopExecutor);
+    const aResident = a.getTools();
+    const bResident = b.getTools();
+    // 跨会话/重启：同版本注册表重放出的常驻工具 JSON 必须完全相同（顺序与
+    // schema 键序都稳定），否则 provider 前缀缓存无法复用于新会话。
+    expect(JSON.stringify(aResident)).toBe(JSON.stringify(bResident));
+    const beforeJson = JSON.stringify(aResident);
+    a.searchDeferredTools('git_log', 1);
+    const after = a.getTools();
+    expect(after.length).toBeGreaterThan(aResident.length);
+    expect(JSON.stringify(after.slice(0, aResident.length))).toBe(beforeJson);
+    expect(after.slice(aResident.length).map((t) => t.name)).toEqual(['git_log']);
+  });
+
   it('CodingAgent puts resident + subagent tools first and activated deferred tools at the very tail', async () => {
     const calls: string[][] = [];
     const llm: LLMAdapter = {

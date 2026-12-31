@@ -24,6 +24,7 @@ import type {
   Message,
   ToolAdapter,
   ToolCall,
+  ToolDefinition,
   ToolResult,
 } from '../../shared/types';
 import { GLOBAL_MEMORY_SCOPE } from '../../shared/types';
@@ -70,6 +71,26 @@ function recordingLLM(finalText: string): LLMAdapter & { received: Message[][] }
     received,
     stream: async function* (messages: Message[]): AsyncGenerator<LLMChunk, void, void> {
       received.push(messages.map(m => ({ ...m })));
+      yield { type: 'content', content: finalText };
+      yield { type: 'done', content: finalText, toolCalls: [] };
+    },
+    complete: async () => ({ content: finalText, toolCalls: [] }),
+  };
+}
+
+/** 阶段 1 逐字节一致性测试：同时记录模型收到的 messages 与 tools 定义。 */
+function recordingLLMWithTools(finalText: string): LLMAdapter & {
+  receivedMessages: Message[][];
+  receivedTools: Array<ToolDefinition[] | undefined>;
+} {
+  const receivedMessages: Message[][] = [];
+  const receivedTools: Array<ToolDefinition[] | undefined> = [];
+  return {
+    receivedMessages,
+    receivedTools,
+    stream: async function* (messages: Message[], tools?: ToolDefinition[]): AsyncGenerator<LLMChunk, void, void> {
+      receivedMessages.push(messages.map(m => ({ ...m })));
+      receivedTools.push(tools);
       yield { type: 'content', content: finalText };
       yield { type: 'done', content: finalText, toolCalls: [] };
     },
@@ -548,6 +569,88 @@ describe('Harness system-prompt cache freeze (E0.2 §2.1)', () => {
     // 首轮注入块已随首轮 user 消息活在历史里,续回合不重复注入。
     const followUpUser = llm.received[1][llm.received[1].length - 1].content;
     expect(followUpUser).toBe('the typescript build now fails, fix it');
+  });
+
+  it('阶段 1：同一会话连续两轮 system 与 tools 序列化逐字节一致（动态 toolsDefsProvider）', async () => {
+    const memStore = new FakeMemoryStore();
+    await memStore.add({
+      type: 'user_preference',
+      content: 'User prefers the TypeScript language',
+      timestamp: Date.now(),
+      sessionId: 'old-session',
+      projectPath: '/ws',
+    });
+    const llm = recordingLLMWithTools('answer');
+    const observability = new PromptObservability();
+    const makeDefs = (): ToolDefinition[] => [
+      {
+        name: 'read_file',
+        description: 'Read a workspace file',
+        input_schema: {
+          type: 'object',
+          properties: { path: { type: 'string' }, start_line: { type: 'number' } },
+          required: ['path'],
+        },
+      },
+      {
+        name: 'write_file',
+        description: 'Write a workspace file',
+        input_schema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } } },
+      },
+    ];
+    const harness = new Harness({
+      sessionId: 'sess-byte-identical',
+      llm,
+      tools: echoTool,
+      toolsDefs: makeDefs(),
+      toolsDefsProvider: makeDefs,
+      budget: STD_BUDGET,
+      memory: memStore,
+      projectPath: '/ws',
+      observability,
+    });
+    const envBlock = 'Environment runtimes (installed on this machine): bun 1.3.14. Use the actual versions above.';
+    const firstEvents = await collect(harness.run(
+      'BASE SYSTEM',
+      `<task_context>\n${envBlock}\n</task_context>\n\nwrite the module in typescript`,
+    ));
+    const completed = firstEvents.find((e) => e.type === 'Completed');
+
+    // 轮次之间新增记忆：续轮不得因此重检索、重写 system 或重排 tools。
+    await memStore.add({
+      type: 'error_pattern',
+      content: 'typescript build fails without a tsconfig module setting',
+      timestamp: Date.now(),
+      sessionId: 'sess-byte-identical',
+      projectPath: '/ws',
+    });
+    await collect(harness.continueTurn(
+      'BASE SYSTEM',
+      completed!.payload.messages!,
+      `<task_context>\n${envBlock}\n</task_context>\n\nrun the typescript check`,
+    ));
+
+    // 每轮可能带一次 completion_audit 追加请求：整段会话里所有请求的 system
+    // 与 tools 序列化都必须逐字节一致，不只是两轮主请求互相比较。
+    expect(llm.receivedMessages.length).toBeGreaterThanOrEqual(2);
+    const firstSystem = llm.receivedMessages[0]![0]!.content;
+    const firstToolsJson = JSON.stringify(llm.receivedTools[0]);
+    for (let i = 1; i < llm.receivedMessages.length; i++) {
+      expect(llm.receivedMessages[i]![0]!.content).toBe(firstSystem);
+      expect(JSON.stringify(llm.receivedTools[i])).toBe(firstToolsJson);
+    }
+    expect(llm.receivedTools[0]?.length).toBe(2);
+    // tools 顺序与 schema 键序逐字节保持（不是仅集合相等）。
+    expect(llm.receivedTools[0]!.map((t) => t.name)).toEqual(['read_file', 'write_file']);
+    expect(llm.receivedMessages.some((messages) =>
+      messages.some((m) => m.role === 'user' && m.content.includes('run the typescript check')))).toBe(true);
+
+    const runs = observability.records().filter((r): r is AgentRunObservation => r.type === 'agent_run');
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.prefix?.stableHash).toBe(runs[0]!.prefix?.stableHash);
+    expect(runs[1]!.prefix?.toolsHash).toBe(runs[0]!.prefix?.toolsHash);
+    expect(runs[0]!.prefix?.environmentHash).toBeDefined();
+    expect(runs[1]!.prefix?.environmentHash).toBe(runs[0]!.prefix?.environmentHash);
   });
 
   it('composes once on a restored session and freezes that prompt for later turns', async () => {

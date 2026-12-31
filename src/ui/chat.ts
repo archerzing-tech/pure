@@ -162,7 +162,7 @@ import { joinTranscriptWithTurn, mergeTranscriptWithTurn, mergeTurnProgress } fr
 import { CHAT_HISTORY_BUDGET_TOKENS, ChatTaskEscalationFilter, contextBudgetForMode, detectChatTaskEscalation, filterToolsForProfile, projectHistoryForChat, resolveContextMode, type ContextMode } from '../shared/contextMode';
 import { t } from '../shared/i18n';
 import { effectiveProxyUrl } from '../shared/proxy';
-import { buildShellContext } from '../shared/shellEnv';
+import { formatStaticEnvironmentFacts, parseSysInfoEnvironment } from '../shared/environmentProbe';
 import { MCPClient, type MCPPromptSummary, type MCPResourceSummary } from '../harness/mcp/MCPClient';
 import { parseMcpPromptCommand } from '../shared/mcpPrompt';
 import type { MCPServerConfig } from '../adapter/mcp/MCPTransport';
@@ -941,14 +941,12 @@ function buildSystemPrompt(hasWorkspace: boolean, temporaryWorkspace = false, co
  *  事件 facts 把整个 envFacts hash 击穿、惯例与机器环境被逐回合整段重发
  *  （2026-12-19 会话实测 envFacts ≈11K/回合，其中惯例 ≈6K、机器环境 ≈4.4K）。 */
 function buildEnvironmentFacts(): string {
-  const parts: string[] = [];
-  const runtimes = buildRuntimesContext().trim();
-  const network = buildNetworkContext().trim();
-  const shell = buildShellContextLine().trim();
-  if (runtimes) parts.push(runtimes);
-  if (network) parts.push(network);
-  if (shell) parts.push(shell);
-  return parts.join('\n\n');
+  // 纯格式化交给 shared/environmentProbe：顺序、空白与跨重启一致性有单测锁住。
+  return formatStaticEnvironmentFacts({
+    runtimes: cachedRuntimes,
+    network: cachedNetwork,
+    os: cachedOs,
+  });
 }
 
 /** P2 下沉（2026-10-27）：逐回合环境事实拼装（时间基准行、熔断注、事件回流、
@@ -1148,12 +1146,10 @@ export function ensureRuntimesProbed(signal?: AbortSignal): Promise<string> {
         ) ?? '';
         // sys_info output: "runtimes:  node: v22.x.x  bun: 1.3.x  python3: 3.x.x  rustc: …"
         // and "network:   proxy: …; env: …; vpn: …; reach: …"
-        const m = raw.match(/^runtimes:\s*(.+)$/m);
-        cachedRuntimes = m?.[1]?.trim() ?? '';
-        const n = raw.match(/^network:\s*(.+)$/m);
-        cachedNetwork = n?.[1]?.trim() ?? '';
-        const o = raw.match(/^os:\s*(.+)$/m);
-        cachedOs = o?.[1]?.trim() ?? '';
+        const parsed = parseSysInfoEnvironment(raw);
+        cachedRuntimes = parsed.runtimes;
+        cachedNetwork = parsed.network;
+        cachedOs = parsed.os;
         runtimesProbeFailedAt = 0;
       } catch {
         // Network or runtime blip: remember the failure so a subsequent send
@@ -1170,21 +1166,6 @@ export function ensureRuntimesProbed(signal?: AbortSignal): Promise<string> {
     })();
   }
   return withAbortTimeout(runtimesProbe, signal, 8_500, 'environment probe');
-}
-
-function buildRuntimesContext(): string {
-  return cachedRuntimes
-    ? `\nEnvironment runtimes (installed on this machine): ${cachedRuntimes}. Use the actual versions above when the task depends on a runtime or tool version (e.g. writing a package.json engines field, a requirements.txt, or a CI/git workflow), and assume a tool is NOT installed when it is absent from this list.`
-    : '';
-}
-
-function buildNetworkContext(): string {
-  if (!cachedNetwork) return '';
-  return `\nEnvironment network (this machine): ${cachedNetwork}. Use it to choose what will actually work: if international is blocked, prefer domestic search engines (cn.bing.com / sogou / baidu / 360) and domestic sources, and expect Google/DuckDuckGo to fail; if a system/env proxy is listed, requests route through it when proxy is enabled in Settings → 网络代理.`;
-}
-
-function buildShellContextLine(): string {
-  return cachedOs ? buildShellContext(cachedOs) : '';
 }
 
 // ── Permission policy mapping ──

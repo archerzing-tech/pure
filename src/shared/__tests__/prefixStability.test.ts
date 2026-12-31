@@ -126,4 +126,53 @@ describe('observePromptPrefix (P1-2)', () => {
     expect(observePromptPrefix('SYS 2', [readTool]).stableHash).not.toBe(base.stableHash);
     expect(observePromptPrefix('SYS', [{ ...readTool, description: 'changed' }]).stableHash).not.toBe(base.stableHash);
   });
+
+  it('阶段 1：同环境文本产出同一 environmentHash，缺省不写字段', () => {
+    const env = 'Environment runtimes (installed on this machine): bun 1.3.14';
+    const a = observePromptPrefix('SYS', [readTool], [], env);
+    const b = observePromptPrefix('SYS', [readTool], [], env);
+    const c = observePromptPrefix('SYS', [readTool], [], `${env}\n\nEnvironment network (this machine): proxy: none`);
+    expect(a.environmentHash).toBeDefined();
+    expect(a.environmentHash).toBe(b.environmentHash);
+    expect(c.environmentHash).not.toBe(a.environmentHash);
+    expect('environmentHash' in observePromptPrefix('SYS', [readTool])).toBe(false);
+  });
+});
+
+describe('阶段 1 观测：相邻回合间隔与跨会话环境指纹', () => {
+  it('按同会话相邻 run 计算间隔分布、TTL 超出占比与 P90', () => {
+    const records: PromptObservation[] = [
+      run({ traceId: 'a1', sessionId: 'sA', startedAt: 10_000, contextMode: 'work', prefix: prefix({ environmentHash: 'env-1' }) }),
+      run({ traceId: 'a2', sessionId: 'sA', startedAt: 20_000, contextMode: 'work', prefix: prefix({ environmentHash: 'env-1' }) }),
+      run({ traceId: 'a3', sessionId: 'sA', startedAt: 420_000, contextMode: 'work', prefix: prefix({ environmentHash: 'env-1' }) }),
+      run({ traceId: 'b1', sessionId: 'sB', startedAt: 1_000_000, contextMode: 'work', prefix: prefix({ environmentHash: 'env-1' }) }),
+      run({ traceId: 'b2', sessionId: 'sB', startedAt: 1_010_000, contextMode: 'work', prefix: prefix({ environmentHash: 'env-1' }) }),
+    ];
+    const summary = summarizePrefixStability(records, { ttlSeconds: 300 });
+    // 同会话间隔：10s、400s、10s；跨会话不混算。
+    expect(summary.intervals.samples).toBe(3);
+    expect(summary.intervals.overTtlCount).toBe(1);
+    expect(summary.intervals.overTtlSharePct).toBe(33.3);
+    expect(summary.intervals.medianS).toBe(10);
+    expect(summary.intervals.p90S).toBe(400);
+    expect(summary.environment).toEqual({ recorded: 5, distinctHashes: 1, consistent: true });
+    const report = formatPrefixStabilityReport(summary);
+    expect(report).toContain('相邻回合间隔（TTL 阈值 300s）');
+    expect(report).toContain('超过阈值：1 次（33.3%）');
+    expect(report).toContain('跨会话一致：是');
+  });
+
+  it('环境 hash 跨会话漂移时标记不一致；无数据不伪造一致', () => {
+    const drifted: PromptObservation[] = [
+      run({ traceId: 'a1', sessionId: 'sA', startedAt: 1_000, prefix: prefix({ environmentHash: 'env-1' }) }),
+      run({ traceId: 'b1', sessionId: 'sB', startedAt: 2_000, prefix: prefix({ environmentHash: 'env-2' }) }),
+    ];
+    const summary = summarizePrefixStability(drifted);
+    expect(summary.environment).toEqual({ recorded: 2, distinctHashes: 2, consistent: false });
+    expect(formatPrefixStabilityReport(summary)).toContain('跨会话一致：否');
+    const none = summarizePrefixStability([
+      run({ traceId: 'old', sessionId: 'sA', startedAt: 1_000, prefix: prefix() }),
+    ]);
+    expect(none.environment).toEqual({ recorded: 0, distinctHashes: 0, consistent: null });
+  });
 });

@@ -19,8 +19,8 @@ import {
 
 function usage(): string {
   return [
-    '用法: bun run scripts/prefix-stability-report.ts [app.jsonl 路径] [--json] [--since <天>]',
-    '默认读取 ~/.pure/observations/app.jsonl，输出 Markdown 报告（--json 输出 JSON）。',
+    '用法: bun run scripts/prefix-stability-report.ts [app.jsonl 路径] [--json] [--since <天>] [--ttl-seconds <秒>]',
+    '默认读取 ~/.pure/observations/app.jsonl，输出 Markdown 报告（--json 输出 JSON）；--ttl-seconds 默认 300（Anthropic ephemeral）。',
   ].join('\n');
 }
 
@@ -29,6 +29,7 @@ function main(): void {
   let filePath = join(homedir(), '.pure', 'observations', 'app.jsonl');
   let json = false;
   let sinceDays: number | undefined;
+  let ttlSeconds = 300;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--help' || arg === '-h') {
@@ -37,6 +38,17 @@ function main(): void {
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--ttl-seconds' || arg.startsWith('--ttl-seconds=')) {
+      const value = arg === '--ttl-seconds' ? args[++i] : arg.slice('--ttl-seconds='.length);
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        console.error(`Invalid --ttl-seconds value: ${value ?? '(missing)'}`);
+        process.exitCode = 1;
+        return;
+      }
+      ttlSeconds = parsed;
       continue;
     }
     if (arg === '--since') {
@@ -90,7 +102,7 @@ function main(): void {
           : record.at;
     return typeof timestamp === 'number' && timestamp >= cutoff;
   });
-  const summary = summarizePrefixStability(records);
+  const summary = summarizePrefixStability(records, { ttlSeconds });
   console.log(json ? formatPrefixStabilityJson(summary) : formatPrefixStabilityReport(summary));
 }
 

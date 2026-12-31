@@ -129,6 +129,9 @@ export interface PrefixObservation {
   stableHash: string;
   toolCount: number;
   residentToolCount: number;
+  /** 静态机器环境分区的 hash（阶段 1）：跨会话同一份 environmentFacts
+   *  应得同一 hash；旧记录/当轮无静态环境块时缺席。 */
+  environmentHash?: string;
 }
 
 /** 计算一份前缀指纹：把激活过的 deferred 工具从工具清单里剥离后作为常驻
@@ -137,6 +140,7 @@ export function observePromptPrefix(
   systemPrompt: string,
   tools: ReadonlyArray<{ name: string; description: string; input_schema: unknown }>,
   activatedDeferredNames: readonly string[] = [],
+  environmentFactsText?: string,
 ): PrefixObservation {
   const activated = new Set(activatedDeferredNames);
   const stable = tools.filter((tool) => !activated.has(tool.name));
@@ -144,13 +148,16 @@ export function observePromptPrefix(
     hashObservationText(JSON.stringify(defs.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input_schema }))));
   const systemHash = hashObservationText(systemPrompt);
   const stableToolsHash = hashTools(stable);
-  return {
+  const base: PrefixObservation = {
     systemHash,
     toolsHash: hashTools(tools),
     stableHash: hashObservationText(`${systemHash}:${stableToolsHash}`),
     toolCount: tools.length,
     residentToolCount: stable.length,
   };
+  // 条件写入：没有静态环境块时不凭空多出 hash，旧记录形状保持兼容。
+  if (environmentFactsText) base.environmentHash = hashObservationText(environmentFactsText);
+  return base;
 }
 
 export interface AgentRunObservation {
