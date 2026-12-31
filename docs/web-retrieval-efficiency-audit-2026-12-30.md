@@ -1,6 +1,6 @@
 # 联网检索效率审计与改造计划（2026-12-30）
 
-> 状态：**审计完成，改造待实施** | 锚：基线提交 `2b835c95`（v4.15.9）；实测会话 `session_1798639897239_1`；同模型对照会话 `session_1798629717766_1`；对照实跑子会话 `ses_d38ac5100ffeGFYjiZXCA5XCpS` | 范围：以一次「hello → 今天天气如何 → 未来 7 天走势」真机会话为主线，审计 pure 的联网工具面、重复检索、失败噪音与上下文固定成本，给出分批改造计划与验收指标。
+> 状态：**批次 1 已实施，批次 2/3 待实施** | 锚：基线提交 `2b835c95`（v4.15.9）；实测会话 `session_1798639897239_1`；同模型对照会话 `session_1798629717766_1`；对照实跑子会话 `ses_d38ac5100ffeGFYjiZXCA5XCpS` | 范围：以一次「hello → 今天天气如何 → 未来 7 天走势」真机会话为主线，审计 pure 的联网工具面、重复检索、失败噪音与上下文固定成本，给出分批改造计划与验收指标。
 
 ## 一、实测数据
 
@@ -161,3 +161,11 @@
 ## 五、实施顺序建议
 
 优先落批次 1 的 **1 → 2 → 4 → 5 → 3**：仅 1+2 两项即可让同类天气会话从 11 请求 / 142k prompt 降到个位数请求与约 1/4 token；3 使结构化入口对模型可见；4+5 降低兜底时的垃圾与失败成本。每批完成跑 `bun run typecheck`、`bun run lint:conventions`、相关单测与重放验收，并回填本文件状态行与 CHANGELOG。
+
+## 六、批次 1 实施记录（2026-12-31）
+
+- **结构化天气快路**：`extractLocation` 清洗日期、范围、走势/实时与口语问法噪声，英文保留多词地名；`normalizeWeatherLocation` 归一全角标点、国家后缀并把 `xian` 映射到 `Xi'an`；geocode 取 5 个候选，按名称精确匹配后取人口最大者，提取地点失败时回退默认位置。预报扩为 7 天逐日，天气缓存键改为「归一城市 + 天数」，真机会话第二问命中默认城市缓存。
+- **live 工具面**：`filterToolsForProfile(..., 'live')` 在常驻工具之后补齐 deferred 的 `researcher_web` / `researcher_docs` / `web_public_api`，白名单不再落在空集上；追加位置稳定，不改写常驻前缀。
+- **相关性门**：`significantCJKBigrams` 去掉叠字 bigram（如「天气」切出的「天天」）；`resultsRelevant` 改为同时要求覆盖 ≥2 且覆盖率 ≥0.5。Rust 侧已不存在镜像函数 `results_relevant`，未改 Rust。
+- **失败噪音**：`web_search` 无结果/全后端失败文案压到 ≤300 字符并截断 query；`netFailureHint` 与 `degradationNote` 遇到结果正文已含 do-not-retry 指令时只保留必要信息，不再叠加同义中文变通说明或重抄错误摘要。
+- **验证**：`bun run typecheck`、`bun run lint:conventions`、相关定向测试、全量 `bun test`（7011 pass / 4 skip / 0 fail）。真机会话重放验收待后续复测。

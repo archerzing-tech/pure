@@ -929,8 +929,8 @@ function isCJKChar(c: string): boolean {
   return /[㐀-䶿一-鿿豈-﫿]/.test(c);
 }
 
-/** Significant CJK content bigrams of a query (deduped, glue chars dropped).
- * Mirrors the Rust side; exported for the mirror tests. */
+/** Significant CJK content bigrams of a query (deduped, glue chars and
+ * repeated-char pairs dropped); exported for the relevance-gate tests. */
 export function significantCJKBigrams(query: string): string[] {
   const chars = [...query];
   const out = new Set<string>();
@@ -938,6 +938,9 @@ export function significantCJKBigrams(query: string): string[] {
     const a = chars[i];
     const b = chars[i + 1];
     if (isCJKChar(a) && isCJKChar(b) && !CJK_FUNCTION_CHARS.has(a) && !CJK_FUNCTION_CHARS.has(b)) {
+      // 「今天天气」会切出重叠的「天天」——叠字不是独立主题词，计入覆盖会
+      // 把「西安 + 实时路况」这类无关结果放行（2026-12-30 天气会话实证）。
+      if (a === b) continue;
       out.add(a + b);
     }
   }
@@ -949,9 +952,10 @@ export function significantCJKBigrams(query: string): string[] {
  * significant bigrams (cn.bing.com returning Xi'an tourism guides for
  * "西安到重庆 机票" covers only 西安 → 1/3 → REJECTED, so the chain rolls over
  * instead of handing the model garbage that triggers repeated searches).
- * Accept when ≥2 distinct bigrams are covered, or ≥ half of a short query's
- * bigrams. Non-CJK queries and queries with <2 significant bigrams are always
- * accepted. Mirrors src-tauri/src/lib.rs `results_relevant`. */
+ * Accept only when BOTH ≥2 distinct bigrams are covered AND at least half of
+ * the query's significant bigrams are covered: the old OR let a 2/6 match
+ * ("西安" + "实时路况") through for "西安 今天天气 实时 气温". Non-CJK queries
+ * and queries with <2 significant bigrams are always accepted. */
 export function resultsRelevant(query: string, results: SearchResult[]): boolean {
   const sig = significantCJKBigrams(query);
   if (sig.length < 2) return true;
@@ -962,8 +966,7 @@ export function resultsRelevant(query: string, results: SearchResult[]): boolean
       if (hay.includes(bg)) covered.add(bg);
     }
   }
-  if (covered.size >= 2) return true;
-  return covered.size / sig.length >= 0.5;
+  return covered.size >= 2 && covered.size / sig.length >= 0.5;
 }
 
 /** Drop duplicate results (same URL or same title) — search pages repeat
@@ -1887,30 +1890,31 @@ export async function runWebSearch(
   }
 
   if (results.length === 0) {
+    const briefQuery = query.length > 60 ? `${query.slice(0, 60)}…` : query;
     // Backends answered but nothing usable (empty OR relevance-gated-out OR
     // all unreachable): the actionable guidance is the same — the query
-    // itself needs rephrasing, or the search infra is down.
+    // itself needs rephrasing, or the search infra is down. Keep the failure
+    // text short: backend names / per-backend error lists used to produce
+    // 3k-char tool results that were re-sent on every later request.
     if (anyEmpty || irrelevant > 0) {
-      // When some backends were unreachable, say so — the model should not
-      // conclude the query is bad when the real cause was network.
-      const unreachable = failed.length > 0 ? ` (some backends unreachable: ${failed.join('; ')})` : '';
+      const unreachable = failed.length > 0 ? ', some backends unreachable' : '';
       persistBackendHealth(deps);
       return {
         ok: true,
-        output: `No results found for "${query}" on the available search backends (${searchBackendNames(cjk, deps.env)}) — the backends returned either no hits or only content unrelated to the query${unreachable}. Do NOT repeat the same query — rephrase it (broader terms, simpler wording, or English), or use web_fetch on a URL you expect to contain the information.`,
+        output: `No results found for "${briefQuery}" (no hits or only unrelated results${unreachable}). Do NOT repeat the same query — rephrase it (broader terms, simpler wording, or English) or use web_fetch on a likely URL.`,
       };
     }
     // Every backend errored (none returned empty): almost always network /
     // rate-limit / geo-block, NOT a bad query — tell the model not to
     // blindly retry, and how to recover. This is the message the failure
     // policy feeds back on.
-    const details = failed.length > 0 ? failed.join('; ') : 'all backends unreachable';
     const health = backendHealthSummary();
-    const healthLine = health ? ` Recent backend health: ${health}.` : '';
+    const healthLine = health ? ` Recent backend health: ${health.length > 100 ? `${health.slice(0, 100)}…` : health}.` : '';
     persistBackendHealth(deps);
+    const output = `Web search failed on all backends (network/rate-limit issue). Do NOT retry the same or similar queries immediately; retry later or use web_fetch on a likely URL.${healthLine}`;
     return {
       ok: false,
-      output: `Web search failed on all backends (${details}). This looks like a network or rate-limit issue rather than a bad query — do NOT retry web_search immediately with the same or similar queries. Retry later, or use web_fetch on a URL you expect to contain the information.${healthLine}`,
+      output: output.length > 300 ? `${output.slice(0, 299)}…` : output,
     };
   }
 

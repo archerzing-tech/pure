@@ -13,8 +13,11 @@ import {
   type PublicApiDeps,
   type PublicApiOutcome,
   cachedDirectPublicApi,
+  extractLocation,
   fetchStockSina,
+  normalizeWeatherLocation,
   tryDirectPublicApi,
+  WEATHER_FORECAST_DAYS,
 } from '../publicApi';
 import { quota } from '../webSearch';
 
@@ -245,6 +248,160 @@ describe('股价 NaN 防御 + 定长成交额 (收敛裁决)', () => {
     const text = await fetchStockSina(sinaDeps, 'sh600519');
     expect(text).not.toContain('NaN');
     expect(text).toContain('现价 0');
+  });
+});
+
+
+describe('extractLocation / 自然语言地点清洗 (2026-12-30 天气会话回归)', () => {
+  it('剥掉日期、范围、走势/实时等噪声，只留城市', () => {
+    expect(extractLocation('西安 2026年12月30日 今天天气 实时 气温')).toBe('西安');
+    expect(extractLocation('西安天气预报 今天 12月30日 气温')).toBe('西安');
+    expect(extractLocation('西安 未来7天天气预报 2026年12月30日 1月5日 气温')).toBe('西安');
+    expect(extractLocation('西安 12月30日 午后气温回升至8℃ 空气相对干燥')).toBe('西安');
+    expect(extractLocation('东京的经纬度')).toBe('东京');
+    expect(extractLocation('北京明天天气')).toBe('北京');
+    expect(extractLocation('西安市气象台 2026年12月30日16时 未来一周 天气预报 1月3日 1月4日')).toBe('西安市');
+    // 真机第二问：去掉「我想知道/未来7天/的/天气/走势」后没有地点，交给默认城市。
+    expect(extractLocation('我想知道未来7天的天气走势')).toBe('');
+  });
+
+  it('英文查询保留多词城市，且不误删单词内部的 in', () => {
+    expect(extractLocation('weather in tokyo')).toBe('tokyo');
+    expect(extractLocation('weather in new york')).toBe('new york');
+    expect(extractLocation('beijing weather')).toBe('beijing');
+  });
+
+  it('地点归一：全角标点/国家后缀/xian 别名', () => {
+    expect(normalizeWeatherLocation('xian，china')).toBe("Xi'an");
+    expect(normalizeWeatherLocation("Xi'an, China")).toBe("Xi'an");
+    expect(normalizeWeatherLocation('西安 中国')).toBe('西安');
+    expect(normalizeWeatherLocation('New York')).toBe('New York');
+  });
+});
+
+describe('结构化天气 7 天 + 城市缓存 + 默认位置兜底', () => {
+  const forecastBody = (days: number) => {
+    const dates = Array.from({ length: days }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 11, 30 + i));
+      return d.toISOString().slice(0, 10);
+    });
+    return {
+      timezone: 'Asia/Shanghai',
+      current: { time: '2026-12-30T16:00', temperature_2m: 8, apparent_temperature: 6, relative_humidity_2m: 40, precipitation: 0, weather_code: 2, wind_speed_10m: 10 },
+      daily: {
+        time: dates,
+        temperature_2m_max: Array.from({ length: days }, (_, i) => 8 + i),
+        temperature_2m_min: Array.from({ length: days }, (_, i) => -2 - i),
+        precipitation_probability_max: Array.from({ length: days }, () => 10),
+        weather_code: Array.from({ length: days }, () => 2),
+      },
+    };
+  };
+
+  it("请求 7 天逐日预报，xian，china 消歧为 Xi'an 而不落到湘潭", async () => {
+    const calls: string[] = [];
+    const deps = fakeDeps((url) => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        return {
+          status: 200,
+          body: JSON.stringify({ results: [
+            { name: 'Xiangtan', latitude: 27.85, longitude: 112.9, country: 'China', population: 959303 },
+            { name: "Xi'an", latitude: 34.26, longitude: 108.94, country: '中国', population: 12952907 },
+          ] }),
+        };
+      }
+      if (url.includes('api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify(forecastBody(WEATHER_FORECAST_DAYS)) };
+      }
+      return undefined;
+    }, calls);
+    const outcome = await tryDirectPublicApi('今天天气如何', deps, { location: 'xian，china' });
+    expect(outcome?.intent).toBe('weather');
+    expect(calls.some((u) => u.includes('forecast_days=7'))).toBe(true);
+    // geocode 的 name 参数用归一后的 Xi'an（%27 或 '）。
+    expect(calls.some((u) => u.includes('geocoding-api.open-meteo.com') && decodeURIComponent(u).includes("name=Xi'an"))).toBe(true);
+    expect(outcome?.text).toContain("Xi'an");
+    expect(outcome?.text).not.toContain('Xiangtan');
+    // 7 天都有逐日行（今日/明日 + 5 个日期行）。
+    expect(outcome?.text).toContain('今日:');
+    expect(outcome?.text).toContain('明日:');
+    expect(outcome?.text).toContain('2027-01-01:');
+    expect(outcome?.text).toContain('2027-01-05:');
+  });
+
+  it('提取不到城市时回退配置默认位置；提取到但 geocode 无结果也回退', async () => {
+    const calls: string[] = [];
+    const deps = fakeDeps((url) => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        if (decodeURIComponent(url).includes('name=不存在城市')) {
+          return { status: 200, body: JSON.stringify({ results: [] }) };
+        }
+        return { status: 200, body: JSON.stringify({ results: [{ name: "Xi'an", latitude: 34.26, longitude: 108.94, country: '中国', population: 12952907 }] }) };
+      }
+      if (url.includes('api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify(forecastBody(WEATHER_FORECAST_DAYS)) };
+      }
+      return undefined;
+    }, calls);
+    const noLocation = await tryDirectPublicApi('今天天气如何', deps, { location: 'xian，china' });
+    expect(noLocation?.intent).toBe('weather');
+    expect(noLocation?.text).toContain("Xi'an");
+
+    const unknown = await tryDirectPublicApi('不存在城市天气', deps, { location: 'xian，china' });
+    expect(unknown?.intent).toBe('weather');
+    expect(unknown?.text).toContain("Xi'an");
+  });
+
+  it('同城换问法命中城市级天气缓存，零新增网络', async () => {
+    const calls: string[] = [];
+    const store = new Map<string, string>();
+    const base = fakeDeps((url) => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify({ results: [{ name: '西安', latitude: 34.26, longitude: 108.94, country: '中国', population: 12952907 }] }) };
+      }
+      if (url.includes('api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify(forecastBody(WEATHER_FORECAST_DAYS)) };
+      }
+      return undefined;
+    }, calls);
+    const deps: PublicApiDeps = {
+      fetchPage: base.fetchPage,
+      cacheGet: (key) => store.get(key),
+      cacheSet: (key, value) => store.set(key, value),
+    };
+    const first = await cachedDirectPublicApi('西安今天天气', undefined, 'xian，china', deps);
+    expect(first.cached).toBe(false);
+    const callsAfterFirst = calls.length;
+    const second = await cachedDirectPublicApi('西安未来7天天气走势', undefined, 'xian，china', deps);
+    expect(second.cached).toBe(true);
+    expect(second.outcome?.text).toBe(first.outcome?.text);
+    expect(calls.length).toBe(callsAfterFirst);
+  });
+
+  it('真机会话两句问法共用默认城市缓存：第二问零网络命中', async () => {
+    const calls: string[] = [];
+    const store = new Map<string, string>();
+    const base = fakeDeps((url) => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify({ results: [{ name: "Xi'an", latitude: 34.26, longitude: 108.94, country: '中国', population: 12952907 }] }) };
+      }
+      if (url.includes('api.open-meteo.com')) {
+        return { status: 200, body: JSON.stringify(forecastBody(WEATHER_FORECAST_DAYS)) };
+      }
+      return undefined;
+    }, calls);
+    const deps: PublicApiDeps = {
+      fetchPage: base.fetchPage,
+      cacheGet: (key) => store.get(key),
+      cacheSet: (key, value) => store.set(key, value),
+    };
+    const first = await cachedDirectPublicApi('今天天气如何', undefined, 'xian，china', deps);
+    expect(first.cached).toBe(false);
+    const callsAfterFirst = calls.length;
+    const second = await cachedDirectPublicApi('我想知道未来7天的天气走势', undefined, 'xian，china', deps);
+    expect(second.cached).toBe(true);
+    expect(second.outcome?.text).toContain('2027-01-05:');
+    expect(calls.length).toBe(callsAfterFirst);
   });
 });
 

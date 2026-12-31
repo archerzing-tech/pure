@@ -149,7 +149,11 @@ describe('Harness 智能上下文档位', () => {
     await drain(harness.run('WORK SYS', '今天天气如何'));
 
     expect(llm.calls.length).toBe(1);
-    expect(llm.calls[0].tools.map(t => t.name)).toEqual(['web_search', 'ask_user']);
+    // live 档会补回 deferred 的联网工具（web_public_api / researcher_*），
+    // 仍不含文件/命令等工程工具。
+    expect(llm.calls[0].tools.map(t => t.name)).toEqual([
+      'web_search', 'ask_user', 'researcher_web', 'researcher_docs', 'web_fetch', 'presentation_guide', 'web_public_api',
+    ]);
     const [system, user] = llm.calls[0].messages;
     expect(system.content).toBe('WORK SYS');
     expect(user.content).toContain('<chat_memory>');

@@ -22,6 +22,7 @@
 
 import { hostEnv } from './hostEnv';
 import { estimateTextTokens } from './tokenEstimate';
+import { BUILT_IN_TOOL_DEFS } from './toolDefs';
 import type { Message } from './types';
 
 export type ContextMode = 'chat' | 'work';
@@ -78,13 +79,25 @@ export function toolAllowedForProfile(name: string, profile: ToolProfile | undef
   return profile !== 'live' || LIVE_TURN_TOOL_NAMES.has(name);
 }
 
-/** 按工具面档位裁剪模型可见工具清单（full 原样返回副本）。 */
+/** 按工具面档位裁剪模型可见工具清单（full 原样返回副本）。
+ *  live 档的 web_public_api / researcher_* 在注册表里是 deferred，常驻清单
+ *  里根本没有它们——只做 filter 会让白名单变成死配置（2026-12-30 审计）。
+ *  这里把缺失的白名单内置工具补在已选工具之后：位置稳定，作为前缀的常驻
+ *  工具数组不被改写，provider 前缀缓存不受影响。 */
 export function filterToolsForProfile<T extends { name: string }>(
   tools: readonly T[],
   profile: ToolProfile | undefined,
 ): T[] {
   if (profile !== 'live') return [...tools];
-  return tools.filter((tool) => LIVE_TURN_TOOL_NAMES.has(tool.name));
+  const selected = tools.filter((tool) => LIVE_TURN_TOOL_NAMES.has(tool.name));
+  const present = new Set(selected.map((tool) => tool.name));
+  for (const def of BUILT_IN_TOOL_DEFS) {
+    if (LIVE_TURN_TOOL_NAMES.has(def.name) && !present.has(def.name)) {
+      selected.push(def as unknown as T);
+      present.add(def.name);
+    }
+  }
+  return selected;
 }
 
 // ── P1-3 判据分层：正则词表降级为兜底 ───────────────────────────────────

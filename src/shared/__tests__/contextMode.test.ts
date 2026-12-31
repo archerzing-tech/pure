@@ -138,8 +138,12 @@ describe('resolveContextMode — 轻聊/任务动态切换', () => {
       { name: 'execute_command' },
       { name: 'task_planner' },
     ];
+    // live 档必须把 deferred 的 web_public_api / researcher_* 补回来：只按
+    // 常驻清单 filter 会让白名单变成死配置（2026-12-30 审计）。
     expect(filterToolsForProfile(defs, 'live').map((tool) => tool.name))
-      .toEqual(['web_search', 'web_fetch', 'ask_user', 'presentation_guide']);
+      .toEqual(['web_search', 'web_fetch', 'ask_user', 'presentation_guide', 'researcher_web', 'researcher_docs', 'web_public_api']);
+    expect(filterToolsForProfile([{ name: 'web_search' }], 'live').map((tool) => tool.name))
+      .toContain('web_public_api');
     expect(filterToolsForProfile(defs, undefined)).toHaveLength(defs.length);
     expect(filterToolsForProfile(defs, 'full')).toHaveLength(defs.length);
   });

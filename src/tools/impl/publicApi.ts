@@ -69,6 +69,16 @@ export function publicApiCacheKey(query: string, category: string | undefined, l
   return fnv1a64(['publicapi', category ?? '', normalizeQuery(query), location ?? '']);
 }
 
+// 天气结果按「归一化城市 + 天数」缓存：同一城市的追问换问法仍能命中
+// [cached]，不再因为 query 原文不同重复打 geocoding / forecast。
+export const WEATHER_FORECAST_DAYS = 7;
+
+export function weatherCacheKey(query: string, location: string | undefined): string {
+  const extracted = extractLocation(query);
+  const loc = normalizeWeatherLocation(extracted || location || '');
+  return fnv1a64(['publicapi', 'weather', (loc || normalizeQuery(query)).toLowerCase(), String(WEATHER_FORECAST_DAYS)]);
+}
+
 // ── Intent classifier ──
 // Deterministic keyword routing with conservative length caps + a build-request
 // guard, so "写一个天气网站" can never be answered with weather data instead of
@@ -78,8 +88,38 @@ export function publicApiCacheKey(query: string, category: string | undefined, l
 const WEATHER_WORDS = /天气|气温|温度|预报|会不会下雨|降雨|降雪|风力|湿度|weather|forecast|temperature|rain|snow|humidity|wind/i;
 const AIR_QUALITY_WORDS = /空气质量|空气指数|空气污染|雾霾|霾|pm2\.?5|pm10|AQI|air quality|air pollution|air index/i;
 const WORLD_BANK_WORDS = /gdp|国内生产总值|人均gdp|人口|总人口|失业率|通胀|通货膨胀|world bank|世界银行|population|unemployment|inflation/i;
-const TIME_WORDS = /今天|明天|后天|昨天|早上|上午|中午|下午|晚上|夜里|下周|上周|这周|周末|周[一二三四五六日天]|today|tomorrow|yesterday|this|next|last|week|morning|afternoon|evening|night|in|the|for|at|what|is|like|now|的|怎么样|如何|呢|吧|啊/g;
-const PUNCT = /[，。？?！!、,.，\s]+/g;
+// 自然语言天气/地理查询里的范围、日期与噪声词。原实现只剥单个词（正则
+// 非 global），「未来7天天气预报 / 12月30日 / 走势」会整段留在地点里，
+// geocode 永远查不到。
+const LOCATION_NOISE_CJK = /我想知道|想知道|我想了解|想了解|我想看|想看|帮我查一下|帮我查询|帮我查|帮忙查|查一下|查查|看一下|看看|告诉我|请问|麻烦|一下|能否|可以告诉我|知道|了解|未来\s*\d+\s*[天日]|未来\s*一\s*周(?:内)?|未来几天|近\s*\d+\s*[天日]|最近\s*\d+\s*[天日]|一周|天气预报|天气|气温|温度|预报|走势|趋势|逐日|实时|当前|现在|今天|明天|后天|昨天|早上|上午|中午|下午|晚上|夜里|这周|本周|下周|上周|周末|周[一二三四五六日天]|会不会下雨|降雨|降雪|风力|湿度|空气质量|空气指数|空气污染|雾霾|经纬度|坐标|地理坐标|气象台|气象局|的|怎么样|如何|呢|吧|啊|\d{4}年\d{1,2}月\d{1,2}[日号]?|\d{1,2}月\d{1,2}[日号]?|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}/gi;
+const LOCATION_NOISE_EN = /\b(?:weather|forecast|temperature|rain|snow|humidity|wind|air\s+quality|geocode|latitude|longitude|today|tomorrow|yesterday|this|next|last|week|weekend|morning|afternoon|evening|night|now|in|the|for|at|what|is|like|how|will|it|be|to|of|please|tell|me|about)\b/gi;
+const LOCATION_PUNCT = /[，。？?！!、,.；;:：()（）\[\]【】"'“”‘’`]+/g;
+
+/** 地理位置归一：全角标点转空格、去国家后缀、常见拼音别名补齐（xian →
+ * Xi'an，否则 Open-Meteo 首位命中湘潭市）。 */
+const COUNTRY_SUFFIXES = new Set([
+  'china', 'cn', 'prc', "people's republic of china", '中国',
+  'usa', 'us', 'united states', '美国',
+  'japan', 'jp', '日本', 'korea', '韩国', 'uk', 'united kingdom', '英国',
+]);
+const LOCATION_ALIASES: Record<string, string> = {
+  xian: "Xi'an",
+};
+
+export function normalizeWeatherLocation(raw: string): string {
+  let s = raw
+    .replace(/[，,]/g, ' ')
+    .replace(/[’‘`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = s.split(' ').filter(Boolean);
+  while (tokens.length > 1 && COUNTRY_SUFFIXES.has(tokens[tokens.length - 1]!.toLowerCase())) {
+    tokens.pop();
+  }
+  s = tokens.join(' ');
+  const aliasKey = s.toLowerCase().replace(/['’]/g, '');
+  return LOCATION_ALIASES[aliasKey] ?? s;
+}
 const GEOCODE_WORDS = /经纬度|坐标|geocode|latitude|longitude|lat\s*\/?\s*lon|地理坐标/i;
 const NEWS_WORDS = /新闻|资讯|头条|快讯|时讯|热点|报道|新闻头条|news|headlines|breaking/i;
 const WIKI_WORDS = /维基|百科|是什么|是谁|简介|wikipedia|wiki/i;
@@ -120,20 +160,35 @@ export function classifyIntent(query: string): IntentKind | null {
 
 /** Extract a location name from a weather/geocode query ("北京明天天气" → 北京). */
 export function extractLocation(query: string): string {
-  return query
-    .replace(WEATHER_WORDS, ' ')
-    .replace(TIME_WORDS, ' ')
-    .replace(PUNCT, ' ')
+  const cleaned = query
+    .replace(LOCATION_NOISE_CJK, ' ')
+    .replace(LOCATION_NOISE_EN, ' ')
+    .replace(LOCATION_PUNCT, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
+  if (!cleaned) return '';
+  const tokens = cleaned.split(' ').filter(Boolean);
+  if (tokens.some((t) => containsCJK(t))) {
+    // 中文查询里地点通常是最先出现的连续词元；日期/修饰语已在上面剥掉，
+    // 「西安 午后回升至8℃ 空气相对干燥」只取首个有效词元。
+    return tokens.find((t) => containsCJK(t)) ?? tokens[0]!;
+  }
+  return tokens.join(' ');
 }
 
 /** Extract a location name from an air-quality query ("北京PM2.5" → 北京). */
 function extractAirQualityLocation(query: string): string {
-  return query
-    .replace(AIR_QUALITY_WORDS, ' ')
-    .replace(TIME_WORDS, ' ')
-    .replace(PUNCT, ' ')
+  const cleaned = query
+    .replace(/空气质量|空气指数|空气污染|雾霾|霾|pm2\.?5|pm10|AQI|air quality|air pollution|air index/gi, ' ')
+    .replace(LOCATION_NOISE_CJK, ' ')
+    .replace(LOCATION_NOISE_EN, ' ')
+    .replace(LOCATION_PUNCT, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
+  if (!cleaned) return '';
+  const tokens = cleaned.split(' ').filter(Boolean);
+  if (tokens.some((t) => containsCJK(t))) return tokens.find((t) => containsCJK(t)) ?? tokens[0]!;
+  return tokens.join(' ');
 }
 
 // ── FX parsing ──
@@ -297,20 +352,40 @@ interface GeocodeAttempt {
  * 把正常查询误判成服务不可达。 */
 const GEOCODE_COOLDOWN_MS = 300 * 1000;
 
+function normalizeGeoName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}
+
+/** 候选消歧：优先名称精确匹配（去重音/撇号/大小写），再取人口最多者。
+ * 避免 `xian` 首位命中「湘潭」或「西安」命中同名小村镇。 */
+function pickGeocodeResult(results: any[], location: string): any | undefined {
+  if (!Array.isArray(results) || results.length === 0) return undefined;
+  const target = normalizeGeoName(location);
+  const exact = results.filter((r) => typeof r?.name === 'string' && normalizeGeoName(r.name) === target);
+  const pool = exact.length > 0 ? exact : results;
+  return pool.reduce((best: any, cur: any) => ((cur?.population ?? 0) > (best?.population ?? 0) ? cur : best), pool[0]);
+}
+
 /** Open-Meteo geocoding first, Nominatim fallback (1 req/s, needs a UA). */
 async function geocode(deps: PublicApiDeps, location: string): Promise<GeocodeAttempt> {
-  const zh = containsCJK(location);
+  const normalizedLocation = normalizeWeatherLocation(location);
+  const zh = containsCJK(normalizedLocation);
   let openMeteoDown = quota.isBlocked('geocode.open-meteo');
   let nominatimDown = quota.isBlocked('geocode.nominatim');
   if (!openMeteoDown) {
     try {
       const data = await fetchJsonStrict(
         deps,
-        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=${zh ? 'zh' : 'en'}&format=json`,
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(normalizedLocation)}&count=5&language=${zh ? 'zh' : 'en'}&format=json`,
       );
-      const first = Array.isArray(data?.results) ? data.results[0] : undefined;
+      const first = pickGeocodeResult(data?.results, normalizedLocation);
       if (first?.latitude != null && first?.longitude != null) {
-        return { geo: { name: first.name ?? location, latitude: first.latitude, longitude: first.longitude, country: first.country }, degraded: null };
+        return { geo: { name: first.name ?? normalizedLocation, latitude: first.latitude, longitude: first.longitude, country: first.country }, degraded: null };
       }
     } catch {
       openMeteoDown = true;
@@ -321,12 +396,12 @@ async function geocode(deps: PublicApiDeps, location: string): Promise<GeocodeAt
     try {
       const nomi = await fetchJsonStrict(
         deps,
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(location)}`,
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(normalizedLocation)}`,
         6000,
       );
       const n = Array.isArray(nomi) ? nomi[0] : undefined;
       if (n?.lat != null && n?.lon != null) {
-        return { geo: { name: n.display_name ?? location, latitude: Number(n.lat), longitude: Number(n.lon) }, degraded: null };
+        return { geo: { name: n.display_name ?? normalizedLocation, latitude: Number(n.lat), longitude: Number(n.lon) }, degraded: null };
       }
     } catch {
       nominatimDown = true;
@@ -345,23 +420,41 @@ async function geocode(deps: PublicApiDeps, location: string): Promise<GeocodeAt
 }
 
 async function resolveWeather(deps: PublicApiDeps, query: string, opts: { location?: string }): Promise<PublicApiOutcome | null> {
-  let location = extractLocation(query);
-  if (!location && opts.location) location = opts.location;
-  if (!location) {
+  const extracted = extractLocation(query);
+  const candidates: string[] = [];
+  const addCandidate = (raw: string | undefined) => {
+    if (!raw) return;
+    const normalized = normalizeWeatherLocation(raw);
+    if (normalized && !candidates.some((c) => c.toLowerCase() === normalized.toLowerCase())) candidates.push(normalized);
+  };
+  addCandidate(extracted);
+  if (opts.location) addCandidate(opts.location);
+  if (candidates.length === 0) {
     return {
       intent: 'weather',
       source: 'Open-Meteo',
       text: '需要知道城市才能查天气（例如“北京天气”或“weather in Tokyo”）；未检测到城市，也没有配置默认位置。',
     };
   }
-  const { geo } = await geocode(deps, location);
+  let geo: GeoResult | null = null;
+  let location = candidates[0]!;
+  for (const candidate of candidates) {
+    const attempt = await geocode(deps, candidate);
+    if (attempt.geo) {
+      geo = attempt.geo;
+      location = candidate;
+      break;
+    }
+    // 网络级不可达时两个后端都已冷却，换候选也只会再失败；直接走搜索兜底。
+    if (attempt.degraded) break;
+  }
   if (!geo) return null;
   const data = await fetchJsonVia(
     deps,
     `https://api.open-meteo.com/v1/forecast?latitude=${geo.latitude}&longitude=${geo.longitude}` +
       '&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m' +
       '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code' +
-      '&timezone=auto&forecast_days=3',
+      `&timezone=auto&forecast_days=${WEATHER_FORECAST_DAYS}`,
   );
   const cur = data?.current;
   const daily = data?.daily;
@@ -375,7 +468,7 @@ async function resolveWeather(deps: PublicApiDeps, query: string, opts: { locati
     `风速 ${cur.wind_speed_10m ?? '?'} km/h${cur.precipitation ? ` · 降水 ${cur.precipitation}mm` : ''}`,
   );
   if (Array.isArray(daily.time)) {
-    for (let i = 0; i < Math.min(3, daily.time.length); i++) {
+    for (let i = 0; i < Math.min(WEATHER_FORECAST_DAYS, daily.time.length); i++) {
       const label = i === 0 ? (zh ? '今日' : 'Today') : i === 1 ? (zh ? '明日' : 'Tomorrow') : daily.time[i];
       lines.push(
         `${label}: ${daily.temperature_2m_max?.[i] ?? '?'}°C / ${daily.temperature_2m_min?.[i] ?? '?'}°C · ` +
@@ -754,7 +847,14 @@ export async function cachedDirectPublicApi(
   location: string | undefined,
   deps: PublicApiDeps,
 ): Promise<{ outcome: PublicApiOutcome | null; cached: boolean }> {
-  const key = publicApiCacheKey(query, category, location);
+  const trimmedCategory = (category ?? '').trim();
+  const forced = ['weather', 'airquality', 'geocode', 'news', 'wiki', 'ip', 'fx', 'stock', 'github', 'worldbank'].includes(trimmedCategory)
+    ? trimmedCategory as IntentKind
+    : undefined;
+  const intent = forced ?? classifyIntent(query.trim());
+  const key = intent === 'weather'
+    ? weatherCacheKey(query, location)
+    : publicApiCacheKey(query, category, location);
   const hit = deps.cacheGet ? await deps.cacheGet(key) : undefined;
   if (hit !== undefined && hit !== null) {
     try {

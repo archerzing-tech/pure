@@ -545,10 +545,18 @@ export function blockedHostMessage(url: string, lastError?: string): string {
 
 /** One-line guidance appended to a FIRST network failure of a host, so the
  *  model self-corrects before the breaker even trips. */
+const SELF_GUIDED_RETRY_RE = /\b(?:do\s+not|don't|never)\s+(?:retry|repeat)\b|请勿(?:再次|原样|再)|不要(?:重复|再试)/i;
+
 export function netFailureHint(url: string, message: string): string {
   // S2：把「换到哪个镜像」具体化到 URL 级——诊断出被墙后最便宜的解药常常不是
   // 去配代理，而是把这一次请求换成字节一致的镜像端点。
   const rw = primaryRewrite(url);
+  // 失败原文已经自带 do-not-retry 指令（如 web_fetch 403 的「Do NOT retry
+  // web_fetch on this URL」）时不再叠一整段同义中文说明：同一份指令在历史里
+  // 存两份，0 缓存下每一轮请求都要重付。
+  if (SELF_GUIDED_RETRY_RE.test(message)) {
+    return rw ? `${message} 镜像端点：${rw.url}（${rw.rule}，单请求改写、不落盘）。` : message;
+  }
   const rewrite = rw ? ` 这个 URL 有字节一致的镜像端点，可直接改用 ${rw.url}（${rw.rule}，单请求改写、不落盘），无需先配代理。` : '';
   return `${message} — 若为网络不可达，请勿原样重试：按「换等价来源/镜像 → 内联或本地替代（占位、简化数据、离线副本）→ 跳过并继续」的顺序变通；构建类任务里一个资源拿不到不能让整条构建停下。${rewrite}`;
 }

@@ -90,12 +90,15 @@ describe('runWebSearch 编排契约', () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.output).toContain('Web search failed on all backends');
     expect(outcome.output).toContain('unable to connect');
+    expect(outcome.output.length).toBeLessThanOrEqual(300);
   });
 
   it('后端应答但无命中 → ok:true 空结果文案（不触发换路）', async () => {
     const outcome = await runWebSearch('rust async', 10, keylessNet([], () => ok('<html></html>', 'text/html')));
     expect(outcome.ok).toBe(true);
     expect(outcome.output).toContain('No results found for');
+    expect(outcome.output.length).toBeLessThanOrEqual(300);
+    expect(outcome.output).not.toContain('DuckDuckGo Instant');
   });
 
   it('冷却默认生效：进过冷却的后端下一轮直接跳过', async () => {
@@ -314,5 +317,20 @@ describe('resultsRelevant 纯函数判例（原 Rust relevance_gate 行为锁随
 
   it('非 CJK 查询恒接受', () => {
     expect(resultsRelevant('rust async runtime', garbage)).toBe(true);
+  });
+
+  it('回归：西安天气查询不因「西安 + 实时路况」覆盖 2/6 被放行', () => {
+    const weatherGarbage = [
+      { title: '西安旅游攻略', snippet: '西安必去景点', url: 'https://x.example/1' },
+      { title: '百度地图', snippet: '西安实时路况查询', url: 'https://map.baidu.com/2' },
+      { title: '长安百科', snippet: '', url: 'https://x.example/3' },
+    ];
+    expect(resultsRelevant('西安 2026年12月30日 今天天气 实时 气温', weatherGarbage)).toBe(false);
+    const weatherReal = [{
+      title: '西安天气预报',
+      snippet: '今天西安天气多云，实时气温 8°C',
+      url: 'https://www.weather.com.cn/xian',
+    }];
+    expect(resultsRelevant('西安 2026年12月30日 今天天气 实时 气温', weatherReal)).toBe(true);
   });
 });

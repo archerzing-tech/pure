@@ -428,6 +428,10 @@ function markDelegationSettled(messages: Message[], toolCallId: string): void {
 // 成 "unknown error"——三层通知塌成同一个空缺（GUI 真机三案例实证）。
 /** 降级提示里错误摘要的字符上限；完整失败正文留在 tool 结果消息里。 */
 const DEGRADATION_ERROR_SUMMARY_CHARS = 300;
+/** 失败结果正文已自带「别再重试」指令（web_fetch/web_search 的失败文案就是
+ *  这样写的）时，宿主不再叠一条 internal user 消息重抄错误摘要与同义指令：
+ *  同一失败在历史里存两份，每一轮请求都要重付。 */
+const SELF_DIRECTED_FAILURE_RE = /\b(?:do\s+not|don't|never)\s+(?:retry|repeat)\b|请勿(?:再次|原样|再)|不要(?:重复|再试)/i;
 
 function failedResultBareText(r: ToolResult): string {
   return r.error || (typeof r.result === 'string' ? r.result : '') || '';
@@ -2737,7 +2741,7 @@ export class AgentLoopEngine {
           const failureNote = instructionNote([
             ...toolErrors.map((te) => this.degradationNote(te, callsById.get(te.toolCallId)?.function.arguments)),
             action.kind === 'degrade' ? action.reason : action.hint,
-          ].join('\n\n'));
+          ].filter(Boolean).join('\n\n'));
           if (failureNote) {
             messages.push({ role: 'user' as const, content: failureNote, internal: true });
             budget.addTokens(failureNote);
@@ -3141,6 +3145,7 @@ export class AgentLoopEngine {
     // 消息却不参与裁剪、会随历史一直重发到 L2 驱逐。只嵌一段摘要，完整内容
     // 指向上方的 tool result（模型仍可回读）。
     const rawText = failedResultBareText(te.result);
+    if (SELF_DIRECTED_FAILURE_RE.test(rawText)) return '';
     const raw = rawText.replace(/\s+/g, ' ').trim() || 'unknown error';
     const summary = raw.length > DEGRADATION_ERROR_SUMMARY_CHARS
       ? `${raw.slice(0, DEGRADATION_ERROR_SUMMARY_CHARS)}… (truncated; see the tool result above for full output)`

@@ -4,6 +4,17 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## Unreleased
+
+**联网检索效率改造批次 1：结构化快路、live 工具面与失败噪音收口**
+
+- **天气结构化快路可用**：`extractLocation` 清洗日期、未来 N 天/一周、实时/走势与口语问法，英文保留多词地名；地点归一全角标点、国家后缀并把 `xian` 映射为 `Xi'an`，geocode 多候选按名称精确匹配再取人口最大，提取失败回退默认城市。天气结果扩到 7 天逐日，缓存按归一城市 + 天数命中，真机「今天天气如何 → 未来 7 天走势」第二问零网络命中。
+- **live 档真正拿到联网工具**：`filterToolsForProfile` 为 live 档补回 deferred 的 `researcher_web` / `researcher_docs` / `web_public_api`，追加在常驻工具之后保持稳定顺序。
+- **相关性门收紧**：中文 bigram 去掉叠字（如「天天」），并要求同时覆盖 ≥2 个 bigram 且覆盖率 ≥50%，不再放行「西安 + 实时路况」这类 2/6 命中的垃圾结果。
+- **失败噪音收口**：`web_search` 无结果/全失败文案压到 ≤300 字符；工具结果已自带 do-not-retry 指令时，`netFailureHint` 不再叠加同义中文说明，`AgentLoopEngine` 也不再追加重复错误摘要。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、`bun test`（7011 pass / 4 skip / 0 fail）。
+
 ## v4.15.10
 
 **真机会话对照后的四处验证与上下文收口**

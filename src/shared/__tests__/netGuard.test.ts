@@ -207,6 +207,10 @@ describe('host circuit breaker', () => {
     // 降级 → 跳过），构建里的单个资源不能拖停整条构建。
     expect(netFailureHint(url, 'timeout')).toContain('换等价来源/镜像');
     expect(netFailureHint(url, 'timeout')).toContain('不能让整条构建停下');
+    // 失败原文已自带 do-not-retry 指令时不再叠一段同义中文说明（避免同一份
+    // 指令在历史里存两份、每轮重付）。
+    const guided = 'HTTP 403 — fetch failed on all tiers; Do NOT retry web_fetch on this URL; use web_search instead.';
+    expect(netFailureHint('https://no-mirror.example.com/page', guided)).toBe(guided);
   });
 
   it('S2 改写建议：有镜像端点的 URL 在失败文案里给出确切替代地址（无则不加）', () => {

@@ -1822,6 +1822,39 @@ describe('AgentLoopEngine', () => {
     expect(note!.content).toContain('Prefer approaches that have already proven successful this session');
   });
 
+  it('skips the degradation note when the tool result already carries a do-not-retry directive', async () => {
+    const engine = new AgentLoopEngine();
+    const directive = 'HTTP 403 — fetch failed on all tiers; Do NOT retry web_fetch on this URL; use web_search to find a mirror.';
+    const guidedAdapter: ToolAdapter = {
+      execute: async (tc: ToolCall): Promise<ToolResult> => ({
+        id: tc.id,
+        toolName: tc.function.name,
+        result: undefined,
+        error: directive,
+        success: false,
+        duration: 3,
+      }),
+      getMetadata: () => undefined,
+      getTools: () => [READ_FILE_TOOL],
+    };
+    const ctx = baseCtx({
+      llm: toolThenTextLLM('read_file', '{"path":"missing.ts"}', 'Done.'),
+      tools: guidedAdapter,
+      toolsDefs: [READ_FILE_TOOL],
+    });
+    const events = await collect(engine.run(
+      { sessionId: 's10b-guided', systemPrompt: 'X', userPrompt: 'Read missing.ts', budget: STD_BUDGET },
+      ctx,
+    ));
+    const completed = events.find(e => e.type === 'Completed');
+    const userNotes = completed!.payload.messages!
+      .filter(m => m.role === 'user' && m.internal)
+      .map(m => m.content);
+    expect(userNotes.some(c => c.includes('Degrade this approach'))).toBe(false);
+    // 失败原文本身仍留在 tool 结果里，不丢信息。
+    expect(completed!.payload.messages!.some(m => m.role === 'tool' && m.content.includes('Do NOT retry web_fetch'))).toBe(true);
+  });
+
   it('injects the degradation note alongside the policy hint on retry', async () => {
     const engine = new AgentLoopEngine();
     const retryPolicy = { decide: () => ({ kind: 'retry' as const, hint: 'try again, simpler' }) };
