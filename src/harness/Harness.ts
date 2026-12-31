@@ -484,6 +484,10 @@ export class Harness {
   // 后续回合靠历史看到记忆,不再重复注入。检索漂移只改 user 消息形状,
   // 永不触碰 system 前缀。
   private sessionMemoryInjection?: string;
+  /** 阶段 0 观测：上一发请求的发出时刻（毫秒），跨 continueTurn 续传给引擎
+   *  计算 intervalSincePrevS；新 Harness 实例的首发无前值，由报告脚本按
+   *  会话时间戳补算。 */
+  private lastRequestAt?: number;
   // E1.1 — lesson reflections launched at turn end. Fire-and-forget on the
   // turn's critical path, but tracked so entrypoints that exit right after a
   // one-shot turn can drain them (settleReflections) instead of killing the
@@ -659,6 +663,8 @@ export class Harness {
       // 包一层当前档位：轻聊档即使底层注册了工具也不向引擎披露 schema。
       toolsDefsProvider: this.config.toolsDefsProvider ? () => this.currentToolsDefs() : undefined,
       budget: this.config.budget,
+      provider: this.config.promptBudget?.provider,
+      previousRequestAt: this.lastRequestAt,
       verifier: this.config.verifier,
       hooks: this.config.hooks,
       userHooks: this.config.userHooks,
@@ -834,6 +840,9 @@ export class Harness {
     try {
       for await (const event of stream) {
       this.observability.recordEvent(traceId, event);
+      if (event.type === 'RequestComposition' && event.payload.timestamp !== undefined) {
+        this.lastRequestAt = event.payload.timestamp;
+      }
       if (event.type === 'Completed') {
         finishTrace();
       } else if (event.type === 'Error' && !event.payload.recoverable) {
@@ -1051,6 +1060,9 @@ export class Harness {
     try {
       for await (const event of stream) {
       this.observability.recordEvent(traceId, event);
+      if (event.type === 'RequestComposition' && event.payload.timestamp !== undefined) {
+        this.lastRequestAt = event.payload.timestamp;
+      }
       if (event.type === 'Completed') {
         finishTrace();
       } else if (event.type === 'Error' && !event.payload.recoverable) {

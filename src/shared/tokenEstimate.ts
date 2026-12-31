@@ -15,7 +15,7 @@
 // 独立 token，空白与字母则大量合块。网格搜索取「四形态都不低估、最大偏差
 // 1.13×」的一组。
 
-import type { Message, MessageImage } from './types';
+import type { FixedContextTokenBreakdown, Message, MessageImage } from './types';
 
 const CJK_CHAR_RE = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]/u;
 
@@ -145,6 +145,80 @@ export interface MessageTokenBreakdown {
   /** assistant.thinkingBlocks 里的思考正文（Anthropic 复用历史时随请求重发）。 */
   reasoningTokens: number;
   totalTokens: number;
+}
+
+function takeTaggedBlocks(content: string, tag: string): { rest: string; blocks: string[] } {
+  const blocks: string[] = [];
+  const rest = content.replace(new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`, 'g'), (match) => {
+    blocks.push(match);
+    return '';
+  });
+  return { rest, blocks };
+}
+
+/** 阶段 0 固定上下文分段估算（见 FixedContextTokenBreakdown 注释）。
+ *  按实际消息里的标签分区解析，分段互斥；system_core 为 system 角色全文，
+ *  conventions/environment/memory/adaptive 从注入块提取，task_context 为
+ *  扣除已归类块后的剩余任务上下文。无法拿到 provider 分段 usage，故全为
+ *  CJK-aware 估算值，总量与缓存字段仍以 usage 为准。 */
+export function estimateFixedContextTokenBreakdown(messages: readonly Message[]): FixedContextTokenBreakdown {
+  const out = {
+    systemCore: 0,
+    conventions: 0,
+    environment: 0,
+    memory: 0,
+    adaptive: 0,
+    taskContext: 0,
+    estimated: true as const,
+  } satisfies FixedContextTokenBreakdown;
+  for (const message of messages) {
+    const text = message.content ?? '';
+    if (!text) continue;
+    if (message.role === 'system') {
+      out.systemCore += estimateTextTokens(text);
+      if (message.images?.length) {
+        for (const image of message.images) out.systemCore += estimateImageTokens(image);
+      }
+      continue;
+    }
+    if (message.role !== 'user') continue;
+    let remaining = text;
+    for (const tag of ['session_memory', 'chat_memory']) {
+      const taken = takeTaggedBlocks(remaining, tag);
+      out.memory += taken.blocks.reduce((sum, block) => sum + estimateTextTokens(block), 0);
+      remaining = taken.rest;
+    }
+    const adaptive = takeTaggedBlocks(remaining, 'adaptive_context');
+    out.adaptive += adaptive.blocks.reduce((sum, block) => sum + estimateTextTokens(block), 0);
+    remaining = adaptive.rest;
+    const conventions = takeTaggedBlocks(remaining, 'project_conventions');
+    out.conventions += conventions.blocks.reduce((sum, block) => sum + estimateTextTokens(block), 0);
+    remaining = conventions.rest;
+    const envTagged = takeTaggedBlocks(remaining, 'environment_facts');
+    out.environment += envTagged.blocks.reduce((sum, block) => sum + estimateTextTokens(block), 0);
+    remaining = envTagged.rest;
+    // <task_context> 里静态机器环境没有独立标签：按段落前缀识别，剩余段落
+    // 归 task_context。识别失败只会少算 environment / 多算 task_context，
+    // 不影响总量口径。
+    remaining.replace(/<task_context>([\s\S]*?)<\/task_context>/g, (_match, body: string) => {
+      const chunks = body.split(/\n{2,}/);
+      const residual: string[] = [];
+      for (const chunk of chunks) {
+        const trimmed = chunk.trim();
+        if (!trimmed) continue;
+        if (/^Environment (?:runtimes|network|shell)\b/.test(trimmed)) {
+          out.environment += estimateTextTokens(trimmed);
+        } else {
+          residual.push(trimmed);
+        }
+      }
+      if (residual.length > 0) {
+        out.taskContext += estimateTextTokens(residual.join('\n\n'));
+      }
+      return '';
+    });
+  }
+  return out;
 }
 
 export function estimateMessageTokenBreakdown(messages: readonly Message[]): MessageTokenBreakdown {

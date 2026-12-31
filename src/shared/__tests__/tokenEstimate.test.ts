@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { countCjkChars, estimateImageTokens, estimateMessageTokenBreakdown, estimateMessageTokens, estimateTextTokens } from '../tokenEstimate';
+import { countCjkChars, estimateFixedContextTokenBreakdown, estimateImageTokens, estimateMessageTokenBreakdown, estimateMessageTokens, estimateTextTokens } from '../tokenEstimate';
 import type { Message } from '../types';
 
 describe('CJK-aware token estimation', () => {
@@ -113,5 +113,43 @@ describe('estimateMessageTokens (full wire payload)', () => {
     expect(b.totalTokens).toBe(b.systemTokens + b.historyTokens + b.toolResultTokens + b.reasoningTokens);
     // 与总量口径一致：thinking 块在 assistant 历史里也计入 estimateMessageTokens？总量只数正文/参数/图片，历史正文不因 thinking 块重复。
     expect(b.historyTokens).toBeLessThanOrEqual(estimateMessageTokens(messages));
+  });
+});
+
+describe('estimateFixedContextTokenBreakdown（阶段 0 固定上下文分段）', () => {
+  it('互斥拆分 system_core / conventions / environment / memory / adaptive / task_context', () => {
+    const system = 'SYSTEM_CORE'.repeat(20);
+    const memory = '<session_memory>\npref\n</session_memory>';
+    const adaptive = '<adaptive_context>\nstrategy\n</adaptive_context>';
+    const conventions = '<project_conventions>\nuse bun\n</project_conventions>';
+    const env = 'Environment runtimes (installed on this machine): bun 1.4.3\n\nEnvironment shell (this machine): darwin arm64';
+    const task = 'TIME_LINE\n\nPLAN_MARKER';
+    const user = `${memory}\n\n${adaptive}\n\n<task_context>\n${conventions}\n\n${env}\n\n${task}\n</task_context>\n\nhello`;
+    const out = estimateFixedContextTokenBreakdown([
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ]);
+    expect(out.estimated).toBe(true);
+    expect(out.systemCore).toBe(estimateTextTokens(system));
+    expect(out.memory).toBe(estimateTextTokens(memory));
+    expect(out.adaptive).toBe(estimateTextTokens(adaptive));
+    expect(out.conventions).toBe(estimateTextTokens(conventions));
+    expect(out.environment).toBe(estimateTextTokens(env));
+    expect(out.taskContext).toBe(estimateTextTokens(task));
+    // 分段互斥；用户文本本体（hello）不归入固定上下文。
+    expect(out.taskContext).toBeLessThan(estimateTextTokens(user));
+  });
+
+  it('chat_memory 也算 memory，缺注入块时各分段为 0', () => {
+    const chat = '<chat_memory>\nUser preferences (brief):\n- 中文\n</chat_memory>';
+    const out = estimateFixedContextTokenBreakdown([
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: `${chat}\n\n你好` },
+    ]);
+    expect(out.memory).toBe(estimateTextTokens(chat));
+    expect(out.conventions).toBe(0);
+    expect(out.environment).toBe(0);
+    expect(out.adaptive).toBe(0);
+    expect(out.taskContext).toBe(0);
   });
 });

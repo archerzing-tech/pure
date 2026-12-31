@@ -27,7 +27,8 @@ import { createTurnProgressWatch, turnProgressEnabled } from '../shared/turnProg
 import { getWriteFeedbackWatch, writeFeedbackEnabled } from '../shared/writeFeedback';
 import { createTurnWriteTracker, takeBuildParallelNudgeNote } from '../shared/parallelNudge';
 import { createReasoningNudgeTracker } from '../shared/reasoningNudge';
-import { estimateMessageTokens, estimateMessageTokenBreakdown, estimateTextTokens } from '../shared/tokenEstimate';
+import { estimateFixedContextTokenBreakdown, estimateMessageTokens, estimateMessageTokenBreakdown, estimateTextTokens } from '../shared/tokenEstimate';
+import { estimateCostUsd, isPriceKnown } from '../shared/usage';
 import { estimateToolDefinitionTokens } from '../shared/providers';
 import { streamLlmTurn, MAX_STREAM_RESUMES, STREAM_RESUME_HINT, MAX_TOOL_CALL_RESUMES, TOOL_CALL_RESUME_HINT, STREAM_IDLE_TIMEOUT_MS } from './LlmTurnRunner';
 import { runWithDeadline } from './streamDeadline';
@@ -458,6 +459,8 @@ function llmForPhase(ctx: EngineContext, phase: EngineLlmPhase): LLMAdapter {
 
 export class AgentLoopEngine {
   private toolCoordinator = new ToolExecutionCoordinator();
+  /** 阶段 0 观测：上一发请求的发出时刻；同引擎跨 run 续传，供间隔统计。 */
+  private lastRequestAt?: number;
 
   /**
    * One tool-execution batch as a unified event stream: tool completions
@@ -663,6 +666,7 @@ export class AgentLoopEngine {
     // 事件进 promptObservability 的 agent_run 记录。
     const requestCompositions: RequestTokenComposition[] = [];
     let requestIndex = 0;
+    let lastRequestAt = this.lastRequestAt ?? ctx.previousRequestAt;
     let verification: VerificationSummary = { status: 'not_run', evidence: [] };
     // Consecutive tool rounds made up entirely of web-research tools (see the
     // research-loop guard above). Reset by any non-research tool or answer.
@@ -940,6 +944,10 @@ export class AgentLoopEngine {
       // 「截断导致的坏 JSON」与「模型真写错 JSON」分开——前者给可自愈的
       // 精准文案（append 分段），后者维持原 invalid-arguments 口径。
       let turnTruncated = false;
+      // 阶段 0：记录本发请求的发出时刻与距上一发的间隔（跨 synthetic 回合
+      // 保留外层变量，供后面的 RequestComposition 落盘）。
+      let requestTimestamp: number | undefined;
+      let previousRequestAt: number | undefined;
       // 代执行回合（2026-09-22 插话重设计）：宿主在本边界直接给出本轮的
       // toolCalls 时，完全跳过模型调用，把这些调用交给下面原生的 ACT 管线
       // （ToolStarted → runBatch → ToolResult → transcript 配对）。用意：必须
@@ -1207,7 +1215,11 @@ export class AgentLoopEngine {
           let capTruncated = false;
           // 首块延迟观测（预填充守卫）：从发出到第一个非 status 块。这条延迟是
           // 载荷的物理函数——大窗口不代表预填充快，149 轮会话就是靠它学的。
-          const requestStartedAt = Date.now();
+          previousRequestAt = lastRequestAt;
+          requestTimestamp = Date.now();
+          lastRequestAt = requestTimestamp;
+          this.lastRequestAt = requestTimestamp;
+          const requestStartedAt = requestTimestamp;
           let firstTokenAt: number | undefined;
           const thinkLlm = llmForPhase(ctx, 'THINK');
           // 思考控制优先走模型侧（2026-12-28）：本轮给适配器设一个只降不升的
@@ -1342,17 +1354,30 @@ export class AgentLoopEngine {
             requestIndex += 1;
             const breakdown = estimateMessageTokenBreakdown(messages);
             const toolSchemaTokens = estimateToolDefinitionTokens(toolsDefs);
+            const intervalSincePrevS = requestTimestamp !== undefined
+              && previousRequestAt !== undefined
+              && previousRequestAt > 0
+              && requestTimestamp >= previousRequestAt
+              ? Math.round(((requestTimestamp - previousRequestAt) / 1000) * 1000) / 1000
+              : undefined;
             const composition: RequestTokenComposition = {
               requestIndex,
+              turn: turnCount,
+              ...(requestTimestamp !== undefined ? { timestamp: requestTimestamp } : {}),
+              ...(intervalSincePrevS !== undefined ? { intervalSincePrevS } : {}),
               systemTokens: breakdown.systemTokens,
               toolSchemaTokens,
               historyTokens: breakdown.historyTokens,
               toolResultTokens: breakdown.toolResultTokens,
               reasoningTokens: breakdown.reasoningTokens,
               estimatedInputTokens: breakdown.totalTokens + toolSchemaTokens,
+              fixedContext: estimateFixedContextTokenBreakdown(messages),
               toolCount: toolsDefs.length,
               messageCount: messages.length,
               ...(requestUsage ? { usage: { ...requestUsage } } : {}),
+              ...(requestUsage && ctx.provider && isPriceKnown(ctx.provider)
+                ? { costUsd: estimateCostUsd(requestUsage, ctx.provider) }
+                : {}),
               outputReasoningChars: reasoningText.length,
               outputReasoningTokens: estimateTextTokens(reasoningText),
             };

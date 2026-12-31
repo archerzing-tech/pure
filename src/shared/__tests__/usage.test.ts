@@ -47,6 +47,22 @@ describe('normalizeTokenUsage', () => {
     });
   });
 
+  it('单独保留 cache creation（阶段 0），不破坏 miss 口径', () => {
+    expect(normalizeTokenUsage({
+      prompt_tokens: 850,
+      completion_tokens: 42,
+      prompt_cache_hit_tokens: 700,
+      prompt_cache_miss_tokens: 150,
+      prompt_cache_creation_tokens: 50,
+    })).toEqual({
+      promptTokens: 850,
+      completionTokens: 42,
+      cacheHitTokens: 700,
+      cacheMissTokens: 150,
+      cacheCreationTokens: 50,
+    });
+  });
+
   it('returns undefined for garbage input', () => {
     expect(normalizeTokenUsage(undefined)).toBeUndefined();
     expect(normalizeTokenUsage(null)).toBeUndefined();
@@ -82,6 +98,19 @@ describe('mergeTokenUsage', () => {
       completionTokens: 30,
       cacheHitTokens: undefined,
       cacheMissTokens: undefined,
+    });
+  });
+
+  it('合并 cacheCreationTokens（有值才写入，未报不造 0）', () => {
+    expect(mergeTokenUsage(
+      { promptTokens: 10, cacheCreationTokens: 4 },
+      { promptTokens: 20, cacheCreationTokens: 6 },
+    )).toEqual({
+      promptTokens: 30,
+      completionTokens: undefined,
+      cacheHitTokens: undefined,
+      cacheMissTokens: undefined,
+      cacheCreationTokens: 10,
     });
   });
 });

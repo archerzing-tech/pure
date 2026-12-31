@@ -213,11 +213,13 @@ describe('8.2 — anthropic prompt-cache breakpoints', () => {
     expect(mapped.prompt_tokens).toBe(850);
     expect(mapped.prompt_cache_hit_tokens).toBe(700);
     expect(mapped.prompt_cache_miss_tokens).toBe(150);
+    expect(mapped.prompt_cache_creation_tokens).toBe(50);
     expect(mapped.completion_tokens).toBe(42);
 
     // Absent fields degrade to zero, never NaN.
     const bare = anthropicUsageToOpenAI({ input_tokens: 10 });
     expect(bare.prompt_cache_hit_tokens).toBe(0);
+    expect(bare.prompt_cache_creation_tokens).toBe(0);
     expect(bare.completion_tokens).toBe(0);
   });
 });

@@ -64,6 +64,7 @@ export function normalizeTokenUsage(raw: unknown): TokenUsage | undefined {
   const promptTokens = num(r.prompt_tokens);
   const completionTokens = num(r.completion_tokens);
   const cacheHitTokens = num(r.prompt_cache_hit_tokens ?? r.prompt_tokens_details?.cached_tokens);
+  const cacheCreationTokens = num(r.prompt_cache_creation_tokens ?? r.cache_creation_input_tokens);
   const cacheMissTokens = num(
     r.prompt_cache_miss_tokens ??
       (promptTokens !== undefined && cacheHitTokens !== undefined
@@ -74,11 +75,19 @@ export function normalizeTokenUsage(raw: unknown): TokenUsage | undefined {
     promptTokens === undefined &&
     completionTokens === undefined &&
     cacheHitTokens === undefined &&
-    cacheMissTokens === undefined
+    cacheMissTokens === undefined &&
+    cacheCreationTokens === undefined
   ) {
     return undefined;
   }
-  return { promptTokens, completionTokens, cacheHitTokens, cacheMissTokens };
+  return {
+    promptTokens,
+    completionTokens,
+    cacheHitTokens,
+    cacheMissTokens,
+    // 条件写入：旧记录/未报读写拆分的端点不凭空多出 0 字段。
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+  };
 }
 
 function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
@@ -92,11 +101,13 @@ export function mergeTokenUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | un
   if (!b) return a;
   // 未上报的字段保持 undefined：若把「没报缓存」累加成 0，端点从不报
   // cached_tokens 时总账会变成「0 命中」，缓存质量与排期会把未知当全 miss。
+  const cacheCreationTokens = sumOptional(a.cacheCreationTokens, b.cacheCreationTokens);
   return {
     promptTokens: sumOptional(a.promptTokens, b.promptTokens),
     completionTokens: sumOptional(a.completionTokens, b.completionTokens),
     cacheHitTokens: sumOptional(a.cacheHitTokens, b.cacheHitTokens),
     cacheMissTokens: sumOptional(a.cacheMissTokens, b.cacheMissTokens),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
   };
 }
 
@@ -117,15 +128,23 @@ export function readDelegationUsage(rawResult: unknown): TokenUsage | undefined 
   const completionTokens = num(source.completionTokens);
   const cacheHitTokens = num(source.cacheHitTokens);
   const cacheMissTokens = num(source.cacheMissTokens);
+  const cacheCreationTokens = num(source.cacheCreationTokens);
   if (
     promptTokens === undefined &&
     completionTokens === undefined &&
     cacheHitTokens === undefined &&
-    cacheMissTokens === undefined
+    cacheMissTokens === undefined &&
+    cacheCreationTokens === undefined
   ) {
     return undefined;
   }
-  return { promptTokens, completionTokens, cacheHitTokens, cacheMissTokens };
+  return {
+    promptTokens,
+    completionTokens,
+    cacheHitTokens,
+    cacheMissTokens,
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+  };
 }
 
 /** Estimated cost in USD for a usage total under a provider's rate card. */

@@ -376,7 +376,10 @@ export function anthropicUsageToOpenAI(usage: unknown): Record<string, number> {
     prompt_tokens: input + cacheRead + cacheWrite,
     completion_tokens: num(u.output_tokens),
     prompt_cache_hit_tokens: cacheRead,
+    // miss 仍包含写入（既有命中率/费用公式按「写入=未命中」计费）；
+    // 单独上报 creation，让阶段 0 能区分读命中与写缓存。
     prompt_cache_miss_tokens: input + cacheWrite,
+    prompt_cache_creation_tokens: cacheWrite,
   };
 }
 function parseAnthropicImageSource(dataUrl: string, mimeType: string): { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } | null {

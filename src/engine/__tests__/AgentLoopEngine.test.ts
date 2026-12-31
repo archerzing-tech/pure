@@ -3472,7 +3472,7 @@ describe('AgentLoopEngine', () => {
             const tc: ToolCall = { id: 'call_comp', index: 0, function: { name: 'read_file', arguments: args } };
             yield { type: 'tool_call_delta', index: 0, name: 'read_file', arguments: args };
             yield { type: 'tool_call', index: 0, id: tc.id, name: 'read_file', arguments: args };
-            yield { type: 'usage', usage: { promptTokens: 500, completionTokens: 10 } };
+            yield { type: 'usage', usage: { promptTokens: 500, completionTokens: 10, cacheHitTokens: 300, cacheMissTokens: 200, cacheCreationTokens: 50 } };
             yield { type: 'done', content: '', toolCalls: [tc] };
             return;
           }
@@ -3486,7 +3486,7 @@ describe('AgentLoopEngine', () => {
     };
     const events = await collect(engine.run(
       { sessionId: 's-req-composition', systemPrompt: 'SYSTEM PROMPT', userPrompt: 'USER ASK', budget: STD_BUDGET },
-      baseCtx({ llm, tools: adapter, toolsDefs: [READ_FILE_TOOL] }),
+      baseCtx({ llm, tools: adapter, toolsDefs: [READ_FILE_TOOL], provider: 'deepseek-openai' }),
     ));
     const comps = events.filter((e) => e.type === 'RequestComposition').map((e) => e.payload);
     expect(comps).toHaveLength(2);
@@ -3495,7 +3495,14 @@ describe('AgentLoopEngine', () => {
     expect(comps[0]!.toolSchemaTokens).toBeGreaterThan(0);
     expect(comps[0]!.toolCount).toBe(1);
     expect(comps[0]!.usage?.promptTokens).toBe(500);
+    expect(comps[0]!.usage?.cacheCreationTokens).toBe(50);
+    expect(comps[0]!.timestamp).toBeGreaterThan(0);
+    expect(comps[0]!.turn).toBe(1);
+    expect(comps[0]!.fixedContext?.estimated).toBe(true);
+    expect(comps[0]!.fixedContext?.systemCore).toBe(comps[0]!.systemTokens);
+    expect(comps[0]!.costUsd).toBeGreaterThan(0);
     expect(comps[1]!.requestIndex).toBe(2);
+    expect(comps[1]!.intervalSincePrevS).toBeGreaterThanOrEqual(0);
     expect(comps[1]!.toolResultTokens).toBeGreaterThan(0);
     expect(comps[1]!.outputReasoningChars).toBe(200);
     expect(comps[1]!.outputReasoningTokens).toBeGreaterThan(0);

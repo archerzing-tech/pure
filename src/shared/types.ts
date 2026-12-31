@@ -213,23 +213,59 @@ export interface TokenUsage {
   completionTokens?: number;
   /** Prompt tokens served from the provider's context cache (DeepSeek `prompt_cache_hit_tokens`). */
   cacheHitTokens?: number;
-  /** Prompt tokens that missed the cache (DeepSeek `prompt_cache_miss_tokens`). */
+  /** Prompt tokens that missed the cache (DeepSeek `prompt_cache_miss_tokens`).
+   *  阶段 0 口径：缓存写入（Anthropic `cache_creation_input_tokens`）计入
+   *  miss，同时单独落在 cacheCreationTokens 里作为子集，避免破坏既有
+   *  命中率/费用公式。 */
   cacheMissTokens?: number;
+  /** Prompt tokens written into the provider cache on this request
+   *  (Anthropic `cache_creation_input_tokens`). Subset of cacheMissTokens;
+   *  absent when the provider does not report a read/write split. */
+  cacheCreationTokens?: number;
+}
+
+/** 阶段 0 固定上下文分段估算（CJK-aware estimator，非 provider 实报）。
+ *  分段互斥且来自实际发出的 messages：system 取 system 角色消息；其余五类
+ *  从 user 消息里的注入块/任务上下文解析。总量与缓存读写以 usage 为准。 */
+export interface FixedContextTokenBreakdown {
+  /** system 角色消息（静态核心 + 尾区）。 */
+  systemCore: number;
+  /** `<project_conventions>` 块。 */
+  conventions: number;
+  /** 机器环境事实（静态环境行）。 */
+  environment: number;
+  /** `<session_memory>` / `<chat_memory>` 首轮注入块。 */
+  memory: number;
+  /** `<adaptive_context>` 策略块。 */
+  adaptive: number;
+  /** `<task_context>` 里扣除已归类块后的剩余任务上下文。 */
+  taskContext: number;
+  /** 分段均来自估算器；下游展示必须标明估计，不得冒充 provider usage。 */
+  estimated: true;
 }
 
 /** 单发请求 token 构成（输入估算 + 实际用量 + 思考输出估算）。 */
 export interface RequestTokenComposition {
   /** 本 run 第几发 THINK 请求（从 1 起）。 */
   requestIndex: number;
+  /** 本 run 的轮次序号（与 RequestComposition 同时落盘，便于按任务/轮次关联）。 */
+  turn?: number;
+  /** 请求发出时刻（Date.now 毫秒），用于跨轮次统计间隔。 */
+  timestamp?: number;
+  /** 距上一发请求的秒数（同引擎/同宿主相邻请求）；缺前值时缺席。 */
+  intervalSincePrevS?: number;
   systemTokens: number;
   toolSchemaTokens: number;
   historyTokens: number;
   toolResultTokens: number;
   reasoningTokens: number;
   estimatedInputTokens: number;
+  fixedContext?: FixedContextTokenBreakdown;
   toolCount: number;
   messageCount: number;
   usage?: TokenUsage;
+  /** 该发估算费用（USD），仅在 provider 有公开价目时写入。 */
+  costUsd?: number;
   outputReasoningChars?: number;
   outputReasoningTokens?: number;
 }
@@ -583,6 +619,11 @@ export interface EngineContext {
   userRequestText?: string;
   verifier?: { evaluate(params: { output: string; context: Message[] }): Promise<{ passed: boolean; feedback?: string; evidence?: VerificationEvidence[] }> };
   budget: BudgetConfig;
+  /** 阶段 0 观测：provider id 用于逐请求费用估算（未知供应商不写 costUsd）。 */
+  provider?: string;
+  /** 阶段 0 观测：上一发请求的发出时刻（毫秒）。宿主跨引擎实例续传，
+   *  让新回合第一发的 intervalSincePrevS 仍有前值；缺省按无前值处理。 */
+  previousRequestAt?: number;
   signal?: AbortSignal;
   hooks?: HookRouter;
   /** User hooks (hooks.json) run around tool calls — see userHookRunner.ts.
