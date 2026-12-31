@@ -4,9 +4,11 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
-## Unreleased
+## v4.15.11
 
 **联网检索效率改造批次 1：结构化快路、live 工具面与失败噪音收口**
+
+本版同时包含未单独打 tag 的 v4.15.10 验证脚本、工作区约定与交接卡修正。
 
 - **天气结构化快路可用**：`extractLocation` 清洗日期、未来 N 天/一周、实时/走势与口语问法，英文保留多词地名；地点归一全角标点、国家后缀并把 `xian` 映射为 `Xi'an`，geocode 多候选按名称精确匹配再取人口最大，提取失败回退默认城市。天气结果扩到 7 天逐日，缓存按归一城市 + 天数命中，真机「今天天气如何 → 未来 7 天走势」第二问零网络命中。
 - **live 档真正拿到联网工具**：`filterToolsForProfile` 为 live 档补回 deferred 的 `researcher_web` / `researcher_docs` / `web_public_api`，追加在常驻工具之后保持稳定顺序。
