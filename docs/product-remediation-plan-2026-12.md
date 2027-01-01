@@ -204,4 +204,5 @@
 ### 验收（已验证）
 - 真实端点（WorkBuddy / hy4.1-flash-free，`max_tokens=800`）截断时 `done.truncated=true`，参数仍为不完整 JSON。
 - 单测覆盖：JS 适配器 `truncated` 透传、写工具拒绝非法/空参数且不产生 `undefined` 文件、救援保留 `append`/`overwrite`。
-- CLI 端到端待下一次真实截断任务复验。
+- CLI 端到端复验（2027-01-01，源码 CLI 与 `/Applications/pure.app` 内置 `pure-cli`，临时 `HOME`、`outputReserveTokens=250`、WorkBuddy / hy4.1-flash-free）：截断时不再出现 `undefined` 文件。参数 JSON 不完整的那次 `write_file: ✗` 未执行写盘；能救回前半段的那次 `write_file: ✗` 并写明「salvage-write succeeded，前 226 字符已写入，剩余未生成」，`notes.txt` 为 654 字节残段而非整文件误报成功。
+- GUI 复验（2027-01-01，`PURE_DEPLOY_LOCAL=1 bun run build:gui:mac` 重建替换 `/Applications/pure.app`，binary 与 bundle 内一致，重启后 PID 96009）：`bun run smoke:gui-write` 通过，`fileWritten=true`（8363 字符）、`toolCard=true`、`noDialectLeak=true`、`noteLabelSeen=true`。
