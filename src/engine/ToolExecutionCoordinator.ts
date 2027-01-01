@@ -1,5 +1,5 @@
 import type { EngineContext, ToolCall, ToolResult } from '../shared/types';
-import { safeParseArgs } from '../shared/format';
+import { parseToolArgsStrict, safeParseArgs } from '../shared/format';
 import { isPauseAbort, PAUSE_TOOL_GRACE_MS, PAUSE_ABORT_REASON } from '../shared/pauseSignal';
 import { branchOutcomeOf } from '../shared/branchOutcome';
 import { sharedFileLockManager } from './FileLockManager';
@@ -380,20 +380,17 @@ export class ToolExecutionCoordinator {
     budget: ToolExecutionBudget,
     write: boolean,
   ): Promise<ExecutedToolResult> {
-    let path = '';
-    let args: Record<string, unknown> = {};
-    try {
-      args = safeParseArgs(call.function.arguments);
-      path = typeof args.path === 'string' ? args.path : '';
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+    const parsed = parseToolArgsStrict(call.function.arguments);
+    if (parsed.error) {
       return {
         toolName: call.function.name,
-        result: { id: call.id, toolName: call.function.name, error: message || 'invalid tool arguments', success: false, duration: 0 },
+        result: { id: call.id, toolName: call.function.name, error: parsed.error, success: false, duration: 0 },
         duration: 0,
         toolCallId: call.id,
       };
     }
+    const args = parsed.args;
+    const path = typeof args.path === 'string' ? args.path : '';
     // User hooks (hooks.json), on_pre_tool: exit code 2 vetoes the call
     // deterministically; every other exit is non-blocking. Skipped when no
     // runner is wired (renderer before the Tauri bridge lands).

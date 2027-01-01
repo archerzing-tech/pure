@@ -26,7 +26,7 @@ import { mcpRegistrySearchUrl, parseMcpRegistryPayload, communityMcpCandidates, 
 import { fetchSkillBody, searchHubSkills, splitSkillMarkdown, sanitizeSkillName, normalizeHubRepo } from './skillHub';
 import { filterResearchSources, isOfficialDocumentationSource, makeResearchPayload, parseWebSearchText, type ResearchSource } from '../shared/research';
 export { filterResearchSources } from '../shared/research';
-import { formatBytes, formatCommandError, safeParseArgs } from '../shared/format';
+import { formatBytes, formatCommandError, parseToolArgsStrict } from '../shared/format';
 import { loadConfig } from './config';
 import { promptBudgetLiveLine } from '../shared/providers';
 import { cacheQualityLiveLine } from '../shared/endpointCacheQuality';
@@ -1437,7 +1437,11 @@ export class TauriToolAdapter implements ToolAdapter {
     }
 
     const start = Date.now();
-    const args = safeParseArgs(toolCall.function.arguments);
+    const parsedArgs = parseToolArgsStrict(toolCall.function.arguments);
+    if (parsedArgs.error) {
+      return { id: toolCall.id, toolName: toolCall.function.name, error: parsedArgs.error, success: false, duration: Date.now() - start };
+    }
+    const args = parsedArgs.args;
     const name = toolCall.function.name;
     const ws = this.workspace;
 
@@ -1783,8 +1787,14 @@ export class TauriToolAdapter implements ToolAdapter {
           return { id: toolCall.id, toolName: name, result: content, success: true, duration: Date.now() - start };
         }
         case 'write_file': {
-          const path = String(args.path ?? '');
-          const content = String(args.content ?? '');
+          const path = typeof args.path === 'string' ? args.path : '';
+          const content = typeof args.content === 'string' ? args.content : '';
+          if (!path.trim()) {
+            return { id: toolCall.id, toolName: name, error: 'write_file requires a non-empty string "path" argument.', success: false, duration: Date.now() - start };
+          }
+          if (typeof args.content !== 'string') {
+            return { id: toolCall.id, toolName: name, error: 'write_file requires a string "content" argument.', success: false, duration: Date.now() - start };
+          }
           const append = args.append === true;
           const batch = await this.captureWriteBatch('write_file', [path]);
           // 局部改动硬闸：读前门只挡「没读过」，overwrite:true 能绕过它，然后照样

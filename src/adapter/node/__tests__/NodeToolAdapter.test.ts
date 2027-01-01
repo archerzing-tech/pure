@@ -374,6 +374,29 @@ describe('NodeToolAdapter write_file 局部改动硬闸', () => {
     expect((await adapter.execute(write('ZZZ'.repeat(5000), { overwrite: true }))).success).toBe(true);
     expect((await adapter.execute(write('\nappended', { append: true }))).success).toBe(true);
   });
+
+  it('rejects truncated/malformed arguments without writing an undefined file', async () => {
+    const result = await adapter.execute({
+      id: 'write-truncated',
+      index: 0,
+      function: { name: 'write_file', arguments: '{"path": "notes.txt", "content": "hello' },
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid tool arguments JSON');
+    expect(existsSync(join(workspace, 'undefined'))).toBe(false);
+    expect(existsSync(join(workspace, 'notes.txt'))).toBe(false);
+  });
+
+  it('rejects empty-object write_file arguments instead of stringifying undefined', async () => {
+    const result = await adapter.execute({
+      id: 'write-empty',
+      index: 0,
+      function: { name: 'write_file', arguments: '{}' },
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('requires a non-empty string "path"');
+    expect(existsSync(join(workspace, 'undefined'))).toBe(false);
+  });
 });
 
 describe('NodeToolAdapter list_files', () => {

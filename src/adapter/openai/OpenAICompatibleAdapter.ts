@@ -136,10 +136,15 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
     // Billing usage arrives on the FINAL stream chunk (choices may be empty,
     // so capture it before the `!delta` skip below).
     let rawUsage: unknown;
+    // OpenAI wire marks output-limit cuts with finish_reason=length. Forward
+    // it so the engine can tell a truncated tool call from malformed JSON.
+    let truncated = false;
 
     for await (const chunk of stream) {
       if (chunk.usage) rawUsage = chunk.usage;
-      const delta = chunk.choices[0]?.delta;
+      const choice = chunk.choices?.[0];
+      if (choice?.finish_reason === 'length') truncated = true;
+      const delta = choice?.delta;
       if (!delta) continue;
 
       if (delta.content) {
@@ -193,7 +198,7 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
 
     const usage: TokenUsage | undefined = normalizeTokenUsage(rawUsage);
     if (usage) yield { type: 'usage', usage };
-    yield { type: 'done', content, toolCalls };
+    yield { type: 'done', content, toolCalls, ...(truncated ? { truncated: true } : {}) };
   }
 
   async complete(

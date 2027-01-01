@@ -180,7 +180,7 @@
 
 ---
 
-## 五、写入截断问题记录（2026-12-31，调查，未修复）
+## 五、写入截断问题记录（2026-12-31，已修复）
 
 ### 问题现象
 - pure 做代码修正时，`write_file` 多次被截断；截断后的参数非法 JSON，但工具仍返回 `✓`，并写出名为 `undefined`、内容 `undefined` 的文件；请求的目标文件未写入，模型反复重试。
@@ -195,12 +195,13 @@
 - 真实端点（127.0.0.1:18491，WorkBuddy / hy4.1-flash-free），`max_tokens=800`：上游 `finish_reason=length`，参数 JSON 解析失败；JS 适配器 `done` 无 `truncated`。
 - 真实 CLI（临时 `HOME`、`outputReserveTokens=250`）：19 次 `write_file: ✓`，工作区没有 `notes.txt`，只多出 `undefined` 文件（内容 `undefined`）。
 
-### 修复方案（待实现）
+### 修复方案（已实现，2026-12-31）
 1. JS 适配器捕获 `finish_reason=length`（Anthropic 为 `stop_reason=max_tokens`），在 `done` 块带 `truncated: true`。
-2. `write_file` / `handleWriteFile` 拒绝缺失或非字符串的 `path`/`content`，不能把空参数写成 `undefined` 文件；`safeParseArgs` 的 `{}` 兜底不能在写工具上静默放行。
+2. 新增 `parseToolArgsStrict`：执行路径（ToolExecutionCoordinator / NodeToolAdapter / TauriToolAdapter）遇到非法 JSON 在调用工具前直接失败；`handleWriteFile` 与 Tauri `write_file` 拒绝缺失或非字符串的 `path`/`content`，不能把空参数写成 `undefined` 文件。
 3. 截断救援保留 `append` / `overwrite` 标记，避免续写截断反把文件覆盖成残段。
-4. 可选：对推理/写入预算做更明确的分档，减少大文件一次写入被截断的概率。
+4. 推理/写入预算分档留作后续可选优化。
 
-### 验收（待做）
-- 截断场景下 CLI 不再写 `undefined` 文件，工具返回截断错误，并触发救援链路。
-- 跨层测试：适配器 `truncated` 透传、写工具缺字段拒绝、救援保留 `append`。
+### 验收（已验证）
+- 真实端点（WorkBuddy / hy4.1-flash-free，`max_tokens=800`）截断时 `done.truncated=true`，参数仍为不完整 JSON。
+- 单测覆盖：JS 适配器 `truncated` 透传、写工具拒绝非法/空参数且不产生 `undefined` 文件、救援保留 `append`/`overwrite`。
+- CLI 端到端待下一次真实截断任务复验。

@@ -202,3 +202,47 @@ describe('OpenAICompatibleAdapter param-rejection heal', () => {
     expect(calls).toBe(1);
   });
 });
+
+describe('OpenAICompatibleAdapter stream truncation signal', () => {
+  const MSGS: Message[] = [{ role: 'user', content: 'write a file' }];
+  const TOOLS: ToolDefinition[] = [];
+
+  function mockStream(chunks: unknown[]): OpenAICompatibleAdapter {
+    const adapter = new OpenAICompatibleAdapter({ baseURL: 'https://x.local/v1', apiKey: 'sk', model: 'm' });
+    (adapter as unknown as { client: unknown }).client = {
+      chat: {
+        completions: {
+          create: async () => (async function* () { for (const c of chunks) yield c; })(),
+        },
+      },
+    };
+    return adapter;
+  }
+
+  async function drain(adapter: OpenAICompatibleAdapter) {
+    const out = [];
+    for await (const c of adapter.stream(MSGS, TOOLS)) out.push(c);
+    return out;
+  }
+
+  it('marks done.truncated when finish_reason=length cuts a tool call mid-JSON', async () => {
+    const adapter = mockStream([
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write_file', arguments: '{"path":"a.txt","content":"hi' } }] } }] },
+      { choices: [{ delta: {}, finish_reason: 'length' }] },
+    ]);
+    const chunks = await drain(adapter);
+    const done = chunks.find((c) => c.type === 'done') as { type: 'done'; truncated?: boolean; toolCalls: Array<{ function: { arguments: string } }> };
+    expect(done.truncated).toBe(true);
+    expect(() => JSON.parse(done.toolCalls[0].function.arguments)).toThrow();
+  });
+
+  it('leaves done.truncated unset on a normal stop', async () => {
+    const adapter = mockStream([
+      { choices: [{ delta: { content: 'ok' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    ]);
+    const chunks = await drain(adapter);
+    const done = chunks.find((c) => c.type === 'done') as { type: 'done'; truncated?: boolean };
+    expect(done.truncated).toBeUndefined();
+  });
+});

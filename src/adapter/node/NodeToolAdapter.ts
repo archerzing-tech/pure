@@ -22,7 +22,7 @@ import { runAppRuntimeProbeTool, runDesktopUiMapTool } from '../../tools/impl/ap
 import { runAppCopyTool, runAppRollbackTool, runAppVerifyTool } from '../../tools/impl/appExtend';
 import { readDevToolsPort } from '../../channels/rasterize/headlessChrome';
 import type { ArgvRunOptions, ArgvRunResult, ArtifactKind, ChromeLaunch } from '../../tools/runtime';
-import { formatCommandError, isBenignNoMatchExit, safeParseArgs } from '../../shared/format';
+import { formatCommandError, isBenignNoMatchExit, parseToolArgsStrict } from '../../shared/format';
 import { cacheQualityLiveLine } from '../../shared/endpointCacheQuality';
 import { condenseToolBody, type SummarizeForExtract } from '../../shared/webExtract';
 import { recordNetOutcome, unblockAttemptsBeforeMirror, directLatencyEmaOf } from '../../shared/netRoute';
@@ -200,7 +200,13 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
 
   async execute(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
     const start = Date.now();
-    const args = safeParseArgs(toolCall.function.arguments);
+    // 非法/被截断的参数必须在执行前拒绝：safeParseArgs 的 {} 兜底会让
+    // write_file 把空参数写成 undefined 文件并回报成功。
+    const parsed = parseToolArgsStrict(toolCall.function.arguments);
+    if (parsed.error) {
+      return { id: toolCall.id, toolName: toolCall.function.name, error: parsed.error, success: false, duration: Date.now() - start };
+    }
+    const args = parsed.args;
 
     try {
       switch (toolCall.function.name) {

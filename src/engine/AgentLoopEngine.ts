@@ -309,7 +309,7 @@ function parsesAsJson(raw: string): boolean {
  * 完整解码合法的）。content < 50 字符不值一次写盘，交回隔离口径。
  * 导出仅供测试。
  */
-export function salvageTruncatedWriteArgs(raw: string): { path: string; content: string } | null {
+export function salvageTruncatedWriteArgs(raw: string): { path: string; content: string; append?: boolean; overwrite?: boolean } | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('{')) return null;
   // 截断点挂在转义符上（content 以 \ 结尾）时先剥孤悬反斜杠再补闭合。
@@ -320,11 +320,16 @@ export function salvageTruncatedWriteArgs(raw: string): { path: string; content:
   }
   for (const candidate of candidates) {
     try {
-      const parsed = JSON.parse(candidate) as { path?: unknown; content?: unknown };
+      const parsed = JSON.parse(candidate) as { path?: unknown; content?: unknown; append?: unknown; overwrite?: unknown };
       const path = typeof parsed.path === 'string' ? parsed.path.trim() : '';
       const content = typeof parsed.content === 'string' ? parsed.content : '';
       if (!path || content.length < 50) return null;
-      return { path, content };
+      return {
+        path,
+        content,
+        ...(parsed.append === true ? { append: true } : {}),
+        ...(parsed.overwrite === true ? { overwrite: true } : {}),
+      };
     } catch {
       // 下一个闭合候选
     }
@@ -2131,7 +2136,17 @@ export class AgentLoopEngine {
               const salvageCall: typeof call = {
                 id: call.id,
                 index: call.index,
-                function: { name: 'write_file', arguments: JSON.stringify({ path: salvaged.path, content: salvaged.content }) },
+                function: {
+                  name: 'write_file',
+                  // 续写被截断时必须保住 append/overwrite——否则救援会把残段
+                  // 当整文件写盘，覆盖前面已落盘的内容。
+                  arguments: JSON.stringify({
+                    path: salvaged.path,
+                    content: salvaged.content,
+                    ...(salvaged.append ? { append: true } : {}),
+                    ...(salvaged.overwrite ? { overwrite: true } : {}),
+                  }),
+                },
               };
               let salvageNote = '';
               let salvageOk = false;
@@ -2144,7 +2159,7 @@ export class AgentLoopEngine {
                 salvageNote = typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result);
               }
               const cutText = salvageOk
-                ? `This write was cut off by the model output-token limit — salvage-write succeeded: the first ${salvaged.content.length} chars were written to ${salvaged.path} (${salvageNote}). The REMAINDER was never generated. Continue the file with write_file append:true (write exactly the missing rest, do not repeat the saved part), or re-emit write_file with the complete content to replace it.`
+                ? `This write was cut off by the model output-token limit — salvage-write succeeded: the first ${salvaged.content.length} chars were ${salvaged.append ? 'appended to' : 'written to'} ${salvaged.path} (${salvageNote}). The REMAINDER was never generated. Continue the file with write_file append:true (write exactly the missing rest, do not repeat the saved part), or re-emit write_file with the complete content to replace it.`
                 : `This tool call was cut off by the model output-token limit and the partial content could not be salvaged safely (it was NOT executed). Split the work into smaller calls — write the first chunk with write_file, then append the rest with append:true (part 2, part 3, …) — or reduce the payload size and retry.`;
               const cut: ExecutedToolResult = {
                 toolCallId: call.id,

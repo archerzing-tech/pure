@@ -234,3 +234,52 @@ describe('DeepSeekAnthropicAdapter keyless construction (本地无 key)', () => 
     expect(() => new DeepSeekAnthropicAdapter({})).not.toThrow();
   });
 });
+
+describe('DeepSeekAnthropicAdapter stream truncation signal', () => {
+  function mockStream(events: unknown[]): DeepSeekAnthropicAdapter {
+    const adapter = new DeepSeekAnthropicAdapter({ apiKey: 'sk', model: 'm' });
+    (adapter as unknown as { client: unknown }).client = {
+      messages: {
+        stream: () => Object.assign(
+          (async function* () { for (const e of events) yield e; })(),
+          { controller: { abort() {} } },
+        ),
+      },
+    };
+    return adapter;
+  }
+
+  async function drain(adapter: DeepSeekAnthropicAdapter) {
+    const out = [];
+    for await (const c of adapter.stream([{ role: 'user', content: 'write a file' }], [])) out.push(c);
+    return out;
+  }
+
+  const partialToolEvents = [
+    { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'c1', name: 'write_file' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt","content":"hi' } },
+    { type: 'content_block_stop', index: 0 },
+  ];
+
+  it('marks done.truncated when stop_reason=max_tokens cuts a tool call', async () => {
+    const adapter = mockStream([
+      ...partialToolEvents,
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 20 } },
+    ]);
+    const chunks = await drain(adapter);
+    const done = chunks.find((c) => c.type === 'done') as { type: 'done'; truncated?: boolean; toolCalls: Array<{ function: { arguments: string } }> };
+    expect(done.truncated).toBe(true);
+    expect(() => JSON.parse(done.toolCalls[0].function.arguments)).toThrow();
+  });
+
+  it('leaves done.truncated unset on end_turn', async () => {
+    const adapter = mockStream([
+      ...partialToolEvents,
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 20 } },
+    ]);
+    const chunks = await drain(adapter);
+    const done = chunks.find((c) => c.type === 'done') as { type: 'done'; truncated?: boolean };
+    expect(done.truncated).toBeUndefined();
+  });
+});

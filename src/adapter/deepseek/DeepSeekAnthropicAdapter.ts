@@ -108,6 +108,8 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
     // so per-session cost and cache-hit rate work for this protocol too.
     let startUsage: Record<string, unknown> | undefined;
     let usageEmitted = false;
+    // Anthropic wire marks output-limit cuts with stop_reason=max_tokens.
+    let truncated = false;
 
     for await (const event of stream) {
       switch (event.type) {
@@ -116,6 +118,9 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
           break;
         }
         case 'message_delta': {
+          if ((event.delta as { stop_reason?: string | null } | undefined)?.stop_reason === 'max_tokens') {
+            truncated = true;
+          }
           if (!usageEmitted && event.usage) {
             usageEmitted = true;
             const merged = { ...(startUsage ?? {}), output_tokens: event.usage.output_tokens };
@@ -205,6 +210,7 @@ export class DeepSeekAnthropicAdapter implements LLMAdapter {
       content,
       toolCalls,
       ...(collectedThinking.length > 0 ? { thinkingBlocks: collectedThinking } : {}),
+      ...(truncated ? { truncated: true } : {}),
     };
   }
 

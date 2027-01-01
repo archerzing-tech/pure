@@ -314,9 +314,12 @@ export function readDirectoryListing(ctx: NodeToolContext, path: string, display
 }
 
 export async function handleWriteFile(ctx: NodeToolContext, args: Record<string, unknown>, start: number): Promise<ToolResult> {
-  const pathArg = String(args.path);
+  // 缺字段不能 String(undefined) 后写成名为 undefined 的文件并回报成功。
+  const pathArg = typeof args.path === 'string' ? args.path : '';
+  const content = typeof args.content === 'string' ? args.content : '';
+  if (!pathArg.trim()) return ctx.fail(null, start, 'write_file requires a non-empty string "path" argument.');
+  if (typeof args.content !== 'string') return ctx.fail(null, start, 'write_file requires a string "content" argument.');
   const path = await ctx.resolve(pathArg);
-  const content = String(args.content);
   const append = args.append === true;
   // 读前门（2026-11-22）：覆写一个本会话没读过的已有文件，会静默丢掉模型
   // 从未见过的内容（配置、导出、测试）。新建、追加、显式 overwrite:true 不

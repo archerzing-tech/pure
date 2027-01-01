@@ -5813,4 +5813,12 @@ describe('salvageTruncatedWriteArgs', () => {
   it('returns null for non-object raw', () => {
     expect(salvageTruncatedWriteArgs('not json at all')).toBeNull();
   });
+
+  it('preserves append/overwrite flags present before the cut', () => {
+    const pad = 'x'.repeat(80);
+    const appendRaw = '{"path":"out.txt","append":true,"content":"' + pad + '\\nstill-writing';
+    expect(salvageTruncatedWriteArgs(appendRaw)).toMatchObject({ path: 'out.txt', append: true });
+    const overwriteRaw = '{"path":"out.txt","overwrite":true,"content":"' + pad + '\\nstill-writing';
+    expect(salvageTruncatedWriteArgs(overwriteRaw)).toMatchObject({ path: 'out.txt', overwrite: true });
+  });
 });

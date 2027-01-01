@@ -19,6 +19,28 @@ export function safeParseArgs(raw: string, onError?: (raw: string) => void): Rec
   }
 }
 
+/** Strict variant for tool EXECUTION paths: malformed/incomplete arguments must
+ * fail the call instead of silently running the tool with `{}` (a truncated
+ * write_file used to turn into writing a file named "undefined"). Empty
+ * arguments still mean a no-arg call. */
+export function parseToolArgsStrict(raw: string): { args: Record<string, unknown>; error?: string } {
+  const text = (raw ?? '').trim();
+  if (text === '') return { args: {} };
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { args: {}, error: 'Invalid tool arguments: expected a JSON object.' };
+    }
+    return { args: parsed as Record<string, unknown> };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      args: {},
+      error: `Invalid tool arguments JSON (arguments were incomplete or malformed): ${message}. The tool was NOT executed.`,
+    };
+  }
+}
+
 /** Build the error message for a failed command (non-zero exit code). */
 export function formatCommandError(exitCode: number, output: string): string {
   const tail = output.trim() ? `:\n${output.trim()}` : '';
