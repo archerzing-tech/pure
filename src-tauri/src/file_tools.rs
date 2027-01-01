@@ -280,6 +280,18 @@ pub(crate) fn read_file_impl(
     // 默认关：内部调用方（撤销快照 / artifact 预览 / overlay 守卫）用 read_file
     // 取原始正文，带行号会把 gutter 写回磁盘。只有模型面向的适配器会传 true。
     let numbered = line_numbers.unwrap_or(false);
+    // 倒置范围（startLine > endLine）不能静默返回空片：与 TS 侧同口径报错
+    // （2027-01-01 游戏实测 startLine=50,endLine=40）。
+    if outline != Some(true) {
+        if let (Some(s), Some(e)) = (start_line, end_line) {
+            if s > e {
+                return Err(format!(
+                    "read_file: invalid range startLine={} > endLine={} — both are 1-indexed and endLine must be >= startLine.",
+                    s, e
+                ));
+            }
+        }
+    }
     let full = resolve(&workspace, &path)?;
     let meta = fs::metadata(&full).map_err(|e| {
         // 后台日志的引用悬空：路径随工具结果写进对话记录成为永久引用，文件却
@@ -537,6 +549,18 @@ pub(crate) fn read_file_cached_impl(
     line_numbers: Option<bool>,
 ) -> Result<ReadFileCachedResult, String> {
     let numbered = line_numbers.unwrap_or(false);
+    // 倒置范围（startLine > endLine）不能静默返回空片：与 TS 侧同口径报错
+    // （2027-01-01 游戏实测 startLine=50,endLine=40）。
+    if outline != Some(true) {
+        if let (Some(s), Some(e)) = (start_line, end_line) {
+            if s > e {
+                return Err(format!(
+                    "read_file: invalid range startLine={} > endLine={} — both are 1-indexed and endLine must be >= startLine.",
+                    s, e
+                ));
+            }
+        }
+    }
     let full = resolve(&workspace, &path)?;
     let meta = fs::metadata(&full).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound && is_background_log_path(&path) {

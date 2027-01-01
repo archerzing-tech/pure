@@ -859,6 +859,12 @@ describe('NodeToolAdapter read_file head-default（刀 D1）', () => {
     expect(String(r.result)).not.toContain('read_file：');
   });
 
+  it('rejects an inverted range instead of returning an empty slice（2027-01-01 游戏实测）', async () => {
+    const r = await read({ path: 'big.txt', startLine: 50, endLine: 40 });
+    expect(r.success).toBe(false);
+    expect(String(r.error ?? r.result)).toContain('startLine=50 > endLine=40');
+  });
+
   it('stops the head at the char budget by whole lines, never mid-line', async () => {
     // 每行 8000 字符：第 4 行会撞上 32000 预算 → 只取前 3 行（按行整体取）。
     const fat = Array.from({ length: 10 }, (_, i) => `f${i}-${'a'.repeat(8000)}`).join('\n');

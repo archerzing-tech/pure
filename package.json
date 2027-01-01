@@ -1,6 +1,6 @@
 {
   "name": "pure",
-  "version": "4.15.12",
+  "version": "4.15.13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -34,6 +34,7 @@
     "verify:delegation-accounting": "bun run scripts/verify-delegation-accounting.ts",
     "verify:app-extension": "bun run scripts/verify-app-extension.ts",
     "verify:app-deep": "bun run scripts/verify-app-deep.ts",
+    "verify:game-audit-fixes": "bun run scripts/verify-game-audit-fixes.ts",
     "verify:app-managed": "bun run scripts/verify-app-managed.ts",
     "eval:baseline": "bun run scripts/run-evals.ts",
     "eval:sanity": "bun run scripts/run-evals.ts --sanity",

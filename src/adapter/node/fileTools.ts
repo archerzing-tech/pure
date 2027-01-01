@@ -119,6 +119,12 @@ export async function handleReadFile(ctx: NodeToolContext, args: Record<string, 
   const rangeStart = typeof args.startLine === 'number' ? Math.max(1, args.startLine) : null;
   const rangeEnd = typeof args.endLine === 'number' ? Math.max(1, args.endLine) : null;
 
+  // 倒置范围（startLine > endLine）不能静默返回空片：模型拿到空结果会浪费一次
+  // 调用并再次重读（2027-01-01 游戏实测 startLine=50,endLine=40）。
+  if (args.outline !== true && rangeStart !== null && rangeEnd !== null && rangeStart > rangeEnd) {
+    return ctx.fail(null, start, `read_file: invalid range startLine=${rangeStart} > endLine=${rangeEnd} — both are 1-indexed and endLine must be >= startLine.`);
+  }
+
   let text: string;
   if (cachedText !== undefined) {
     text = cachedText || '(empty file)';

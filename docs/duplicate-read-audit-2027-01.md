@@ -132,7 +132,8 @@
 ### 5.2 真机验证与待复核
 
 - **CLI 真机（2027-01-01）**：临时 HOME + 工作区（`a.txt` 已存在），`bun run cli --workspace … --provider WorkBuddy --model hy4.1-flash-free -p "依次读 a.txt → 写 b.txt → 再读 a.txt"`：三次工具调用顺序执行，`b.txt` 成功创建，第二次 `read_file a.txt` 显示 `0ms` 并带 `⟳ 同参复用：这份内容本回合刚读过、工作区没再变，没有重读`，输出 `完成`（8.4s）。
-- **桌面端（2027-01-01）**：`PURE_DEPLOY_LOCAL=1 bun run build:gui:mac` 构建成功并替换 `/Applications/pure.app`；`bun run smoke:gui-write --timeout=240000 --settle-wait=45000` 通过（`ok:true`、`fileWritten:true`、10335 chars、toolCard/artifact/noDialectLeak/noteLabelSeen 均 true）。Rust 侧重复读缓存行为由 `read_file_cache_tests` 与 JS 对照测试覆盖；未单独跑一次「GUI 对话内重复读同一文件」的界面级验证。
+- **桌面端（2027-01-01）**：`PURE_DEPLOY_LOCAL=1 bun run build:gui:mac` 构建成功并替换 `/Applications/pure.app`；`bun run smoke:gui-write --timeout=240000 --settle-wait=45000` 通过（`ok:true`、`fileWritten:true`、10335 chars、toolCard/artifact/noDialectLeak/noteLabelSeen 均 true）。
+- **桌面端整机复验（2027-01-01，重启后运行二进制与安装包哈希一致）**：`smoke:gui-write` 再次通过（`fileWritten:true`、7789 chars，各界面检查项均 true）；界面级重复读验证通过：真机 GUI 新对话按「读 `tmp/gui-repeat/a.txt` → 写 `tmp/gui-repeat/b.txt` → 再读 `a.txt`」执行，`b.txt` 落盘内容 `done`，工具卡出现「同参复用」，无方言泄漏（见 `tmp/gui-repeat-read.log` 与 `tmp/gui-repeat/repeat-final.png`）。Rust 侧重复读缓存行为另由 `read_file_cache_tests` 与 JS 对照测试覆盖。
 - 10 次真实会话文本同参重读尚未逐条回放（需要旧会话目录与回放脚本；修复侧缓存已能覆盖无关写入/命令导致的失效，参数形态不同者仍需回放时逐条注明）。
 
 ### 5.3 原验收清单（保留对照）

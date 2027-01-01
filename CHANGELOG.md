@@ -4,6 +4,17 @@ All notable changes to **Pure**. Each release's section is shown as the GitHub
 release summary when publishing (see `.github/workflows/release.yml`).
 v3.3.5 – v3.3.14 的逐版明细见 git tag 历史；本文件自 v3.3.15 起按产品线补齐。
 
+## v4.15.13
+
+**CLI 非交互验证授权、验证脚本周转与 `read_file` 行范围校验**
+
+- **非交互模式可跑工作区验证脚本**：非交互授权补上工作区自建验证脚本（`python3 verify.py`、`node tests/verify.mjs`、`python3 evidence/verify.py baseline`，含工作区内绝对路径），支持 `cd <工作区>` 前缀、`for` 验证循环、`node --check` 语法检查、只读探路命令（`node -v && pwd`、`git status` 等）与写入 `/tmp` 的验证输出重定向；绝对路径、`..`、内联代码（`-c/-e`）、命令替换与其它写盘仍拒绝。
+- **验证脚本编辑限额修正**：验证脚本首次创建不占配额（同一产品状态下最多新建 3 个脚本文件），产品文件成功改写后重置脚本编辑配额，单轮改写上限由 3 提到 8；不再把「改产品 → 补断言 → 改产品 → 修断言」或修一轮 harness 错堵死，只反复改测试不动产品的循环仍会被拦。
+- **`read_file` 倒置行范围报错**：`startLine > endLine` 不再静默返回空内容；Node 与 Rust 两侧同步返回明确错误，提示两者均为 1 起始且 `endLine` 必须不小于 `startLine`。
+- **回归案例**：新增 `verify:game-audit-fixes` live 案例，在空工作区跑「游戏 + 3 轮单点优化」，校验非交互验证命令可执行、脚本编辑不被误拒、三轮优化落地。
+
+验证：`bun run typecheck`、`bun run lint:conventions`、相关定向测试 66 pass、`cargo check --lib` 与本案例通过。
+
 ## v4.15.12
 
 **固定上下文观测、粘贴修复与真机多轮验证**

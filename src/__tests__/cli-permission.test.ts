@@ -116,13 +116,63 @@ describe('isAuthorizableVerificationCommand', () => {
     expect(isAuthorizableVerificationCommand('cargo test --lib | grep -v running')).toBe(true);
   });
 
+  it('authorizes running a verification script inside the workspace (2027-01-01 game run)', () => {
+    expect(isAuthorizableVerificationCommand('python3 verify.py v0')).toBe(true);
+    expect(isAuthorizableVerificationCommand('python3 evidence/verify.py baseline')).toBe(true);
+    expect(isAuthorizableVerificationCommand('node test-core.js')).toBe(true);
+    expect(isAuthorizableVerificationCommand('node tests/verify.mjs 2>&1 | tail -20')).toBe(true);
+    expect(isAuthorizableVerificationCommand('python3 tests/verify.py && node tests/verify.mjs')).toBe(true);
+    // Not a verification script, absolute/traversal path, or inline code → refused.
+    expect(isAuthorizableVerificationCommand('python3 app.py')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 /tmp/verify.py')).toBe(false);
+    // 工作区内的绝对路径（由 CLI 传入 workspaceDir）放行，工作区外仍拒。
+    expect(isAuthorizableVerificationCommand('python3 /ws/verify_game.py', '/ws')).toBe(true);
+    expect(isAuthorizableVerificationCommand('python3 /ws/evidence/dom_check.py', '/ws')).toBe(true);
+    expect(isAuthorizableVerificationCommand('python3 /ws/../etc/verify.py', '/ws')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 /tmp/verify.py', '/ws')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 /other/verify.py', '/ws')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 ../verify.py')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 -c "print(1)"')).toBe(false);
+    expect(isAuthorizableVerificationCommand('node -e "process.exit(0)"')).toBe(false);
+    expect(isAuthorizableVerificationCommand('python3 verify.py && rm -rf /tmp/x')).toBe(false);
+  });
+
   it('refuses anything that is not pure self-verification', () => {
     expect(isAuthorizableVerificationCommand('npm install left-pad')).toBe(false);
     expect(isAuthorizableVerificationCommand('npm test && rm -rf /tmp/x')).toBe(false);
     expect(isAuthorizableVerificationCommand('npm test > report.txt')).toBe(false);
     expect(isAuthorizableVerificationCommand('curl http://x | npm test')).toBe(false);
     expect(isAuthorizableVerificationCommand('git push && npm test')).toBe(false);
-    expect(isAuthorizableVerificationCommand('ls -la')).toBe(false);
+    expect(isAuthorizableVerificationCommand('ls -la | cat > report.txt')).toBe(false);
+    expect(isAuthorizableVerificationCommand('ls $(rm -rf x)')).toBe(false);
+  });
+
+  it('authorizes cd prefix, node --check and /tmp output redirects from the game run', () => {
+    expect(isAuthorizableVerificationCommand(
+      'cd /Users/x/workspace && node --check game-core.js && GAME_VERSION=v1 node test-core.js > /tmp/game-v1.json && cat /tmp/game-v1.json',
+    )).toBe(true);
+    expect(isAuthorizableVerificationCommand(
+      'for r in 0 1 2 3; do python3 verify.py $r || exit 1; done; ls -1 evidence',
+    )).toBe(true);
+    expect(isAuthorizableVerificationCommand('while true; do python3 verify.py; done')).toBe(false);
+    expect(isAuthorizableVerificationCommand('for r in 0 1; do python3 verify.py; done; rm -rf x')).toBe(false);
+    expect(isAuthorizableVerificationCommand('cd /tmp && node verify.js')).toBe(false);
+    expect(isAuthorizableVerificationCommand('cd .. && node verify.js')).toBe(false);
+    expect(isAuthorizableVerificationCommand('cd / && node verify.js')).toBe(false);
+    expect(isAuthorizableVerificationCommand('node test-core.js > out.json')).toBe(false);
+  });
+
+  it('authorizes read-only inspection probes on non-interactive stdin (2027-01-01 game run)', () => {
+    expect(isAuthorizableVerificationCommand('node -v && pwd')).toBe(true);
+    expect(isAuthorizableVerificationCommand('python3 --version')).toBe(true);
+    expect(isAuthorizableVerificationCommand('ls -la | head -20')).toBe(true);
+    expect(isAuthorizableVerificationCommand('git status --short')).toBe(true);
+    // 仍拒绝会跑任意代码或写入的写法。
+    expect(isAuthorizableVerificationCommand('node app.js')).toBe(false);
+    expect(isAuthorizableVerificationCommand('node -e "process.exit(0)"')).toBe(false);
+    expect(isAuthorizableVerificationCommand('cat a.ts > b.ts')).toBe(false);
+    expect(isAuthorizableVerificationCommand('env rm -rf x')).toBe(false);
+    expect(isAuthorizableVerificationCommand('ls && rm -rf /tmp/x')).toBe(false);
   });
 });
 
@@ -149,6 +199,8 @@ describe('createCliPermissionHandler', () => {
     expect(allowed.autoApproved).toBe(true);
     const denied = await h({ ...baseInfo, tool: 'execute_command', dangerLevel: 'danger', riskLevel: 'high', command: 'npm install left-pad' });
     expect(denied.allowed).toBe(false);
+    const workspaceScript = await h({ ...baseInfo, tool: 'execute_command', dangerLevel: 'danger', riskLevel: 'high', command: 'python3 verify.py v0' });
+    expect(workspaceScript.allowed).toBe(true);
   });
 
   it('still denies aborted requests even when autoApprove is true', async () => {

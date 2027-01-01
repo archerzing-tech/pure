@@ -596,7 +596,10 @@ function applyCliIntentPermission(
   const autoApprove = args.autoApproveForced === true
     ? true
     : resolveCliAutoApprove(!args.autoApprove, defaultCliAutoApprove());
-  tools.setPermissionManager(new PermissionManager('NORMAL', createCliPermissionHandler(autoApprove, { authorizeVerificationCommands: true })));
+  const workspace = args.workspace && args.workspace !== 'true'
+    ? args.workspace
+    : (loadConfig()?.workspace || process.cwd());
+  tools.setPermissionManager(new PermissionManager('NORMAL', createCliPermissionHandler(autoApprove, { authorizeVerificationCommands: true, workspaceDir: workspace })));
 }
 
 // ── Shared event consumer ──

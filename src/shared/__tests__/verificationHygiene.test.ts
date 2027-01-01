@@ -10,6 +10,7 @@ import {
   createRepeatVerificationGuard,
   createVerificationReuseGuard,
   MAX_VERIFICATION_SCRIPT_EDITS,
+  MAX_VERIFICATION_SCRIPT_FILES,
   hashVerificationInputs,
   isTemporaryPath,
   isVerificationScriptCommand,
@@ -542,12 +543,32 @@ describe('已通过验证的结论复用（生产判据）', () => {
     expect(guard.judge('read_file', rawFile).refuse).toBe(false);
   });
 
-  it('验证脚本改写单独限额：前 3 次放行，超过后拒绝并累计到 windDown', () => {
+  it('产品文件成功改写会重置验证脚本编辑配额（2027-01-01 游戏实测）', () => {
     const guard = createVerificationReuseGuard(isProject);
-    const writeScript = JSON.stringify({ path: 'game/verify.mjs', content: 'v1' });
+    const writeScript = JSON.stringify({ path: 'verify.py', content: 'v1' });
+    // 首次创建不占配额。
+    expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+    guard.noteScriptEdit('verify.py');
     for (let i = 0; i < MAX_VERIFICATION_SCRIPT_EDITS; i++) {
       expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
-      guard.noteScriptEdit();
+      guard.noteScriptEdit('verify.py');
+    }
+    expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(true);
+    // 改产品文件后，下一轮同步断言是正常循环，脚本改写重新放行。
+    guard.noteWrite('edit_file', JSON.stringify({ path: 'neon-snake.html', oldString: 'a', newString: 'b' }));
+    expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+    guard.noteScriptEdit('verify.py');
+    expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+  });
+
+  it('验证脚本改写单独限额：首次创建不占配额，超过后拒绝并累计到 windDown', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    const writeScript = JSON.stringify({ path: 'game/verify.mjs', content: 'v1' });
+    expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+    guard.noteScriptEdit('game/verify.mjs');
+    for (let i = 0; i < MAX_VERIFICATION_SCRIPT_EDITS; i++) {
+      expect(guard.judgeWrite('write_file', writeScript).refuse).toBe(false);
+      guard.noteScriptEdit('game/verify.mjs');
     }
     const over = guard.judgeWrite('write_file', writeScript);
     expect(over.refuse).toBe(true);
@@ -561,8 +582,20 @@ describe('已通过验证的结论复用（生产判据）', () => {
     // 改脚本后旧结论作废，新检查必须真跑一次；产品指纹本身不受影响。
     guard.noteWrite('write_file', JSON.stringify({ path: 'game/index.html', content: 'A' }));
     guard.noteResult('execute_command', args('node game/verify.mjs'), true, 'ok');
-    guard.noteScriptEdit();
+    guard.noteScriptEdit('game/verify.mjs');
     expect(guard.hasPassed('node game/verify.mjs')).toBe(false);
     expect(guard.judge('execute_command', args('node game/verify.mjs')).refuse).toBe(false);
+  });
+
+  it('新验证脚本文件数有上限：不能靠换文件名绕开改写配额', () => {
+    const guard = createVerificationReuseGuard(isProject);
+    for (let i = 0; i < MAX_VERIFICATION_SCRIPT_FILES; i++) {
+      const path = `tests/verify${i}.py`;
+      const raw = JSON.stringify({ path, content: 'v1' });
+      expect(guard.judgeWrite('write_file', raw).refuse).toBe(false);
+      guard.noteScriptEdit(path);
+    }
+    const extra = JSON.stringify({ path: 'tests/verify_extra.py', content: 'v1' });
+    expect(guard.judgeWrite('write_file', extra).refuse).toBe(true);
   });
 });

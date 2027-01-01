@@ -27,8 +27,13 @@ export const MAX_IDENTICAL_VERIFICATION_RUNS = 2;
  *  引擎改为发 handover 并结束本回合（windDown）。 */
 export const MAX_REFUSALS_BEFORE_RELEASE = 2;
 /** 验证脚本本身被改写的次数上限：只改测试/stub 不改变产品行为，前几次允许
- *  修正脚本自身的错，超过后拒绝继续改脚本——要求改产品代码或收尾。 */
-export const MAX_VERIFICATION_SCRIPT_EDITS = 3;
+ *  修正脚本自身的错，超过后拒绝继续改脚本——要求改产品代码或收尾。
+ *  创建新验证脚本不占配额（首次把 harness 写出来不是「反复改」）；
+ *  2027-01-01 游戏复测：脚本有 mock 错需要多轮修正，5 次再扣掉创建只剩 4 次，
+ *  仍会在修好前被拒；8 次够一轮 harness 调试，改产品文件仍会重置配额。 */
+export const MAX_VERIFICATION_SCRIPT_EDITS = 8;
+/** 同一产品状态下允许新建的验证脚本文件数：防止换个文件名绕开改写上限。 */
+export const MAX_VERIFICATION_SCRIPT_FILES = 3;
 
 /** 临时目录：/tmp、/private/tmp、/var/folders、/var/tmp，以及 Windows 的 Temp。 */
 export function isTemporaryPath(path: string): boolean {
@@ -840,8 +845,9 @@ export interface VerificationReuseGuard {
   /** 成功写入/编辑：更新输入指纹（按文件路径记最后一次写入的参数原文）。 */
   noteWrite(toolName: string, rawArgs: string | undefined): void;
   /** 成功改写验证脚本（write_file/edit_file 或 shell 重定向）：单独计数，
-   *  不动产品输入指纹与已通过结论。 */
-  noteScriptEdit(): void;
+   *  不动产品输入指纹与已通过结论。传 path 时：首次见到该路径算创建，
+   *  不占改写配额；已有路径再次改写才计数。 */
+  noteScriptEdit(path?: string): void;
   /** 执行后记账：可信地通过的验证命令记下「已通过」+ 当时输入指纹 + 输出正文；
    *  失败则清掉已通过。 */
   noteResult(toolName: string, rawArgs: string | undefined, passed: boolean, output?: string): void;
@@ -872,6 +878,8 @@ export function createVerificationReuseGuard(
   const replayed = new Map<string, string>();
   let scriptEdits = 0;
   let scriptRefusals = 0;
+  const knownScriptPaths = new Set<string>();
+  let scriptFiles = 0;
 
   const fingerprint = (): string =>
     hashVerificationInputs([...writes.entries()].map(([path, content]) => ({ path, content })));
@@ -888,6 +896,18 @@ export function createVerificationReuseGuard(
       return { path: parsed.path.trim().replace(/\\/g, '/'), content: rawArgs };
     } catch {
       return null;
+    }
+  };
+
+  const scriptWritePath = (toolName: string, rawArgs: string | undefined): string | undefined => {
+    const base = toolBaseName(toolName);
+    if ((base !== 'write_file' && base !== 'edit_file') || !rawArgs) return undefined;
+    try {
+      const parsed = JSON.parse(rawArgs) as { path?: unknown };
+      if (typeof parsed.path !== 'string' || !isVerificationScriptPath(parsed.path)) return undefined;
+      return parsed.path.trim().replace(/\\/g, '/');
+    } catch {
+      return undefined;
     }
   };
 
@@ -919,13 +939,13 @@ export function createVerificationReuseGuard(
       return {
         refuse: true,
         windDown: true,
-        message: `Refused: the verification script was already edited ${scriptEdits} times this turn and the repeated script edits have been declined ${MAX_REFUSALS_BEFORE_RELEASE} times. The script is not the product — stop editing the test/stub and hand the turn over with what the product currently does, or change the product files instead.`,
+        message: `Refused: the verification script was already edited ${scriptEdits} times this turn without a product-file change and the repeated script edits have been declined ${MAX_REFUSALS_BEFORE_RELEASE} times. The script is not the product — stop editing the test/stub and hand the turn over with what the product currently does, or change the product files instead.`,
       };
     }
     scriptRefusals += 1;
     return {
       refuse: true,
-      message: `Refused: the verification script was already edited ${scriptEdits} times this turn (limit ${MAX_VERIFICATION_SCRIPT_EDITS}). Repeated script rewrites do not change product behavior — fix the product code or simplify the check in one pass instead of iterating on the test stub, then stop and hand the work over.`,
+      message: `Refused: the verification script was already edited ${scriptEdits} times this turn without a product-file change (limit ${MAX_VERIFICATION_SCRIPT_EDITS}). Repeated script rewrites do not change product behavior — change the product file first (a successful product edit resets this limit), or simplify the check in one pass instead of iterating on the test stub, then stop and hand the work over.`,
     };
   };
 
@@ -975,6 +995,11 @@ export function createVerificationReuseGuard(
     },
     judgeWrite(toolName, rawArgs) {
       if (!scriptWrite(toolName, rawArgs)) return { refuse: false, message: '' };
+      const path = scriptWritePath(toolName, rawArgs);
+      if (path && !knownScriptPaths.has(path)) {
+        if (scriptFiles < MAX_VERIFICATION_SCRIPT_FILES) return { refuse: false, message: '' };
+        return refuseScriptEdit();
+      }
       if (scriptEdits < MAX_VERIFICATION_SCRIPT_EDITS) return { refuse: false, message: '' };
       return refuseScriptEdit();
     },
@@ -987,10 +1012,24 @@ export function createVerificationReuseGuard(
       if (!key) return;
       writes.set(key.path, key.content);
       refusals.clear();
+      // 产品文件真改了，下一轮断言同步是新需求，脚本改写配额从头计。
+      // 2027-01-01 游戏实测：改产品 → 补断言 → 改产品 → 修断言本是正常循环，
+      // 旧实现把全回合脚本编辑满 3 次就拒，把 v2 的修复路径堵死。
+      scriptEdits = 0;
+      scriptRefusals = 0;
+      scriptFiles = 0;
     },
-    noteScriptEdit() {
-      scriptEdits += 1;
+    noteScriptEdit(path?: string) {
       invalidatePassed();
+      if (path) {
+        const norm = path.trim().replace(/\\/g, '/');
+        if (!knownScriptPaths.has(norm)) {
+          knownScriptPaths.add(norm);
+          scriptFiles += 1;
+          return;
+        }
+      }
+      scriptEdits += 1;
     },
     noteResult(toolName, rawArgs, passedEvidence, output) {
       const command = verificationCommandOf(toolName, rawArgs, isProjectVerification);
