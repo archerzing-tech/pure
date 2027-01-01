@@ -646,6 +646,7 @@ pub fn run() {
             bridge_port,
             // File tools
             read_file,
+            read_file_cached,
             path_info,
             remove_path,
             write_file,

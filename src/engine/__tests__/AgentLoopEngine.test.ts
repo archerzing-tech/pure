@@ -3310,7 +3310,7 @@ describe('AgentLoopEngine', () => {
     expect(refusals).toHaveLength(0);
   });
 
-  it('改校验脚本作废引用该脚本的读缓存与已通过结论，但保留产品读缓存 (2026-12-27 audit)', async () => {
+  it('引擎不再缓存 read_file（每回合读都交给执行层），校验脚本改后不回到旧通过输出 (2026-12-27 audit；2027-01-01 读缓存下沉后更新)', async () => {
     const engine = new AgentLoopEngine();
     const adapter = countingToolAdapter([EXECUTE_COMMAND_TOOL, WRITE_FILE_TOOL, READ_FILE_TOOL]);
     const writeProduct = JSON.stringify({ path: 'game/index.html', content: 'A' });
@@ -3341,9 +3341,9 @@ describe('AgentLoopEngine', () => {
     const readVerifyRuns = ran.filter((e) => e.startsWith('read_file ') && e.includes('verify.mjs')).length;
     const readProductRuns = ran.filter((e) => e.startsWith('read_file ') && e.includes('index.html')).length;
     const verifyRuns = ran.filter((e) => e.startsWith('execute_command ')).length;
-    // 校验脚本改后重读真执行（不拿旧输出冒充新结果）；产品读缓存仍命中。
+    // read_file 缓存已下沉到执行层：引擎每次都把 read_file 交给工具，由适配器按文件指纹裁决。
     expect(readVerifyRuns).toBe(2);
-    expect(readProductRuns).toBe(1);
+    expect(readProductRuns).toBe(2);
     // 校验脚本改了就要真跑新断言，不能回放旧脚本的通过输出（与跨回合命令账本同口径）。
     expect(verifyRuns).toBe(2);
     const replayed = events.filter((e) => e.type === 'ToolResult' && (e.payload as { synthetic?: boolean }).synthetic === true
@@ -4079,10 +4079,20 @@ describe('AgentLoopEngine', () => {
       commandReuse,
     });
 
-  it('reuses an earlier turn\'s read_file and marks it reusedFrom:session', async () => {
+  it('decorates a read cache hit from the execution layer (cross-turn) with reusedFrom:session', async () => {
     const engine = new AgentLoopEngine();
     const session = createCommandReuseSession({ command: false, read: true });
-    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    const base = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    let reads = 0;
+    const adapter: ToolAdapter = {
+      ...base,
+      execute: async (tc) => {
+        const r = await base.execute(tc);
+        if (tc.function.name !== 'read_file') return r;
+        reads += 1;
+        return reads === 1 ? r : { ...r, readCacheHit: true as const, readCachePath: '/ws/src/a.ts' };
+      },
+    };
     const rounds = [[{ toolName: 'read_file', toolArgs: '{"path":"src/a.ts"}' }]];
 
     await collect(engine.run(
@@ -4094,8 +4104,8 @@ describe('AgentLoopEngine', () => {
       readSessionCtx(adapter, rounds, session),
     ));
 
-    // 只真读一次：第二回合命中会话账本，带 read-earlier-turn 说明与 reusedFrom。
-    expect(adapter.executions).toHaveLength(1);
+    // 引擎不再替 read_file 判命中；适配器报缓存命中时补上会话说明与 reusedFrom。
+    expect(base.executions).toHaveLength(2);
     const res = second.filter(e => e.type === 'ToolResult')[0]!;
     expect(res.payload.result.reusedFrom).toBe('session');
     expect(res.payload.notes?.[0]?.raw).toContain('reason=read-earlier-turn');
@@ -4155,9 +4165,21 @@ describe('AgentLoopEngine', () => {
       toolsDefs: [READ_FILE_TOOL, WRITE_FILE_TOOL],
     });
 
-  it('reuses a non-adjacent repeat read within the turn and marks it with [repeat-read]', async () => {
+  it('decorates a same-turn read cache hit from the execution layer with [repeat-read]', async () => {
     const engine = new AgentLoopEngine();
-    const adapter = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    const base = countingToolAdapter([READ_FILE_TOOL, WRITE_FILE_TOOL]);
+    let aReads = 0;
+    const adapter: ToolAdapter = {
+      ...base,
+      execute: async (tc) => {
+        const r = await base.execute(tc);
+        if (tc.function.name !== 'read_file' || !tc.function.arguments.includes('a.ts')) return r;
+        aReads += 1;
+        return aReads === 1
+          ? { ...r, readCachePath: '/ws/src/a.ts' }
+          : { ...r, readCacheHit: true as const, readCachePath: '/ws/src/a.ts' };
+      },
+    };
     const events = await collect(engine.run(
       { sessionId: 's-read-dup', systemPrompt: 'X', userPrompt: 'Y', budget: STD_BUDGET },
       readCtx(adapter, [
@@ -4167,12 +4189,13 @@ describe('AgentLoopEngine', () => {
       ]),
     ));
 
-    // a.ts 只真读一次，b.ts 一次；第三次读 a.ts 命中本回合表。
-    expect(adapter.executions).toHaveLength(2);
+    // 引擎每次都把 read_file 交给执行层；命中标记由适配器返回，引擎补本回合说明。
+    expect(base.executions).toHaveLength(3);
     const results = events.filter(e => e.type === 'ToolResult');
     expect(results).toHaveLength(3);
     expect(results[2]!.payload.notes?.[0]?.raw).toContain('reason=read-this-turn');
     expect(String(results[2]!.payload.result.result)).not.toContain('reason=read-this-turn');
+    expect(results[2]!.payload.result.reusedFrom).toBeUndefined();
     expect(results[1]!.payload.notes).toBeUndefined();
   });
 

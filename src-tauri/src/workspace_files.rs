@@ -82,6 +82,7 @@ pub(crate) fn replace_files_impl(
             results.push(format!("✗ {}: write failed — {}", file_path, e));
             errors += 1;
         } else {
+            crate::file_tools::invalidate_read_cache_path(&full);
             let n = if multi { occurrences } else { 1 };
             results.push(format!("✓ {}: replaced {} occurrence(s)", file_path, n));
             total_occurrences += n;

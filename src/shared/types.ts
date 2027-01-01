@@ -116,6 +116,11 @@ export interface ToolResult {
    *  命令复用账本（跨回合）。UI/遥测据此把复用与真实执行分开计数；同回合短路
    *  不带此字段（旧形状不变）。 */
   reusedFrom?: 'session';
+  /** 执行层读缓存命中（2027-01-01）：read_file 按文件指纹复用了完整正文，
+   *  没有重新读盘。引擎据此补复用说明与 reusedFrom；不进用户转录。 */
+  readCacheHit?: true;
+  /** 命中缓存对应的规范化绝对路径，供引擎判断同回合/跨回合说明。 */
+  readCachePath?: string;
 }
 
 /** 已在后台跑完的一支委派（引擎从 DetachedBranchPort 取走）。 */

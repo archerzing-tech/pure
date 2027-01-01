@@ -42,6 +42,7 @@ import type { NodeToolContext } from './toolContext';
 import { artifactRelativeSegments, AppIntelToolName, NodeToolConfig } from './shared';
 import { nodePathPolicyFs, detectRuntimeVersions, detectNetworkSummary, detectReachability, detectLocalTimeLine, detectLocaleEncoding, detectIpGeoLine, hasSymlinkComponent, createAbortController } from './runtime';
 import { handleReadFile, handleWriteFile, handleEditFile, handleSearchFiles, handleFindFiles, handleListFiles, handleCreateDirectory, handleCreateDocument, handleDiffFiles, handleGlobFiles, handleReplaceFiles } from './fileTools';
+import { invalidateFileReadCache } from './fileReadCache';
 import { handleExecuteCommand, handleTaskList, handleTaskKill, handleSwitchPackageSource } from './commandTools';
 import { handleResearcherWeb, handleResearcherDocs, handleCodeSearcher, handleCodeSearcherFallback, runSearchTool, handleWebFetch, handleWebPublicApi, handleWebScrape } from './webTools';
 import { handleDownloadFile, downloadChain, getRangeBuffer, downloadChunked } from './downloadTools';
@@ -186,6 +187,7 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
     try {
       await writeFile(tmp, content, 'utf8');
       await rename(tmp, path);
+      invalidateFileReadCache(path);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
       throw err;
@@ -196,6 +198,7 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
   async atomicRemove(pathArg: string): Promise<void> {
     const path = await this.resolve(pathArg);
     await rm(path, { force: true });
+    invalidateFileReadCache(path);
   }
 
   async execute(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
@@ -613,7 +616,7 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
           continue;
         }
         if (entry.kind === 'directory') {
-          try { await rm(full, { recursive: false }); removedPaths.push(entry.path); }
+          try { await rm(full, { recursive: false }); invalidateFileReadCache(full); removedPaths.push(entry.path); }
           catch { conflicts.push(entry.path); }
           continue;
         }
@@ -621,7 +624,7 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
           conflicts.push(entry.path);
           continue;
         }
-        try { await rm(full); removedPaths.push(entry.path); } catch { conflicts.push(entry.path); }
+        try { await rm(full); invalidateFileReadCache(full); removedPaths.push(entry.path); } catch { conflicts.push(entry.path); }
         continue;
       }
       if (entry.kind === 'directory') {
@@ -649,6 +652,7 @@ export class NodeToolAdapter implements ToolAdapter, NodeToolContext {
       }
       await mkdir(dirname(full), { recursive: true });
       await Bun.write(full, entry.content ?? '');
+      invalidateFileReadCache(full);
       restoredPaths.push(entry.path);
       } catch {
         conflicts.push(entry.path);

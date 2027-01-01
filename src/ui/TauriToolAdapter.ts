@@ -1773,18 +1773,35 @@ export class TauriToolAdapter implements ToolAdapter {
           // 行号 gutter（2026-11-22）：只有模型面向的这条路径传 lineNumbers；
           // Rust 侧默认关闭，内部调用方（撤销快照 / 预览）拿到的仍是原始正文。
           const lineNumbers = args.lineNumbers !== false;
+          // 执行层按文件指纹缓存（2027-01-01）：模型面向通道走 read_file_cached，
+          // 内部调用方（快照/预览/overlay 基线）继续走 read_file 旁路。
+          const readModel = async (params: Record<string, unknown>): Promise<{ content: string; cached: boolean; path?: string }> => {
+            try {
+              const res = await this.call('read_file_cached', params) as unknown;
+              if (typeof res === 'string') return { content: res, cached: false };
+              if (res && typeof res === 'object' && typeof (res as { content?: unknown }).content === 'string') {
+                const obj = res as { content: string; cached?: boolean; path?: string };
+                return { content: obj.content, cached: obj.cached === true, path: typeof obj.path === 'string' ? obj.path : undefined };
+              }
+            } catch { /* 旧宿主/测试桩没有 read_file_cached 时回退 read_file */ }
+            const legacy = await this.call('read_file', params) as string;
+            return { content: typeof legacy === 'string' ? legacy : String(legacy ?? ''), cached: false };
+          };
+          const cacheMeta = (cached: boolean, cachePath?: string) => cached
+            ? { readCacheHit: true as const, ...(cachePath ? { readCachePath: cachePath } : {}) }
+            : (cachePath ? { readCachePath: cachePath } : {});
           if (args.outline === true) {
-            const outline = await this.call('read_file', { workspace: ws, path: String(args.path ?? ''), outline: true }) as string;
+            const r = await readModel({ workspace: ws, path: String(args.path ?? ''), outline: true });
             this.readPaths.add(this.readKey(ws, rawPath));
-            return { id: toolCall.id, toolName: name, result: outline, success: true, duration: Date.now() - start };
+            return { id: toolCall.id, toolName: name, result: r.content, success: true, duration: Date.now() - start, ...cacheMeta(r.cached, r.path) };
           }
           const s = typeof args.startLine === 'number' ? args.startLine : null;
           const e = typeof args.endLine === 'number' ? args.endLine : null;
-          const content = await this.call('read_file', s !== null || e !== null
+          const r = await readModel(s !== null || e !== null
             ? { workspace: ws, path: String(args.path ?? ''), startLine: s, endLine: e, lineNumbers }
-            : { workspace: ws, path: String(args.path ?? ''), headLines: READ_FILE_HEAD_LINES, lineNumbers }) as string;
+            : { workspace: ws, path: String(args.path ?? ''), headLines: READ_FILE_HEAD_LINES, lineNumbers });
           this.readPaths.add(this.readKey(ws, rawPath));
-          return { id: toolCall.id, toolName: name, result: content, success: true, duration: Date.now() - start };
+          return { id: toolCall.id, toolName: name, result: r.content, success: true, duration: Date.now() - start, ...cacheMeta(r.cached, r.path) };
         }
         case 'write_file': {
           const path = typeof args.path === 'string' ? args.path : '';

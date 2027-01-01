@@ -358,6 +358,350 @@ pub(crate) fn read_file_impl(
     slice_read_file_text(text, start_line, end_line, head_lines, numbered)
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+//  read_file 执行层按文件指纹缓存（2027-01-01，与 src/adapter/node/fileReadCache.ts 同口径）
+//  为什么：写别的文件/跑命令不该让无关文件的已读正文失效；是否可复用只看目标文件
+//  在磁盘上的形态（mtime + ctime + size + inode）与写入口定向失效。只在内存。
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const READ_CACHE_MAX_ENTRIES: usize = 64;
+const READ_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+struct ReadCacheEntry {
+    fingerprint: String,
+    text: String,
+    bytes: usize,
+    tick: u64,
+}
+
+#[derive(Default)]
+struct ReadFileCache {
+    entries: std::collections::HashMap<String, ReadCacheEntry>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+fn read_file_cache() -> &'static std::sync::Mutex<ReadFileCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<ReadFileCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(ReadFileCache::default()))
+}
+
+/// 规范化绝对路径（含符号链接实际形态）；Windows 折小写，避免大小写差异分桶。
+fn read_cache_key(path: &std::path::Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut key = canonical.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key = key.to_lowercase();
+    }
+    key
+}
+
+/// 文件指纹：Unix 用 dev+ino+size+mtime+ctime；Windows 标准库稳定 API 没有
+/// 文件号与 ctime，保守退回 size+modified+created（同大小同时间戳的原地改写
+/// 仍由写入口定向失效兜住）。
+fn read_cache_fingerprint(path: &std::path::Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        use std::time::UNIX_EPOCH;
+        let nanos = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        };
+        Some(format!(
+            "win:0:{}:{}:{}",
+            meta.len(),
+            nanos(meta.modified()),
+            nanos(meta.created())
+        ))
+    }
+}
+
+fn lookup_read_cache(key: &str, fingerprint: &str) -> Option<String> {
+    let mut cache = read_file_cache().lock().ok()?;
+    let matched = cache
+        .entries
+        .get(key)
+        .map(|entry| entry.fingerprint == fingerprint)
+        .unwrap_or(false);
+    if !matched {
+        if let Some(removed) = cache.entries.remove(key) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes);
+        }
+        return None;
+    }
+    cache.tick += 1;
+    let tick = cache.tick;
+    cache.entries.get_mut(key).map(|entry| {
+        entry.tick = tick;
+        entry.text.clone()
+    })
+}
+
+fn remember_read_cache(key: &str, fingerprint: &str, text: &str) {
+    let Ok(mut cache) = read_file_cache().lock() else {
+        return;
+    };
+    if let Some(old) = cache.entries.remove(key) {
+        cache.total_bytes = cache.total_bytes.saturating_sub(old.bytes);
+    }
+    cache.tick += 1;
+    let entry = ReadCacheEntry {
+        fingerprint: fingerprint.to_string(),
+        text: text.to_string(),
+        bytes: text.len(),
+        tick: cache.tick,
+    };
+    cache.total_bytes += entry.bytes;
+    cache.entries.insert(key.to_string(), entry);
+    while cache.entries.len() > READ_CACHE_MAX_ENTRIES || cache.total_bytes > READ_CACHE_MAX_BYTES {
+        let oldest = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.tick)
+            .map(|(key, _)| key.clone());
+        let Some(oldest) = oldest else { break };
+        if let Some(removed) = cache.entries.remove(&oldest) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+}
+
+/// 写入口定向失效：写到哪个路径就清哪个路径的缓存（与 Node 侧同名同口径）。
+pub(crate) fn invalidate_read_cache_path(path: &std::path::Path) {
+    if let Ok(mut cache) = read_file_cache().lock() {
+        if let Some(removed) = cache.entries.remove(&read_cache_key(path)) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+}
+
+pub(crate) fn clear_read_cache() {
+    if let Ok(mut cache) = read_file_cache().lock() {
+        cache.entries.clear();
+        cache.total_bytes = 0;
+    }
+}
+
+#[derive(serde::Serialize, Clone)]
+pub(crate) struct ReadFileCachedResult {
+    pub content: String,
+    pub cached: bool,
+    pub path: String,
+}
+
+#[tauri::command]
+pub(crate) async fn read_file_cached(
+    workspace: String,
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    head_lines: Option<usize>,
+    outline: Option<bool>,
+    line_numbers: Option<bool>,
+) -> Result<ReadFileCachedResult, String> {
+    run_blocking(move || {
+        read_file_cached_impl(workspace, path, start_line, end_line, head_lines, outline, line_numbers)
+    })
+    .await
+}
+
+/// 模型面向的 read_file 通道：在 read_file_impl 的语义之上加按文件指纹缓存。
+/// 内部调用方继续走 read_file_impl 旁路，拿原始正文（lineNumbers 默认关）。
+pub(crate) fn read_file_cached_impl(
+    workspace: String,
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    head_lines: Option<usize>,
+    outline: Option<bool>,
+    line_numbers: Option<bool>,
+) -> Result<ReadFileCachedResult, String> {
+    let numbered = line_numbers.unwrap_or(false);
+    let full = resolve(&workspace, &path)?;
+    let meta = fs::metadata(&full).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound && is_background_log_path(&path) {
+            return "read_file: 后台命令日志已不存在——临时目录会被系统定期清理（macOS 清 3 天未访问的 /tmp 文件），之前的清理命令也可能删过它。日志消失不代表任务失败：先验证任务实际效果（ps 查进程 / curl 探端口）；确需日志就重跑命令拿新日志，别重试同一路径。".to_string();
+        }
+        format!("read_file: {}", e)
+    })?;
+    let key = read_cache_key(&full);
+    if meta.is_dir() {
+        let read_dir = fs::read_dir(&full).map_err(|e| format!("read_file: {}", e))?;
+        const DIR_LISTING_MAX: usize = 2000;
+        let mut items: Vec<String> = Vec::new();
+        let mut truncated = false;
+        for entry in read_dir {
+            if items.len() >= DIR_LISTING_MAX {
+                truncated = true;
+                break;
+            }
+            let entry = entry.map_err(|e| format!("read_file: {}", e))?;
+            items.push(entry.file_name().to_string_lossy().to_string());
+        }
+        items.sort();
+        let listing = if items.is_empty() { "(empty directory)".to_string() } else { items.join("\n") };
+        let content = if truncated {
+            format!(
+                "[read_file：'{}' 是目录，以下为其内容（前 {} 项）；读具体文件请在 path 补全到文件名。]\n\n{}\n\n[截断] 仅显示前 {} 项；目录还有更多内容，请缩小 path 或用 list_files 的 pattern 过滤。",
+                path, DIR_LISTING_MAX, listing, DIR_LISTING_MAX
+            )
+        } else {
+            format!("[read_file：'{}' 是目录，以下为其内容；读具体文件请在 path 补全到文件名。]\n\n{}", path, listing)
+        };
+        return Ok(ReadFileCachedResult { content, cached: false, path: key });
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "read_file: 文件 {}MB 超过读取上限 64MB；可以改用 code_searcher 搜索其中的内容，或用 execute_command 分段读取。",
+            meta.len() / 1024 / 1024
+        ));
+    }
+    let fingerprint = read_cache_fingerprint(&full);
+    let cached_text = fingerprint
+        .as_deref()
+        .and_then(|fp| lookup_read_cache(&key, fp));
+    let (text, cached) = if let Some(text) = cached_text {
+        (text, true)
+    } else {
+        if outline != Some(true) && start_line.is_some() && end_line.is_some() {
+            if let Ok(Some(windowed)) = read_text_range_prefix(&full, start_line, end_line) {
+                let content = finish_explicit_range(windowed, start_line.unwrap_or(1).max(1), numbered);
+                return Ok(ReadFileCachedResult { content, cached: false, path: key });
+            }
+        }
+        let bytes = fs::read(&full).map_err(|e| format!("read_file: {}", e))?;
+        let (text, note) = extract_file_text(&bytes, &full);
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() && !note.is_empty() {
+            return Err(format!("read_file: '{}' — {}", path, note));
+        }
+        if trimmed.is_empty() {
+            ("(empty file)".to_string(), false)
+        } else {
+            if let Some(fp) = fingerprint.as_deref() {
+                remember_read_cache(&key, fp, &trimmed);
+            }
+            (trimmed, false)
+        }
+    };
+    let content = if text == "(empty file)" {
+        text
+    } else if outline == Some(true) {
+        symbol_outline(&text, &path)
+    } else {
+        slice_read_file_text(text, start_line, end_line, head_lines, numbered)?
+    };
+    Ok(ReadFileCachedResult { content, cached, path: key })
+}
+
+#[cfg(test)]
+mod read_file_cache_tests {
+    use super::*;
+
+    // 缓存是进程全局的：各用例并行清空会互相干扰，先串行化。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn fixture(name: &str, content: &str) -> (String, std::path::PathBuf) {
+        let _ = clear_read_cache();
+        let dir = std::env::temp_dir().join(format!("pure-read-cache-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.txt");
+        fs::write(&path, content).unwrap();
+        clear_read_cache();
+        (dir.to_string_lossy().to_string(), path)
+    }
+
+    fn read(ws: &str, path: &str, start: Option<usize>, end: Option<usize>, line_numbers: Option<bool>) -> ReadFileCachedResult {
+        read_file_cached_impl(ws.to_string(), path.to_string(), start, end, None, None, line_numbers).unwrap()
+    }
+
+    #[test]
+    fn second_read_hits_cache_and_unrelated_write_keeps_it() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (ws, _path) = fixture("hit", "alpha\nbeta\n");
+        let first = read(&ws, "f.txt", None, None, Some(true));
+        assert!(!first.cached);
+        let second = read(&ws, "f.txt", None, None, Some(true));
+        assert!(second.cached);
+        assert_eq!(second.content, first.content);
+        write_file_impl(&ws, "other.txt", "bee", None).unwrap();
+        let third = read(&ws, "f.txt", None, None, Some(true));
+        assert!(third.cached);
+        assert_eq!(third.content, first.content);
+    }
+
+    #[test]
+    fn writes_invalidate_only_the_written_path() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (ws, path) = fixture("invalidate", "one two\n");
+        assert!(!read(&ws, "f.txt", None, None, Some(true)).cached);
+        edit_file_impl(&ws, "f.txt", "one", "ONE", None).unwrap();
+        let after_edit = read(&ws, "f.txt", None, None, Some(true));
+        assert!(!after_edit.cached);
+        assert!(after_edit.content.contains("ONE two"));
+        assert!(read(&ws, "f.txt", None, None, Some(true)).cached);
+        write_file_atomic_impl(&ws, "f.txt", "atomic").unwrap();
+        let after_atomic = read(&ws, "f.txt", None, None, Some(true));
+        assert!(!after_atomic.cached);
+        assert!(after_atomic.content.contains("atomic"));
+        assert!(!fs::read_to_string(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn range_read_from_cache_matches_a_fresh_read() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (ws, _path) = fixture("range", "l1\nl2\nl3\nl4\n");
+        let _ = read(&ws, "f.txt", None, None, Some(true));
+        let cached = read(&ws, "f.txt", Some(2), Some(3), Some(true));
+        assert!(cached.cached);
+        let cached_plain = read(&ws, "f.txt", Some(2), Some(3), Some(false));
+        assert!(cached_plain.cached);
+        clear_read_cache();
+        let fresh = read(&ws, "f.txt", Some(2), Some(3), Some(true));
+        let fresh_plain = read(&ws, "f.txt", Some(2), Some(3), Some(false));
+        assert!(!fresh.cached);
+        assert_eq!(cached.content, fresh.content);
+        assert_eq!(cached_plain.content, fresh_plain.content);
+        assert_eq!(cached_plain.content, "l2\nl3");
+    }
+
+    #[test]
+    fn external_rewrite_preserving_mtime_is_caught_by_ctime() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (ws, path) = fixture("ctime", "old");
+        assert!(!read(&ws, "f.txt", None, None, Some(false)).cached);
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, "new").unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(before)).unwrap();
+        drop(file);
+        let after = read(&ws, "f.txt", None, None, Some(false));
+        assert!(!after.cached);
+        assert_eq!(after.content, "new");
+    }
+}
+
 // ── 符号大纲（read_file outline:true，2026-11-17）─────────────────────────
 // 与 src/shared/symbolOutline.ts 同一套判据的 Rust 镜像（GUI 走这里、CLI 走
 // 那边）：函数/类/方法/类型声明 + 行号，不解析 AST。规则改了必须两边同步，
@@ -1000,6 +1344,7 @@ pub(crate) fn remove_path_impl(workspace: String, path: String, recursive: Optio
     } else {
         fs::remove_file(&full).map_err(|e| format!("remove_path: {}", e))?;
     }
+    invalidate_read_cache_path(&full);
     Ok(format!("Removed: {}", path))
 }
 
@@ -1037,6 +1382,8 @@ pub(crate) fn write_file_impl(
             .map_err(|e| format!("write_file append: {}", e))?;
         file.write_all(content.as_bytes())
             .map_err(|e| format!("write_file append: {}", e))?;
+        drop(file);
+        invalidate_read_cache_path(&full);
         // 累计锚点（2026-11-17 大文件分段写判例）：append 分段写是教过的策略，
         // 但结果只报本次字节数——模型续写时不知道文件已有多大。「file now」
         // 就是那个锚（与 NodeToolAdapter 同款）。
@@ -1044,6 +1391,7 @@ pub(crate) fn write_file_impl(
         Ok(format!("Appended {} bytes to {} (file now {} bytes)", content.len(), path, total))
     } else {
         fs::write(&full, &content).map_err(|e| format!("write_file: {}", e))?;
+        invalidate_read_cache_path(&full);
         let expected = content.as_bytes().len() as u64;
         let total = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
         if total != expected {
@@ -1112,6 +1460,7 @@ pub(crate) fn write_file_atomic_impl(workspace: &str, path: &str, content: &str)
         let _ = fs::remove_file(&tmp);
         return Err(format!("write_file_atomic rename: {}", err));
     }
+    invalidate_read_cache_path(&full);
     Ok(())
 }
 
@@ -1148,7 +1497,10 @@ pub(crate) fn remove_file_atomic_impl(workspace: &str, path: &str) -> Result<(),
         return Err(format!("refusing to remove a symlink path: {}", path));
     }
     match fs::remove_file(&full) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            invalidate_read_cache_path(&full);
+            Ok(())
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("remove_file_atomic: {}", err)),
     }
@@ -1175,6 +1527,7 @@ pub(crate) fn copy_file_impl(workspace: &str, src: &str, dst: &str) -> Result<St
         fs::create_dir_all(parent).map_err(|e| format!("mkdir: {}", e))?;
     }
     fs::copy(&src_full, &dst_full).map_err(|e| format!("copy_file: {}", e))?;
+    invalidate_read_cache_path(&dst_full);
     Ok(format!("Copied {} -> {}", src, dst))
 }
 
@@ -1254,6 +1607,8 @@ pub(crate) fn write_file_stream_inner_blocking(
         let evt = serde_json::json!({ "type": "progress", "written": total, "total": total });
         let _ = on_progress.send(evt.to_string());
     }
+    drop(file);
+    invalidate_read_cache_path(&full);
     let on_disk = fs::metadata(&full).map(|m| m.len()).unwrap_or(total as u64);
     if !append && on_disk != total as u64 {
         return Err(format!(
@@ -1285,6 +1640,7 @@ pub(crate) fn save_file_impl(path: &str, content: &str) -> Result<(), String> {
         }
     }
     fs::write(&p, content).map_err(|e| format!("save_file: {}", e))?;
+    invalidate_read_cache_path(&p);
     Ok(())
 }
 
@@ -1354,6 +1710,7 @@ pub(crate) fn save_file_binary_impl(
         }
     }
     fs::write(&p, &bytes).map_err(|e| format!("save_file_binary: {}", e))?;
+    invalidate_read_cache_path(&p);
     Ok(p.to_string_lossy().into_owned())
 }
 
@@ -1424,6 +1781,7 @@ pub(crate) fn edit_file_impl(
     };
 
     fs::write(&full, &new_text).map_err(|e| format!("write: {}", e))?;
+    invalidate_read_cache_path(&full);
     // 改动回显（2026-11-22）：只回「替换了几处」时模型只能再读一遍来确认，
     // 给它带行号的 ±3 行窗口，这一轮就核对得回来。
     let index = if replacement.is_empty() {

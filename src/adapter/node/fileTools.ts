@@ -22,6 +22,7 @@ import { TypeDiagnosticsService, formatTypeDiagnostics } from './typeDiagnostics
 import type { NodeToolContext } from './toolContext';
 import { IS_WINDOWS, DEFAULT_MAX_LIST_RESULTS, ABSOLUTE_MAX_LIST_RESULTS, tokenizeFindQuery, resolveDocumentPath, statSafeSize } from './shared';
 import { createAbortController } from './runtime';
+import { canonicalReadPath, fileReadFingerprint, invalidateFileReadCache, lookupFileReadCache, rememberFileReadCache } from './fileReadCache';
 
 // ── Tool handlers ──
 
@@ -101,27 +102,49 @@ export async function handleReadFile(ctx: NodeToolContext, args: Record<string, 
     return ctx.fail(null, start, `read_file: 文件 ${(meta.size / 1024 / 1024).toFixed(0)}MB 超过读取上限 ${Math.round(ctx.maxFileSize / 1024 / 1024)}MB；可以改用 code_searcher 搜索其中的内容，或用 execute_command 分段读取。`);
   }
 
+  // 缓存 key 用解析并规范化的绝对路径；指纹只查文件元数据，不读盘。
+  const canonical = canonicalReadPath(path);
+  const fingerprint = fileReadFingerprint(path);
+  const cachedText = fingerprint ? lookupFileReadCache(canonical, fingerprint) : undefined;
+  const withCacheMeta = (result: ToolResult): ToolResult => ({
+    ...result,
+    // 首次读也带规范化路径：引擎据此区分同回合/跨回合命中文案，不做命中判定。
+    readCachePath: canonical,
+    ...(cachedText !== undefined ? { readCacheHit: true as const } : {}),
+  });
+
   // A3 同刀（Rust read_text_range_prefix 镜像）：显式行范围（start+end 都给）
   // 先试流式首窗——40MB 日志只取 1000–1200 行时不必整份读/解码/切分。返回
   // null（容器格式 / 窗口碰首行 / EOF 早于窗口结束 / 拿不准）回退全文路径。
   const rangeStart = typeof args.startLine === 'number' ? Math.max(1, args.startLine) : null;
   const rangeEnd = typeof args.endLine === 'number' ? Math.max(1, args.endLine) : null;
-  // outline 是全文语义：行范围对它无意义（schema 已写明忽略），不能走窗口捷径。
-  if (args.outline !== true && rangeStart !== null && rangeEnd !== null) {
-    const windowed = await readTextRangeWindow(ctx, path, rangeStart, rangeEnd);
-    if (windowed !== null) {
-      return explicitRangeResult(ctx, windowed.split('\n'), rangeStart, start, numbered);
-    }
-  }
 
-  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
-  const { text: extracted, note } = await extractFileText(bytes, path);
-  let text = extracted.trim();
-  if (!text && note) {
-    return ctx.fail(null, start, `read_file: '${String(args.path)}' — ${note}`);
-  }
-  if (!text) {
-    text = '(empty file)';
+  let text: string;
+  if (cachedText !== undefined) {
+    text = cachedText || '(empty file)';
+  } else {
+    // outline 是全文语义：行范围对它无意义（schema 已写明忽略），不能走窗口捷径。
+    if (args.outline !== true && rangeStart !== null && rangeEnd !== null) {
+      const windowed = await readTextRangeWindow(ctx, path, rangeStart, rangeEnd);
+      if (windowed !== null) {
+        return explicitRangeResult(ctx, windowed.split('\n'), rangeStart, start, numbered);
+      }
+    }
+
+    const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+    const { text: extracted, note } = await extractFileText(bytes, path);
+    const trimmed = extracted.trim();
+    if (!trimmed && note) {
+      return ctx.fail(null, start, `read_file: '${String(args.path)}' — ${note}`);
+    }
+    if (!trimmed) {
+      text = '(empty file)';
+    } else {
+      text = trimmed;
+      // 缓存解码后的完整正文（trim 口径与后续格式化一致）；目录/图片/超限/
+      // 不可解码在上面已分别返回，不会误缓存。
+      if (fingerprint) rememberFileReadCache(canonical, fingerprint, trimmed);
+    }
   }
   // 读前门的凭据：目录与图片在上面的分支已经返回，这里只记真正看过内容的
   // 文件。outline 也算看过（模型至少知道结构与行号）。
@@ -130,13 +153,13 @@ export async function handleReadFile(ctx: NodeToolContext, args: Record<string, 
   // 符号大纲（2026-11-17）：整份读进来后只回声明行 + 行号。放在范围分支之前
   // ——outline 是全文语义，startLine/endLine 对它没有意义（schema 已写明）。
   if (args.outline === true) {
-    return {
+    return withCacheMeta({
       id: `tool_${Date.now()}`,
       toolName: 'read_file',
       result: formatSymbolOutline(String(args.path), text),
       success: true,
       duration: Date.now() - start,
-    };
+    });
   }
 
   const lines = text.split('\n');
@@ -148,7 +171,7 @@ export async function handleReadFile(ctx: NodeToolContext, args: Record<string, 
   if (rangeStart !== null || rangeEnd !== null) {
     const startLine = rangeStart ?? 1;
     const endLine = rangeEnd !== null ? Math.min(rangeEnd, lines.length) : lines.length;
-    return explicitRangeResult(ctx, lines.slice(startLine - 1, endLine), startLine, start, numbered);
+    return withCacheMeta(explicitRangeResult(ctx, lines.slice(startLine - 1, endLine), startLine, start, numbered));
   }
 
   // 刀 D1（2026-10-10）真杠杆：默认（未给范围）大文件只回头部切片 + 总行数
@@ -159,22 +182,22 @@ export async function handleReadFile(ctx: NodeToolContext, args: Record<string, 
   if (head.count < lines.length) {
     // 首行超长（单行 JSON / minified JS）时 count=0 但 text 非空：脚注换成
     // "行号续读不可用"的出路文案，别再报"以上是前 0 行"把正文吞掉。
-    return {
+    return withCacheMeta({
       id: `tool_${Date.now()}`,
       toolName: 'read_file',
       result: `${numbered ? formatNumberedLines(head.text.split('\n'), 1) : head.text}\n\n${readFileHeadFooter(head.count, lines.length, head.partialFirstLine)}`,
       success: true,
       duration: Date.now() - start,
-    };
+    });
   }
 
-  return {
+  return withCacheMeta({
     id: `tool_${Date.now()}`,
     toolName: 'read_file',
     result: numbered && text !== '(empty file)' ? formatNumberedLines(lines, 1) : text,
     success: true,
     duration: Date.now() - start,
-  };
+  });
 }
 
 /**
@@ -352,6 +375,8 @@ export async function handleWriteFile(ctx: NodeToolContext, args: Record<string,
 
   if (append) await appendFile(path, content);
   else await Bun.write(path, content);
+  // 写入口定向失效：覆盖同毫秒内写到相同大小这种指纹看不出的写入。
+  invalidateFileReadCache(path);
   ctx.readPaths.add(path);
   const undoAvailable = await ctx.tryFinishWriteBatch(batch, [pathArg]);
 
@@ -411,6 +436,7 @@ export async function handleEditFile(ctx: NodeToolContext, args: Record<string, 
     : match.text.slice(0, match.index) + replacement + match.text.slice(match.index + match.old.length);
   const batch = await ctx.captureWriteBatch('edit_file', [pathArg]);
   await Bun.write(path, newText);
+  invalidateFileReadCache(path);
   const undoAvailable = await ctx.tryFinishWriteBatch(batch, [pathArg]);
 
   // 改动回显（2026-11-22）：只回「替换了几处」时，模型无法确认改在了预期
@@ -835,6 +861,7 @@ export async function handleCreateDocument(ctx: NodeToolContext, args: Record<st
   const target = normalize(await ctx.resolve(resolveDocumentPath(pathArg, ctx.workspaceGiven ? ctx.workspace : '', ctx.homeDir)));
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, bytes);
+  invalidateFileReadCache(target);
 
   return {
     id: `tool_${Date.now()}`,
@@ -989,6 +1016,7 @@ export async function handleReplaceFiles(ctx: NodeToolContext, args: Record<stri
 
       const newText = allowMultiple ? text.replaceAll(oldStr, newStr) : text.replace(oldStr, newStr);
       await Bun.write(path, newText);
+      invalidateFileReadCache(path);
       results.push(`✓ ${filePath}: replaced ${allowMultiple ? occurrences : 1} occurrence(s)`);
       totalOccurrences += allowMultiple ? occurrences : 1;
     } catch (err: any) {

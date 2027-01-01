@@ -712,6 +712,25 @@ export class AgentLoopEngine {
     // 两套账并行的理由：本回合短路不依赖宿主，且换代口径已被真机验证；
     // 会话账只多认「上一回合真跑过」这一层，两者同规则推进、互不改变语义。
     const sessionReuse = ctx.commandReuse;
+    // 执行层读缓存命中（2027-01-01）：read_file 的复用判断已下沉到读取执行层
+    // （按文件指纹 + 写入口定向失效）；引擎不再替 read_file 判命中，只补复用
+    // 说明与跨回合标记。同回合按规范化路径区分 turn / session 文案。
+    const turnCachedReadPaths = new Set<string>();
+    const decorateReadCacheHit = (tr: ExecutedToolResult): { note: ModelNote; raw: string } | undefined => {
+      if (tr.toolName !== 'read_file' || tr.result.success !== true) return undefined;
+      const canonical = tr.result.readCachePath ?? '';
+      const sameTurn = canonical !== '' && turnCachedReadPaths.has(canonical);
+      if (canonical !== '') turnCachedReadPaths.add(canonical);
+      if (tr.result.readCacheHit !== true) return undefined;
+      const note = sameTurn ? REPEAT_READ_NOTE : SESSION_REPEAT_READ_NOTE;
+      const raw = typeof tr.result.result === 'string' ? tr.result.result : JSON.stringify(tr.result.result ?? '');
+      tr.result = {
+        ...tr.result,
+        result: raw ? `${raw}\n\n${note.raw}` : note.raw,
+        ...(sameTurn ? {} : { reusedFrom: 'session' as const }),
+      };
+      return { note, raw };
+    };
     const reuseKeyFor = (name: string, argsJson: string): string => {
       if (name === 'execute_command') {
         const verifyKey = verificationReuseKey(name, argsJson, isProjectVerificationCommand);
@@ -1929,25 +1948,15 @@ export class AgentLoopEngine {
           }
           // 同回合重复读（隔了几步的那种）：同一路径/查询已成功读过且之后没写入。
           // 放在命令短路之前——两者互斥，读命中的基础动作更便宜，先认它。
-          if (isReadRepeatTool(call.function.name)) {
+          // 本地 read_file 交给执行层按文件指纹缓存裁决；引擎只保留其他
+          // 文件系统只读工具的同回合短路（MCP 前缀的 read_file 原样保留）。
+          if (isReadRepeatTool(call.function.name) && call.function.name !== 'read_file') {
             const prior = turnReadRuns.get(key);
             if (prior && prior.worldGen === turnWorldGen) {
-              turnReusedReads.push({ call, text: prior.text });
+              turnReusedReads.push({ call, text: prior.text, source: 'turn' });
               runKey = key;
               runAnchorId = null;
               continue;
-            }
-            // 跨回合重复读（2026-12-13，默认开）：只认 read_file。搜索类结果的
-            // 正文大、命中价值低，而同参重搜往往就是模型想再确认一次视野——
-            // 那正是它该花的钱，不在这里省。
-            if (call.function.name === 'read_file' && sessionReuse && sessionReuse.enabledFor?.('read')) {
-              const sessionRead = sessionReuse.lookup(key, (ctx.depth ?? 0) > 0 ? 'subagent' : 'main');
-              if (sessionRead !== undefined) {
-                turnReusedReads.push({ call, text: sessionRead, source: 'session' });
-                runKey = key;
-                runAnchorId = null;
-                continue;
-              }
             }
           }
           // 整文件读变体（2026-12-13）：同回合同世界代内，同一文件再用
@@ -2018,14 +2027,17 @@ export class AgentLoopEngine {
         for await (const step of this.runBatch(toExecute, ctx, budget)) {
           if (step.kind === 'tool') {
             executedResults.push(step.tr);
+            const cacheHit = decorateReadCacheHit(step.tr);
             const writeNote = takeWriteNote(step.tr, toolCalls.find((c) => c.id === step.tr.toolCallId));
-            yield {
-              type: 'ToolResult',
-              payload: writeNote
-                ? { ...step.tr, notes: [writeNote] }
-                : step.tr,
-              timestamp: Date.now(),
-            };
+            const notes = [writeNote, cacheHit?.note].filter((n): n is ModelNote => Boolean(n));
+            const payload = notes.length > 0
+              ? {
+                  ...step.tr,
+                  notes,
+                  result: cacheHit ? { ...step.tr.result, result: cacheHit.raw } : step.tr.result,
+                }
+              : step.tr;
+            yield { type: 'ToolResult', payload, timestamp: Date.now() };
           } else {
             yield { type: 'SubagentActivity', payload: step.event, timestamp: Date.now() };
           }
@@ -2221,14 +2233,17 @@ export class AgentLoopEngine {
             for await (const step of this.runBatch(retried, ctx, budget)) {
               if (step.kind === 'tool') {
                 executedResults.push(step.tr);
+                const cacheHit = decorateReadCacheHit(step.tr);
                 const writeNote = takeWriteNote(step.tr, toolCalls.find((c) => c.id === step.tr.toolCallId));
-                yield {
-                  type: 'ToolResult',
-                  payload: writeNote
-                    ? { ...step.tr, notes: [writeNote] }
-                    : step.tr,
-                  timestamp: Date.now(),
-                };
+                const notes = [writeNote, cacheHit?.note].filter((n): n is ModelNote => Boolean(n));
+                const payload = notes.length > 0
+                  ? {
+                      ...step.tr,
+                      notes,
+                      result: cacheHit ? { ...step.tr.result, result: cacheHit.raw } : step.tr.result,
+                    }
+                  : step.tr;
+                yield { type: 'ToolResult', payload, timestamp: Date.now() };
               } else {
                 yield { type: 'SubagentActivity', payload: step.event, timestamp: Date.now() };
               }
@@ -2309,11 +2324,12 @@ export class AgentLoopEngine {
             // 真执行（续跑入口），回放快照会让「继续」永远停在暂停点。
             if (isReadRepeatTool(tr.toolName)) {
               if (branchOutcomeOf(tr) !== undefined) continue;
-              const readText = textOfResult(tr).slice(0, 8_000);
-              turnReadRuns.set(key, { text: readText, worldGen: turnWorldGen, path: pathFromToolArgs(call.function.arguments) });
-              // 只把 read_file 记进会话账（与命中范围一致）：记账范围宽于命中范围
-              // 只会白占条目，不影响正确性，但会让账本难以解释。
-              if (tr.toolName === 'read_file' && sessionReuse?.enabledFor?.('read')) sessionReuse.record(key, readText);
+              // 本地 read_file 的复用由执行层缓存裁决，引擎不再记同回合/会话读账，
+              // 避免两层判定产生双重说明与双重计数。
+              if (tr.toolName !== 'read_file') {
+                const readText = textOfResult(tr).slice(0, 8_000);
+                turnReadRuns.set(key, { text: readText, worldGen: turnWorldGen, path: pathFromToolArgs(call.function.arguments) });
+              }
               continue;
             }
             if (tr.toolName !== 'execute_command') continue;
